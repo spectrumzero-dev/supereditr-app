@@ -38,7 +38,9 @@
 #
 # When the test machine is a Proxmox virtual machine, these make each run start from a known state
 # and leave nothing behind. Both refuse to start while anyone has the machine's console open, since
-# the tests drive its desktop:
+# the tests drive its desktop. Both also wait, for 45 minutes at most, while the Proxmox host is
+# backing up any guest: a backup reads its storage steadily, and runs during one were slow enough
+# for browsers and SuperEditr to miss the tests' time limits. Past that they go on and say so.
 #
 #   --proxmox USER@HOST  the Proxmox host
 #   --vmid ID            the virtual machine
@@ -54,6 +56,13 @@
 #                        run. Needs --from-snapshot or --checkpoint: it can't be turned back on
 #   --display-scale PCT  set the desktop user's display scale (100, 150, 200...) and restart before
 #                        the tests. Needs --from-snapshot or --checkpoint
+#
+# Before the tests, a run from a snapshot holds off the work that setting the clock forward makes
+# overdue (admin.ps1 quiet): Windows and app updaters, maintenance, Defender's scheduled scans (its
+# real-time protection stays on), OneDrive, and the desktop user's notifications, since a
+# notification on screen takes the foreground when the window in front closes. Every run then waits
+# until the test machine's CPUs have been under 20 % busy for 15 s, for three minutes at most, and
+# prints the busiest processes while it waits; past that it goes on and says so.
 #
 # The lock case locks the desktop user's session, then asks this script to press the review shortcut
 # at the lock screen (with --proxmox, which also photographs the console into OUT/shots), and to
@@ -130,9 +139,27 @@ console_open() {
   px "pvesh get /nodes/localhost/tasks --vmid $VMID --source active --output-format json" |
     python3 -I -c 'import json, sys; print(sum(t.get("type") in ("vncproxy", "vncshell", "spiceproxy", "termproxy") for t in json.load(sys.stdin)))'
 }
-# Nobody at the console, and no backup holding the machine.
+backups_running() {
+  px "pvesh get /nodes/localhost/tasks --typefilter vzdump --source active --output-format json" |
+    python3 -I -c 'import json, sys; print(len(json.load(sys.stdin)))'
+}
+# Waits while the host backs up any guest, for 45 minutes at most.
+wait_for_backups() {
+  local running waited=0
+  running="$(backups_running)" || { say "Couldn't ask the Proxmox host about backups"; return; }
+  [[ "$running" == 0 ]] && return
+  say "The Proxmox host is running a backup, which slows this machine's disk; waiting for it to end"
+  while [[ "$running" != 0 && "$waited" -lt 2700 ]]; do
+    sleep 30; waited=$((waited + 30))
+    running="$(backups_running)" || { say "Couldn't ask the Proxmox host about backups after $((waited / 60)) min; going on"; return; }
+  done
+  if [[ "$running" == 0 ]]; then say "The backup ended after $((waited / 60)) min"
+  else say "A backup is still running after $((waited / 60)) min; going on, so slow checks may fail"; fi
+}
+# Nobody at the console, no backup running on the host, and none holding the machine.
 check_free() {
   local open lock
+  wait_for_backups
   open="$(console_open)" || { say "Couldn't ask the Proxmox host about consoles"; exit 1; }
   [[ "$open" == 0 ]] || { say "Someone has the console of VM $VMID open; not driving its desktop"; exit 1; }
   lock="$(px "qm config $VMID" | sed -n 's/^lock: //p')"
@@ -209,7 +236,7 @@ admin_ok() {
 }
 # A snapshot comes back with the clock it had when it was taken. Setting it to the present makes
 # every update and maintenance job scheduled since then overdue at once, so those are held off first.
-[[ -n "$FROM" ]] && admin_ok quiet
+[[ -n "$FROM" ]] && admin_ok quiet "$REMOTE" "$USER_NAME"
 [[ -n "$FROM" ]] && admin_ok clock -Seconds "$(date +%s)"
 [[ "$SAC_OFF" == 1 ]] && admin_ok smart-app-control-off
 [[ "$PREPARE" == 1 ]] && admin_ok helpers "$REMOTE"
@@ -234,6 +261,12 @@ if [[ -n "$SCALE" ]]; then
 fi
 session="$(admin session "$REMOTE" "$USER_NAME")"
 [[ "$session" == yes ]] || { say "$USER_NAME isn't signed in at the test machine's desktop: $session"; exit 1; }
+# Work the machine started before the run (the clock set forward, the install of the tests' files)
+# slows every app the tests open, so the tests wait for it to settle, for three minutes at most.
+if [[ "$PREPARE" == 0 ]]; then
+  say "Waiting for the test machine to settle"
+  admin_ok settle
+fi
 
 say "Running the tests in $USER_NAME's session"
 # Cases joined with commas: the test machine's shell would split them at spaces.
@@ -263,7 +296,10 @@ answer() {
         console_shot console-lock-screen-after-the-shortcut
         done="pressed the review shortcut at the lock screen; "
       fi
-      done+="$(admin unlock "$REMOTE" "$USER_NAME"); unlocked"
+      local unlocked
+      unlocked="$(admin unlock "$REMOTE" "$USER_NAME")"
+      # Unlocked only when the session is active at the console again.
+      if [[ "$unlocked" == *" Active" ]]; then done+="$unlocked; unlocked"; else done+="$unlocked; still locked"; fi
       ;;
     *) done="nothing to do for '$1'" ;;
   esac

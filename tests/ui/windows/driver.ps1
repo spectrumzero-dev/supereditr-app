@@ -658,6 +658,27 @@ function Select-BrowserField($w, $label, $id) {
   }
 }
 
+# Selects a field like Select-BrowserField, then asks again until the browser answers within 250 ms,
+# up to nine asks in all, and notes the answers when it took more than one. A browser busy with the
+# page (after a paste, its accessibility tree catching up) answered the review's read past its
+# limit, and the review fell back to a copy; these cases are about reading and applying, so they
+# start once the browser answers as it does when idle. -asked is an answer already had.
+function Select-BrowserFieldQuickly($w, $name, $id, $asked = -1) {
+  $answers = @()
+  $ms = $asked
+  if ($ms -ge 0) { $answers += $ms } else { $ms = Select-BrowserField $w "$name $id" $id; $answers += $ms }
+  while ($answers.Count -lt 9 -and $ms -ge 250) {
+    Start-Sleep -Milliseconds 500
+    $ms = Select-BrowserField $w "$name $id" $id
+    $answers += $ms
+  }
+  if ($answers.Count -gt 1) {
+    $how = if ($ms -lt 250) { 'answered quickly' } else { 'still answered slowly; going on' }
+    Note "$name $id`: the browser $how after $($answers.Count) asks ($($answers -join ', ') ms)"
+  }
+  $ms
+}
+
 function Browser-FieldReady($id) {
   try {
     $element = [Windows.Automation.AutomationElement]::FocusedElement
@@ -703,17 +724,8 @@ function Browser-Open($name, $exe, $process, $port) {
   $ms = Select-BrowserField $w "$name plain" 'plain'
   Note "$name's accessibility answered with the focused field after $ms ms"
   # A first answer doesn't mean the browser has caught up: right after one that took 1.6 s, the
-  # first review's read took as long and fell back to a copy. Ask again until it answers quickly.
-  $answers = @($ms)
-  for ($i = 0; $i -lt 8 -and $ms -ge 250; $i++) {
-    Start-Sleep -Milliseconds 500
-    $ms = Select-BrowserField $w "$name plain" 'plain'
-    $answers += $ms
-  }
-  if ($answers.Count -gt 1) {
-    $how = if ($ms -lt 250) { 'answered quickly' } else { 'still answered slowly; going on' }
-    Note "$name's accessibility $how after $($answers.Count) asks ($($answers -join ', ') ms)"
-  }
+  # first review's read took as long and fell back to a copy.
+  Select-BrowserFieldQuickly $w $name 'plain' -asked $ms | Out-Null
   $w
 }
 function Browser-Case($name, $exe, $process, $image, $port) {
@@ -726,7 +738,7 @@ function Browser-Case($name, $exe, $process, $image, $port) {
     $clip = "Kyndal's own copy before $id."
     Clip-Set $clip
     Review "$name $id" $image "$name-$id" -beforeReview {
-      Select-BrowserField $w "$name $id" $id | Out-Null
+      Select-BrowserFieldQuickly $w $name $id | Out-Null
     }
     Check "$name ${id}: read through UI Automation, known safe" ($script:Read -match 'via UI Automation.*KnownSafe') $script:Read
     Check "$name ${id}: Alt+Enter applies, verified" ($script:Result -match ': applied') $script:Result

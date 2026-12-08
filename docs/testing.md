@@ -41,7 +41,7 @@ A run from a snapshot sets the test machine's clock forward, which makes every u
 
 A notification on screen takes the foreground when the window in front closes, and then no other window can take it back. The driver puts such a notification away when it finds one holding the foreground. When a case still can't bring its window to the front, it fails one check that names the window that has the foreground, and the next case runs.
 
-A browser with a fresh profile builds its accessibility tree when a client first asks, and its first answers can take seconds. Before its cases the driver asks for the focused field until an answer takes under 250 ms, up to nine times, and notes the answers.
+A browser with a fresh profile builds its accessibility tree when a client first asks, and its first answers can take seconds. A browser busy with the page, as after a paste, can answer as slowly. Before each field's review the driver asks for the focused field until an answer takes under 250 ms, up to nine times, and notes the answers when it asked more than once.
 
 ## Changing what a smoke test reads
 

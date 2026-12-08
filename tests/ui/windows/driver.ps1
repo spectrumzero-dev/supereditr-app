@@ -702,6 +702,18 @@ function Browser-Open($name, $exe, $process, $port) {
   # cases are about applying fixes, so the tree is built first, as any accessibility client would.
   $ms = Select-BrowserField $w "$name plain" 'plain'
   Note "$name's accessibility answered with the focused field after $ms ms"
+  # A first answer doesn't mean the browser has caught up: right after one that took 1.6 s, the
+  # first review's read took as long and fell back to a copy. Ask again until it answers quickly.
+  $answers = @($ms)
+  for ($i = 0; $i -lt 8 -and $ms -ge 250; $i++) {
+    Start-Sleep -Milliseconds 500
+    $ms = Select-BrowserField $w "$name plain" 'plain'
+    $answers += $ms
+  }
+  if ($answers.Count -gt 1) {
+    $how = if ($ms -lt 250) { 'answered quickly' } else { 'still answered slowly; going on' }
+    Note "$name's accessibility $how after $($answers.Count) asks ($($answers -join ', ') ms)"
+  }
   $w
 }
 function Browser-Case($name, $exe, $process, $image, $port) {

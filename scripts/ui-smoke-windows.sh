@@ -70,6 +70,14 @@
 # at the lock screen (with --proxmox, which also photographs the console into OUT/shots), and to
 # unlock it by connecting the session to the console again.
 #
+# One run at a time: every run takes the test machine's lock (tests/ui/windows/lock.sh), a file on
+# the test machine itself, before it changes anything there, and releases it when it ends, however
+# it ends. A run that finds it held waits for it, for 30 minutes at most (SMOKE_WIN_LOCK_WAIT, in
+# seconds), and then fails, naming the holder; a lock its holder hasn't marked held for 15 minutes
+# belongs to a run that died, and is taken over. A rollback to a snapshot also rolls the lock back,
+# so the run takes it again straight after, waiting while the machine starts. A run that finds its
+# lock taken over or gone stops, and leaves the test machine as it is, without rolling it back.
+#
 # Exit status: 0 when every check passed, 1 otherwise. OUT/summary.txt lists every check, OUT/results.tsv
 # has one line per check (case, PASS or FAIL, check, milliseconds into the case, detail), OUT/timings.tsv
 # the seconds each case took (case, seconds; slowest first, then the total), OUT/shots holds the
@@ -132,6 +140,8 @@ vm() { retry_ssh ssh "${SSH_OPTS[@]}" "$VM" "$1" | tr -d '\r'; }
 admin() { vm "powershell -NoProfile -ExecutionPolicy Bypass -File $REMOTE\\admin.ps1 $*"; }
 px() { retry_ssh ssh "${SSH_OPTS[@]}" "$PROXMOX" "$@"; }
 copy_to() { retry_ssh scp -q "${SSH_OPTS[@]}" "$@"; }
+# shellcheck source=tests/ui/windows/lock.sh
+source "$ROOT/tests/ui/windows/lock.sh"
 
 # The snapshot or the checkpoint -----------------------------------------------------------------
 
@@ -153,6 +163,7 @@ wait_for_backups() {
   say "The Proxmox host is running a backup, which slows this machine's disk; waiting for it to end"
   while [[ "$running" != 0 && "$waited" -lt 2700 ]]; do
     sleep 30; waited=$((waited + 30))
+    keep_lock
     running="$(backups_running)" || { say "Couldn't ask the Proxmox host about backups after $((waited / 60)) min; going on"; return; }
   done
   if [[ "$running" == 0 ]]; then say "The backup ended after $((waited / 60)) min"
@@ -167,16 +178,30 @@ check_free() {
   lock="$(px "qm config $VMID" | sed -n 's/^lock: //p')"
   [[ -z "$lock" ]] || { say "VM $VMID is locked ($lock), maybe by a backup"; exit 1; }
 }
+vm_status() { px "qm status $VMID" | awk '{print $2}'; }
 # Rolls back to snapshot $1, and starts the machine if the snapshot has no memory to resume.
 rollback_to() {
   px "qm rollback $VMID $1" > /dev/null || return 1
-  [[ "$(px "qm status $VMID" | awk '{print $2}')" == running ]] || px "qm start $VMID" > /dev/null
+  [[ "$(vm_status)" == running ]] || px "qm start $VMID" > /dev/null || [[ "$(vm_status)" == running ]]
 }
 from_snapshot() {
   check_free
   px "qm listsnapshot $VMID" | grep -- "-> $FROM " > /dev/null || { say "VM $VMID has no snapshot $FROM"; exit 1; }
-  say "Rolling VM $VMID back to $FROM"
-  rollback_to "$FROM" || { say "The rollback to $FROM failed; not running the tests on whatever VM $VMID holds now"; exit 1; }
+  while :; do
+    say "Rolling VM $VMID back to $FROM"
+    rollback_to "$FROM" || { say "The rollback to $FROM failed; not running the tests on whatever VM $VMID holds now"; exit 1; }
+    # The snapshot holds no lock, so the rollback let go of this run's: take it again before
+    # anything else, waiting while the machine starts. A run that took it in between rolls back
+    # itself, so this one waits for that run, then rolls back again.
+    lock_retake
+    case $? in
+      0) break ;;
+      1) say "Another run took the test machine while it rolled back: $LOCK_OTHER" ;;
+      *) exit 1 ;;
+    esac
+    lock_wait || exit 1
+    check_free
+  done
   ROLLED_BACK=1
 }
 take_checkpoint() {
@@ -195,6 +220,9 @@ restore_checkpoint() {
     say "The rollback to $SNAPSHOT failed, so VM $VMID may still hold this run's changes (Smart App Control off, SuperEditr installed). The checkpoint stays: roll back to it by hand, then delete it."
     exit 1
   fi
+  # The checkpoint holds this run's lock as it was then, maybe old enough for a waiting run to take
+  # over: mark it held before deleting the checkpoint.
+  lock_refresh || { say "The checkpoint $SNAPSHOT stays: delete it once no run uses VM $VMID"; exit 1; }
   if px "qm delsnapshot $VMID $SNAPSHOT" > /dev/null && ! px "qm listsnapshot $VMID" | grep -- "-> $SNAPSHOT " > /dev/null; then
     SNAPSHOT=""
   else
@@ -212,10 +240,46 @@ restore_snapshot() {
     exit 1
   fi
 }
-trap 'restore_checkpoint; restore_snapshot' EXIT
+# A run that no longer holds the lock, or can't be sure it does, leaves the test machine as it is:
+# another run may be using it.
+leave_machine() {
+  ROLLED_BACK=0
+  [[ -n "$SNAPSHOT" ]] && say "The checkpoint $SNAPSHOT stays: delete it once no run uses VM $VMID"
+  SNAPSHOT=""
+}
+# Marks the lock held. A run that lost it stops there.
+keep_lock() {
+  lock_refresh && return 0
+  leave_machine
+  exit 1
+}
+# However the run ends, back to the snapshot or the checkpoint, then the lock released. Ctrl+C and
+# the runner cancelling the job end it through here too, and nothing but SIGKILL interrupts this.
+# The rollback happens only while this run still holds the lock.
+finish() {
+  local rc=$?
+  trap '' INT TERM HUP
+  if [[ "$ROLLED_BACK" == 1 || -n "$SNAPSHOT" ]] && ! lock_refresh; then
+    leave_machine
+    rc=1
+  fi
+  (restore_checkpoint && restore_snapshot) || rc=1
+  lock_release
+  exit "$rc"
+}
+trap finish EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Run -------------------------------------------------------------------------------------------
 
+# A stopped machine can't be asked for its lock. A rollback would start it anyway.
+if [[ "$ROLLS_BACK" == 1 && "$(vm_status)" == stopped ]]; then
+  say "VM $VMID is stopped; starting it"
+  px "qm start $VMID" > /dev/null
+fi
+lock_wait || exit 1
 [[ -n "$FROM" ]] && from_snapshot
 [[ "$CHECKPOINT" == 1 ]] && take_checkpoint
 [[ "$PREPARE" == 1 && -n "$PROXMOX" && -n "$VMID" ]] && check_free
@@ -260,6 +324,7 @@ if [[ -n "$SCALE" ]]; then
   [[ -n "$booted" && "$(admin boot-time)" != "$booted" ]] || { say "The test machine didn't restart after the scale change"; exit 1; }
   now="$(admin scale-is "$REMOTE" "$USER_NAME")"
   [[ "$now" == "$SCALE" ]] || { say "The display scale is ${now:-unknown}%, not $SCALE%"; exit 1; }
+  keep_lock
 fi
 session="$(admin session "$REMOTE" "$USER_NAME")"
 [[ "$session" == yes ]] || { say "$USER_NAME isn't signed in at the test machine's desktop: $session"; exit 1; }
@@ -270,6 +335,7 @@ if [[ "$PREPARE" == 0 ]]; then
   admin_ok settle
 fi
 
+keep_lock
 say "Running the tests in $USER_NAME's session"
 # Cases joined with commas: the test machine's shell would split them at spaces.
 admin start "$REMOTE" "$USER_NAME" ${ONLY:+"'${ONLY// /,}'"} > /dev/null
@@ -309,8 +375,9 @@ answer() {
   say "Asked to $1: $done"
 }
 state=""
-for _ in $(seq 480); do
+for i in $(seq 480); do
   sleep 5
+  ((i % 12)) || keep_lock
   state="$(admin state "$REMOTE")"
   if [[ "$state" == asking* ]]; then
     answer "${state#asking }"

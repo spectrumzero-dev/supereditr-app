@@ -234,6 +234,92 @@ impl From<CallError> for ReadError {
     }
 }
 
+/// A call that takes this long gets a capture.log line of its own.
+const SLOW_CALL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 100 });
+
+/// The UI Automation calls one step of a capture or a replacement made, timed for capture.log, so
+/// a slow app can be told from one that's stuck: a slow app's call answers late, a stuck app's call
+/// times out and the calls after it find the worker still waiting. Each slow call is written as it
+/// ends, and [`Calls`]'s `Display` sums the step up. Durations, counts and outcomes only: no text.
+pub struct Calls {
+    /// The app and the step, such as `chrome.exe: reading the focused field`.
+    step: String,
+    started: Instant,
+    count: usize,
+    slowest: Duration,
+    /// Calls that got no answer within their limit.
+    timed_out: usize,
+    /// Calls refused because the worker was still inside an earlier call.
+    busy: usize,
+}
+
+impl Calls {
+    pub fn new(app: &str, step: &str) -> Self {
+        Calls {
+            step: format!("{app}: {step}"),
+            started: Instant::now(),
+            count: 0,
+            slowest: Duration::ZERO,
+            timed_out: 0,
+            busy: 0,
+        }
+    }
+
+    /// Makes one call, timing it.
+    pub fn time<T>(&mut self, call: impl FnOnce() -> Result<T, ReadError>) -> Result<T, ReadError> {
+        let at = Instant::now();
+        let result = call();
+        let took = at.elapsed();
+        self.count += 1;
+        self.slowest = self.slowest.max(took);
+        match &result {
+            Err(ReadError::Call(CallError::Timeout)) => self.timed_out += 1,
+            Err(ReadError::Call(CallError::Wedged)) => self.busy += 1,
+            _ => {}
+        }
+        // A call refused while the worker is busy returns at once, and a step polling then would
+        // write a line every few milliseconds: those are only counted.
+        if took >= SLOW_CALL || matches!(result, Err(ReadError::Call(CallError::Timeout))) {
+            super::trace(format_args!(
+                "{}: UI Automation call {} took {took:?} ({})",
+                self.step,
+                self.count,
+                outcome(&result)
+            ));
+        }
+        result
+    }
+}
+
+impl std::fmt::Display for Calls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {} UI Automation calls in {:?}, the slowest {:?}; {} timed out, {} found UI Automation still waiting on an earlier call",
+            self.step,
+            self.count,
+            self.started.elapsed(),
+            self.slowest,
+            self.timed_out,
+            self.busy
+        )
+    }
+}
+
+/// How a call ended, in a word or two.
+fn outcome<T>(result: &Result<T, ReadError>) -> &'static str {
+    match result {
+        Ok(_) => "answered",
+        Err(ReadError::Password) => "a password field",
+        Err(ReadError::NoText) => "no text",
+        Err(ReadError::Gone) => "the element is gone",
+        Err(ReadError::Call(CallError::Timeout)) => "timed out",
+        Err(ReadError::Call(CallError::Wedged)) => "still waiting on an earlier call",
+        Err(ReadError::Call(CallError::Unavailable)) => "UI Automation unavailable",
+        Err(ReadError::Failed(_)) => "failed",
+    }
+}
+
 /// What the capture and replace chains ask of UI Automation.
 pub trait Fields: Send + Sync {
     /// One read of the focused element and its selection, stored under a new token.

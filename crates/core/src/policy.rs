@@ -1,6 +1,9 @@
 //! Rules every platform's integration applies the same way, written once over plain data: which
-//! apps are password managers or Chromium browsers, whether a selection is still the one captured,
-//! and which parts of a capture a review leaves as written. Each platform supplies what it can read.
+//! apps are password managers or Chromium browsers, how long an app's accessibility gets to answer,
+//! whether a selection is still the one captured, and which parts of a capture a review leaves as
+//! written. Each platform supplies what it can read.
+
+use std::time::Duration;
 
 /// The operating system whose identifiers an app is known by: a bundle ID on macOS, a Wayland app
 /// ID (Hyprland's window class) on Linux, a program file name on Windows.
@@ -144,6 +147,36 @@ pub fn selection_unchanged<T: PartialEq + ?Sized>(
     same_place && captured.text == now.text && captured.context == now.context
 }
 
+/// How long a platform waits on an app's accessibility interface during one step of a review, such
+/// as reading the selection or reading a paste back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Patience {
+    /// The whole step, retries included. An app that hasn't answered by then isn't responding.
+    pub total: Duration,
+    /// One call's limit within the step.
+    pub call: Duration,
+    /// Whether a call that got no answer in time, or couldn't start because an earlier call to the
+    /// same app is still waiting, is made again while the step has time left.
+    pub retry_unanswered: bool,
+}
+
+impl Patience {
+    /// The patience for an app. A Chromium browser builds its accessibility tree when a client
+    /// first asks, and on a slow machine one answer can take seconds, even right after the browser
+    /// answered another client quickly. Its step gets at least `slow` in all, one call may take
+    /// all of it, and a call left unanswered is made again once the browser answers the earlier
+    /// one. Any other app keeps `self`. A quick answer still returns as soon as it comes, so a
+    /// browser that answers at once waits no longer; `slow` stays a firm limit, so a browser that
+    /// never answers is reported in that time.
+    pub fn for_app(self, chromium_browser: bool, slow: Duration) -> Patience {
+        if !chromium_browser {
+            return self;
+        }
+        let total = self.total.max(slow);
+        Patience { total, call: total, retry_unanswered: true }
+    }
+}
+
 /// The character ranges of a capture's text a review leaves as written, as `edits::plan` and the
 /// review get them: code, and list markers where the platform reads them; in order.
 pub fn protected_ranges(code: &[(usize, usize)], markers: &[(usize, usize)]) -> Vec<(usize, usize)> {
@@ -197,6 +230,18 @@ mod tests {
         assert!(!is_chromium_browser(Os::Windows, "chrome.exe.bak"), "a whole name");
         assert!(!is_chromium_browser(Os::Windows, "Discord.exe"), "an Electron app is no browser");
         assert!(!is_chromium_browser(Os::Linux, "chromium"), "Linux finds Chromium by its runtime");
+    }
+
+    #[test]
+    fn a_chromium_browser_gets_time_for_a_slow_answer_and_other_apps_keep_theirs() {
+        let ms = Duration::from_millis;
+        let usual = Patience { total: ms(1000), call: ms(1000), retry_unanswered: false };
+        let browser = usual.for_app(true, ms(3000));
+        assert_eq!(browser, Patience { total: ms(3000), call: ms(3000), retry_unanswered: true });
+        assert_eq!(usual.for_app(false, ms(3000)), usual, "any other app");
+        // A step that already waits longer keeps its own limit, and one call may still take all of it.
+        let long = Patience { total: ms(4000), call: ms(1500), retry_unanswered: false };
+        assert_eq!(long.for_app(true, ms(3000)), Patience { total: ms(4000), call: ms(4000), retry_unanswered: true });
     }
 
     #[test]

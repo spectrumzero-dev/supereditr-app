@@ -149,10 +149,55 @@ $ButtonType = [Windows.Automation.ControlType]::Button
 $EditType = [Windows.Automation.ControlType]::Edit
 $DocumentType = [Windows.Automation.ControlType]::Document
 
+# The window in front, by its process and title, for messages.
+function Describe-Foreground {
+  $f = [Desk]::GetForegroundWindow()
+  if ($f -eq [IntPtr]::Zero) { 'no window (the session may be locked or disconnected)' } else { "$([Desk]::Owner($f)).exe '$([Desk]::Title($f))'" }
+}
+
+# A notification on screen takes the foreground when the window in front goes away (as when a test
+# closes an app by force), and then no other window can take it: SetForegroundWindow and the title
+# bar both fail, and Esc doesn't dismiss it. When a notification has the foreground, this moves it
+# to the notification centre and brings WINDOW to the front, says what it did, and is true.
+function Clear-Notification($window) {
+  $f = [Desk]::GetForegroundWindow()
+  if ([Desk]::Owner($f) -ne 'ShellExperienceHost') { return $false }
+  $what = Flat (Ui-Text $f) 160
+  $close = Ui-All $f | Where-Object { try { $_.Current.ControlType -eq $ButtonType -and $_.Current.Name -match '^(Move this notification to Notification Center|Dismiss|Close)' } catch { $false } } | Select-Object -First 1
+  # Read before the press: once the notification is gone, asking the button for its name throws.
+  $closeName = if ($close) { try { $close.Current.Name } catch { '' } } else { '' }
+  $how = if ($close -and (Ui-Invoke $close)) { "pressed '$closeName'" } else { 'found no button to put it away' }
+  Start-Sleep -Milliseconds 300
+  if (-not [Desk]::Front($window)) {
+    # The shell's host keeps the foreground even with the notification gone; stopped, it starts
+    # again at once without it.
+    Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep 1
+    [Desk]::Front($window) | Out-Null
+    $how += ', then stopped ShellExperienceHost, which still had the foreground'
+  }
+  Note "a notification had the foreground ($what): $how"
+  $true
+}
+
+# Brings a fixture window to the front before a case drives it, putting away a notification that
+# holds the foreground. When the window still can't come to the front, the case fails here, naming
+# what has the foreground, and stops: every key it would send next would go to that window instead.
+function Bring-Front($window, $label) {
+  if ($window -ne [IntPtr]::Zero) {
+    if ([Desk]::Front($window)) { return }
+    if ((Clear-Notification $window) -and [Desk]::GetForegroundWindow() -eq $window) { return }
+    if ([Desk]::ClickCaption($window) -and [Desk]::GetForegroundWindow() -eq $window) { Note "$label came to the front through its title bar"; return }
+  }
+  $why = if ($window -eq [IntPtr]::Zero) { 'there is no such window' } else { "the foreground is $(Describe-Foreground)" }
+  Check "$label comes to the front" $false $why
+  throw [InvalidOperationException]::new("Case stopped: $label can't come to the front; $why")
+}
+
 function Assert-FixtureForeground($window, $label) {
   $foreground = [Desk]::GetForegroundWindow()
   if ($window -eq [IntPtr]::Zero -or $foreground -ne $window) {
-    throw [OperationCanceledException]::new("Fixture precondition failed for $label. Expected foreground HWND $window '$([Desk]::Title($window))', found $foreground '$([Desk]::Title($foreground))'.")
+    throw [OperationCanceledException]::new("Fixture precondition failed for $label. Expected foreground HWND $window '$([Desk]::Title($window))', found $foreground $(Describe-Foreground).")
   }
 }
 
@@ -160,6 +205,7 @@ function Assert-FixtureForeground($window, $label) {
 function Focus-Fixture($window, $label) {
   if ($window -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -ne $window) {
     [Desk]::Front($window) | Out-Null
+    if ([Desk]::GetForegroundWindow() -ne $window) { Clear-Notification $window | Out-Null }
     if ([Desk]::GetForegroundWindow() -ne $window -and [Desk]::ClickCaption($window) -and
         [Desk]::GetForegroundWindow() -eq $window) {
       Note "$label regained foreground through its title bar"
@@ -408,7 +454,7 @@ function Notepad-Open($text) {
   # Notepad's first start after the machine was rolled back took over 15 s once.
   $w = Wait-Window notepad 'smoke-sample' 40
   Start-Sleep 1
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w 'Notepad'
   # Its document answers UI Automation once it has loaded: until then a review's read times out.
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while ((Notepad-Text $w) -ne $text -and $sw.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 250 }
@@ -461,7 +507,7 @@ function Notepad-Case {
   Check 'Notepad: the document holds the fix' ($t -like "*They're going*" -and $t -like '*tomorrow*') $t
   Check 'Notepad: the clipboard is put back' ((Clip-Text) -eq 'Brynlee copied this earlier.') (Clip-Text)
   Shot 'notepad-applied'
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w 'Notepad'
   Key 'ctrl+z'
   Start-Sleep -Milliseconds 500
   # A slow undo gets three seconds more; a second Ctrl+Z is never pressed.
@@ -484,7 +530,7 @@ function Notepad-Case {
     Check 'clicking the replace key: the document holds the fix' ($t -like "*They're going*" -and $t -like '*tomorrow*') $t
     Check 'clicking the replace key closes the panel' (Wait-Closed 3)
     Shot 'notepad-replace-key'
-    [Desk]::Front($w) | Out-Null
+    Bring-Front $w 'Notepad'
     Key 'ctrl+z'
     Start-Sleep -Milliseconds 500
   }
@@ -598,25 +644,30 @@ function Double-Case {
     $keys | Add-Member -Force NoteProperty review 'Control+E Control+E'
     $j | Add-Member -Force NoteProperty windows_hotkeys $keys
   }
-  $w = Notepad-Open $Sample
-  # A single press is handed on to the app (key_hook.rs's tests): Notepad's Ctrl+E searches the web,
-  # so the driver doesn't press it once.
-  Select-NotepadAll $w
-  $mark = Log-Mark
-  Key 'ctrl+e'
-  Key 'ctrl+e'
-  $ms = Wait-Panel 6 $w
-  Check 'Ctrl+E pressed twice opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
-  Note "capture.log: $(Bare (Wait-Log $mark ' shortcut ' 4))"
-  $text = Wait-PanelText '\d+ changes?' 15
-  Check 'the panel shows a fix' ($text -match '\d+ changes?') $text
-  Shot 'double-press-review'
-  Key 'esc'
-  Check 'Esc closes the panel' (Wait-Closed 3)
-  $t = Notepad-Text $w
-  Check 'nothing reached Notepad' ($t -eq $Sample) $t
-  Close-App notepad
-  Settings-Restore $before
+  # A case that stops early must not leave the double press as the review shortcut for the cases
+  # after it.
+  try {
+    $w = Notepad-Open $Sample
+    # A single press is handed on to the app (key_hook.rs's tests): Notepad's Ctrl+E searches the
+    # web, so the driver doesn't press it once.
+    Select-NotepadAll $w
+    $mark = Log-Mark
+    Key 'ctrl+e'
+    Key 'ctrl+e'
+    $ms = Wait-Panel 6 $w
+    Check 'Ctrl+E pressed twice opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
+    Note "capture.log: $(Bare (Wait-Log $mark ' shortcut ' 4))"
+    $text = Wait-PanelText '\d+ changes?' 15
+    Check 'the panel shows a fix' ($text -match '\d+ changes?') $text
+    Shot 'double-press-review'
+    Key 'esc'
+    Check 'Esc closes the panel' (Wait-Closed 3)
+    $t = Notepad-Text $w
+    Check 'nothing reached Notepad' ($t -eq $Sample) $t
+  } finally {
+    Close-App notepad
+    Settings-Restore $before
+  }
   End-Case
 }
 
@@ -629,20 +680,23 @@ function Hook-Case {
   App-Start
   Remove-Item Env:SUPEREDITR_TEST_HOOK_STALL
   Start-Sleep 5
-  $w = Notepad-Open $Sample
-  $mark = Log-Mark
-  Key 'f24'
-  Start-Sleep 4
-  # Input the removed hook doesn't see, as a person's typing would be.
-  for ($i = 0; $i -lt 8; $i++) { Key 'shift'; Start-Sleep -Milliseconds 500 }
-  $line = Wait-Log $mark 'keyboard hook installed again' 15
-  Check 'the removed hook is noticed and installed again' ([bool]$line) $(if ($line) { Bare $line } else { (Log-Since $mark | ForEach-Object { Bare $_ }) -join '; ' })
-  Select-NotepadAll $w
-  Review 'after the hook came back' 'Notepad.exe' 'hook' 'copy'
-  Close-App notepad
-  App-Quit
-  App-Start
-  Start-Sleep 5
+  # A case that stops early must not leave the stalling hook running under the cases after it.
+  try {
+    $w = Notepad-Open $Sample
+    $mark = Log-Mark
+    Key 'f24'
+    Start-Sleep 4
+    # Input the removed hook doesn't see, as a person's typing would be.
+    for ($i = 0; $i -lt 8; $i++) { Key 'shift'; Start-Sleep -Milliseconds 500 }
+    $line = Wait-Log $mark 'keyboard hook installed again' 15
+    Check 'the removed hook is noticed and installed again' ([bool]$line) $(if ($line) { Bare $line } else { (Log-Since $mark | ForEach-Object { Bare $_ }) -join '; ' })
+    Review 'after the hook came back' 'Notepad.exe' 'hook' 'copy' -beforeReview { Select-NotepadAll $w }
+  } finally {
+    Close-App notepad
+    App-Quit
+    App-Start
+    Start-Sleep 5
+  }
   End-Case
 }
 
@@ -692,6 +746,27 @@ function Select-BrowserField($w, $label, $id) {
   }
 }
 
+# Selects a field like Select-BrowserField, then asks again until the browser answers within 250 ms,
+# up to nine asks in all, and notes the answers when it took more than one. A browser busy with the
+# page (after a paste, its accessibility tree catching up) answered the review's read past its
+# limit, and the review fell back to a copy; these cases are about reading and applying, so they
+# start once the browser answers as it does when idle. -asked is an answer already had.
+function Select-BrowserFieldQuickly($w, $name, $id, $asked = -1) {
+  $answers = @()
+  $ms = $asked
+  if ($ms -ge 0) { $answers += $ms } else { $ms = Select-BrowserField $w "$name $id" $id; $answers += $ms }
+  while ($answers.Count -lt 9 -and $ms -ge 250) {
+    Start-Sleep -Milliseconds 500
+    $ms = Select-BrowserField $w "$name $id" $id
+    $answers += $ms
+  }
+  if ($answers.Count -gt 1) {
+    $how = if ($ms -lt 250) { 'answered quickly' } else { 'still answered slowly; going on' }
+    Note "$name $id`: the browser $how after $($answers.Count) asks ($($answers -join ', ') ms)"
+  }
+  $ms
+}
+
 function Browser-FieldReady($id) {
   try {
     $element = [Windows.Automation.AutomationElement]::FocusedElement
@@ -736,50 +811,57 @@ function Browser-Open($name, $exe, $process, $port) {
   # cases are about applying fixes, so the tree is built first, as any accessibility client would.
   $ms = Select-BrowserField $w "$name plain" 'plain'
   Note "$name's accessibility answered with the focused field after $ms ms"
+  # A first answer doesn't mean the browser has caught up: right after one that took 1.6 s, the
+  # first review's read took as long and fell back to a copy.
+  Select-BrowserFieldQuickly $w $name 'plain' -asked $ms | Out-Null
   $w
 }
 function Browser-Case($name, $exe, $process, $image, $port) {
   Begin-Case $name "the composers page in $name, read through UI Automation and pasted; a password field refused"
-  $w = Browser-Open $name $exe $process $port
-  Shot "$name-page"
-  # Edge reviews every field; Chrome, on the same engine, the text box and the editable div with code.
-  $fields = if ($name -eq 'Chrome') { @('plain', 'code') } else { @('plain', 'rich', 'code', 'markdown', 'tiptap', 'lexical') }
-  foreach ($id in $fields) {
-    $clip = "Kyndal's own copy before $id."
-    Clip-Set $clip
-    Review "$name $id" $image "$name-$id" -beforeReview {
-      Select-BrowserField $w "$name $id" $id | Out-Null
+  # A case that stops early must not leave its browser open under the cases after it.
+  try {
+    $w = Browser-Open $name $exe $process $port
+    Shot "$name-page"
+    # Edge reviews every field; Chrome, on the same engine, the text box and the editable div with code.
+    $fields = if ($name -eq 'Chrome') { @('plain', 'code') } else { @('plain', 'rich', 'code', 'markdown', 'tiptap', 'lexical') }
+    foreach ($id in $fields) {
+      $clip = "Kyndal's own copy before $id."
+      Clip-Set $clip
+      Review "$name $id" $image "$name-$id" -beforeReview {
+        Select-BrowserFieldQuickly $w $name $id | Out-Null
+      }
+      Check "$name ${id}: read through UI Automation, known safe" ($script:Read -match 'via UI Automation.*KnownSafe') $script:Read
+      Check "$name ${id}: Alt+Enter applies, verified" ($script:Result -match ': applied') $script:Result
+      $value = Cdp-Value $id
+      if ($id -in 'plain', 'rich') {
+        Check "$name ${id}: the field holds the fix" ($value -like "*They're going*" -and $value -notlike '*Their going*') $value
+      } else {
+        Check "$name ${id}: both fixes land" ($value -like "*They're going to love*" -and $value -like '*really run*') $value
+        $state = Cdp "document.getElementById('$id-state').textContent"
+        Note "${id}: the page describes the field as $state"
+        # A plain-text paste into ProseMirror or Lexical takes the inline code at the selection's start,
+        # which turned the whole fix into code; the fix also goes on the clipboard as HTML to prevent it.
+        $code = if ("$state" -match 'code=([^;]*)') { $Matches[1] } else { '' }
+        Check "$name ${id}: the fix isn't turned into code" ("$state" -match 'code=' -and $code -notmatch 'love this|See you soon') "code: '$code'"
+      }
+      Check "$name ${id}: the clipboard is put back" ((Clip-Text) -eq $clip) (Clip-Text)
+      Shot "$name-$id-applied"
     }
-    Check "$name ${id}: read through UI Automation, known safe" ($script:Read -match 'via UI Automation.*KnownSafe') $script:Read
-    Check "$name ${id}: Alt+Enter applies, verified" ($script:Result -match ': applied') $script:Result
-    $value = Cdp-Value $id
-    if ($id -in 'plain', 'rich') {
-      Check "$name ${id}: the field holds the fix" ($value -like "*They're going*" -and $value -notlike '*Their going*') $value
-    } else {
-      Check "$name ${id}: both fixes land" ($value -like "*They're going to love*" -and $value -like '*really run*') $value
-      $state = Cdp "document.getElementById('$id-state').textContent"
-      Note "${id}: the page describes the field as $state"
-      # A plain-text paste into ProseMirror or Lexical takes the inline code at the selection's start,
-      # which turned the whole fix into code; the fix also goes on the clipboard as HTML to prevent it.
-      $code = if ("$state" -match 'code=([^;]*)') { $Matches[1] } else { '' }
-      Check "$name ${id}: the fix isn't turned into code" ("$state" -match 'code=' -and $code -notmatch 'love this|See you soon') "code: '$code'"
-    }
-    Check "$name ${id}: the clipboard is put back" ((Clip-Text) -eq $clip) (Clip-Text)
-    Shot "$name-$id-applied"
+    # Refused: a password field. Nothing is read, so the panel says why and the clipboard stays.
+    Clip-Set 'Rhyan copied this.'
+    $mark = Log-Mark
+    Select-BrowserField $w "$name password" 'password' | Out-Null
+    Key 'ctrl+shift+f2'
+    $text = Wait-PanelText 'password' 5
+    $line = Bare (Wait-Log $mark " shortcut $([regex]::Escape($image)): " 3)
+    Shot "$name-password"
+    Check "$name password: the review is refused" ($text -match 'password' -and $text -notmatch '\d+ changes?' -and $line -match 'password') "panel: $text; log: $line"
+    Key 'esc'
+    Wait-Closed 3 | Out-Null
+    Check "$name password: the clipboard is untouched" ((Clip-Text) -eq 'Rhyan copied this.') (Clip-Text)
+  } finally {
+    Close-App $process
   }
-  # Refused: a password field. Nothing is read, so the panel says why and the clipboard stays.
-  Clip-Set 'Rhyan copied this.'
-  $mark = Log-Mark
-  Select-BrowserField $w "$name password" 'password' | Out-Null
-  Key 'ctrl+shift+f2'
-  $text = Wait-PanelText 'password' 5
-  $line = Bare (Wait-Log $mark " shortcut $([regex]::Escape($image)): " 3)
-  Shot "$name-password"
-  Check "$name password: the review is refused" ($text -match 'password' -and $text -notmatch '\d+ changes?' -and $line -match 'password') "panel: $text; log: $line"
-  Key 'esc'
-  Wait-Closed 3 | Out-Null
-  Check "$name password: the clipboard is untouched" ((Clip-Text) -eq 'Rhyan copied this.') (Clip-Text)
-  Close-App $process
   End-Case
 }
 
@@ -789,7 +871,7 @@ function Terminal-Case {
   Start-Process wt.exe -ArgumentList '--title', 'SmokeTerminal', 'cmd.exe', '/k', 'echo Their going to love this, and it work good.'
   $w = Wait-Window WindowsTerminal '' 15
   Start-Sleep 3
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w 'Windows Terminal'
   Check 'Windows Terminal opens' ($w -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -eq $w) "window '$([Desk]::Title($w))'"
   # Windows Terminal's own Select all.
   Key 'ctrl+shift+a'
@@ -825,7 +907,7 @@ function Pad-Open($name, $text, [string[]]$extra = @()) {
   Start-Process $PadExe -ArgumentList (@($name, $file) + $extra)
   $w = Wait-Window racepad "RacePad $name" 15
   Start-Sleep -Milliseconds 500
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w "RacePad $name"
   $w
 }
 # What the editor holds, from the file it writes on every change: readable even while it hangs.
@@ -967,7 +1049,7 @@ function Races-Case {
   Key 'ctrl+a'
   Clip-Set 'Rhyan copied this before the app hung.'
   foreach ($i in 1, 2, 3) {
-    [Desk]::Front($hung) | Out-Null
+    Bring-Front $hung 'RacePad hung'
     '4000' | Set-Content $hang
     Start-Sleep -Milliseconds 400
     $mark = Log-Mark
@@ -982,7 +1064,7 @@ function Races-Case {
     Check "hung $($i): once the app answers again, the clipboard is still the user's" ((Clip-Text) -eq 'Rhyan copied this before the app hung.') (Clip-Text)
     Check "hung $($i): nothing changed in the app" ((Pad-Text 'hung') -eq $Sample) (Pad-Text 'hung')
   }
-  [Desk]::Front($hung) | Out-Null
+  Bring-Front $hung 'RacePad hung'
   Key 'ctrl+a'
   Review 'after the hangs' 'racepad.exe' 'race-hung-recovered'
   Check 'after the hangs: a review is read and applied' ($script:Read -match 'KnownSafe' -and (Outcome $script:Result) -eq 'applied') "$script:Read; $script:Result"
@@ -1083,10 +1165,10 @@ function Lock-Case {
   Check 'after unlocking, Notepad holds its own text' ($t -eq $Sample) $t
   Check 'after unlocking, the clipboard is the user''s' ((Clip-Text) -eq 'Rhyan copied this before locking.') (Clip-Text)
   Shot 'lock-unlocked'
-  # Everything works as before.
-  [Desk]::Front($w) | Out-Null
-  Key 'ctrl+a'
-  Review 'after unlocking' 'Notepad.exe' 'lock-review'
+  # Everything works as before. Notepad redraws when the session comes back, and once didn't answer
+  # UI Automation in time right after; it is selected as in the other cases, once it answers.
+  Bring-Front $w 'Notepad'
+  Review 'after unlocking' 'Notepad.exe' 'lock-review' -beforeReview { Select-NotepadAll $w }
   Check 'after unlocking: a review applies' ((Outcome $script:Result) -eq 'applied') $script:Result
   Close-App notepad
   End-Case
@@ -1115,6 +1197,20 @@ function WarmUp-Case {
 
 # Run ----------------------------------------------------------------------------------------
 
+# Runs one case. A case that stops early fails, saying why, and the next case still runs: each
+# starts its own apps. A case that couldn't bring its window to the front has already failed a check
+# naming what had the foreground.
+function Run-Case($case) {
+  try { & $case }
+  catch {
+    if ("$_" -like 'Case stopped:*') { Note "$_" }
+    else { Check 'the case ran to the end' $false "$_ at $($_.InvocationInfo.PositionMessage)" }
+    [Desk]::ReleaseModifiers()
+    Panel-Close
+    if ($script:OpenCase) { End-Case }
+  }
+}
+
 Remove-Item "$Out\results.tsv", "$Out\summary.txt", "$Out\done.txt", "$Out\capture.log", "$Out\timings.tsv" -ErrorAction SilentlyContinue
 Remove-Item "$Shots\*" -ErrorAction SilentlyContinue
 $started = [Diagnostics.Stopwatch]::StartNew()
@@ -1122,17 +1218,17 @@ Say "SuperEditr Windows smoke tests, $([Environment]::OSVersion.VersionString), 
 try {
   if ($Only -eq 'warm-up') { WarmUp-Case }
   elseif ((Install-Case | Select-Object -Last 1) -eq $true) {
-    FirstRun-Case
-    if (Wants notepad) { Notepad-Case }
-    if (Wants keys) { Keys-Case }
-    if (Wants double-press) { Double-Case }
-    if (Wants hook) { Hook-Case }
-    if (Wants edge) { Browser-Case 'Edge' $Edge 'msedge' 'msedge.exe' 9223 }
-    if (Wants chrome) { Browser-Case 'Chrome' $Chrome 'chrome' 'chrome.exe' 9222 }
-    if (Wants terminal) { Terminal-Case }
-    if (Wants races) { Races-Case }
-    if (Wants lock) { Lock-Case }
-    if (Wants webview) { Webview-Case }
+    Run-Case { FirstRun-Case }
+    if (Wants notepad) { Run-Case { Notepad-Case } }
+    if (Wants keys) { Run-Case { Keys-Case } }
+    if (Wants double-press) { Run-Case { Double-Case } }
+    if (Wants hook) { Run-Case { Hook-Case } }
+    if (Wants edge) { Run-Case { Browser-Case 'Edge' $Edge 'msedge' 'msedge.exe' 9223 } }
+    if (Wants chrome) { Run-Case { Browser-Case 'Chrome' $Chrome 'chrome' 'chrome.exe' 9222 } }
+    if (Wants terminal) { Run-Case { Terminal-Case } }
+    if (Wants races) { Run-Case { Races-Case } }
+    if (Wants lock) { Run-Case { Lock-Case } }
+    if (Wants webview) { Run-Case { Webview-Case } }
     Begin-Case watchdog "SuperEditr kept running"
     Check 'SuperEditr is still running' ([bool](Get-Process supereditr -ErrorAction SilentlyContinue))
     End-Case

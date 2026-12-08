@@ -20,24 +20,37 @@
 //! 5. **Verify** through a freshly fetched element, polled for up to a second: the document holds
 //!    the fix at the captured offset with the same text around it. A no-break space counts as a
 //!    space, and line endings as line endings, however the app writes them.
+//!    A Chromium browser gets three seconds: on a slow machine, a freshly started one can take more
+//!    than a second to answer. When the time runs out while UI Automation is still waiting on the
+//!    app's answer, that answer gets one later check of its own.
 //! 6. **Restore** the clipboard only after a verified paste with a snapshot, and only while it's still
 //!    SuperEditr's. After an unverified paste it isn't restored: a Ctrl+V still queued would paste
-//!    the user's old clipboard into the field.
+//!    the user's old clipboard into the field. Once the fix is seen in the field, the Ctrl+V has
+//!    been acted on, so a paste verified by the later check restores the clipboard too.
 
 use super::capture::{Class, Key, Services};
 use super::clipboard::{self, Incomplete, Limits, Raw, Restore, Snapshot, WriteError};
-use super::uia::{CONTEXT, Field, ReadError};
+use super::uia::{CONTEXT, CallError, Calls, Field, ReadError};
 use super::window::WindowRef;
 use super::{Capture, Source, trace};
 use crate::platform::{PlatformError, ReplaceMode, ReplaceOutcome};
 use std::time::{Duration, Instant};
-use supereditr_core::policy::{self, Selection};
+use supereditr_core::policy::{self, Os, Patience, Selection};
 
 /// How long the window and its field get to come back after the panel had focus. The focused
 /// element arrived 17–61 ms after the window in measurements.
 const FOCUS_WAIT: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 250 });
 /// How long a paste gets to show up. The slowest measured app took 84 ms.
 const PASTE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 1000 });
+/// How long a paste into a Chromium browser gets to show up ([`Patience::for_app`]): on a slow test
+/// machine, a freshly started Chrome or Edge took longer than [`PASTE_WAIT`] to answer the read back.
+const CHROMIUM_PASTE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 3000 });
+/// When the paste check runs out of time while UI Automation is still waiting on the app, how long
+/// that answer gets: one later check, so a paste that landed is still confirmed and the clipboard
+/// given back.
+const LATE_ANSWER: Duration = Duration::from_millis(if cfg!(test) { 120 } else { 1500 });
+/// A read back isn't started with less time than this: it would only time out.
+const LEAST_CALL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 100 });
 const POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 15 });
 /// How long a field that answers without its text gets to answer again.
 const NO_TEXT_WAIT: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 200 });
@@ -236,7 +249,7 @@ fn attempt<R: Raw>(
         give_back(services, snapshot, ours);
         return copy_only(PlatformError::ReplaceFailed);
     }
-    if landed(services, field, text) {
+    if landed(services, &capture.bundle_id, field, text) {
         give_back(services, snapshot, ours);
         ReplaceOutcome::Applied
     } else {
@@ -313,20 +326,60 @@ pub fn holds(document: &[u16], field: &Field, text: &str) -> bool {
     doc.get(from..).is_some_and(|rest| rest.starts_with(&expected))
 }
 
-fn landed<R: Raw>(services: &Services<'_, R>, field: &Field, text: &str) -> bool {
+/// What the latest read back found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadBack {
+    /// The app answered, without the fix where it was pasted (yet).
+    NotThere,
+    /// The call timed out, or found UI Automation still waiting on an earlier one.
+    NoAnswer,
+}
+
+/// Whether the paste shows in the field: read back until the app's paste wait runs out, and then,
+/// if the app hadn't answered the latest read back, once more when it does, within [`LATE_ANSWER`].
+fn landed<R: Raw>(services: &Services<'_, R>, app: &str, field: &Field, text: &str) -> bool {
     let started = Instant::now();
-    loop {
-        if let Ok(document) = services.fields.document(field.token, CALL)
-            && holds(&document, field, text)
-        {
-            trace(format_args!("replace: verified in {:?}", started.elapsed()));
-            return true;
-        }
-        if started.elapsed() >= PASTE_WAIT {
-            return false;
+    let patience = Patience { total: PASTE_WAIT, call: CALL, retry_unanswered: false }
+        .for_app(policy::is_chromium_browser(Os::Windows, app), CHROMIUM_PASTE_WAIT);
+    let mut calls = Calls::new(app, "reading the paste back");
+    let read_back =
+        |calls: &mut Calls, limit: Duration| match calls.time(|| services.fields.document(field.token, limit)) {
+            Ok(document) if holds(&document, field, text) => Ok(()),
+            Err(ReadError::Call(CallError::Timeout | CallError::Wedged)) => Err(ReadBack::NoAnswer),
+            _ => Err(ReadBack::NotThere),
+        };
+    let last = loop {
+        let left = patience.total.saturating_sub(started.elapsed());
+        let found = match read_back(&mut calls, patience.call.min(left).max(LEAST_CALL)) {
+            Ok(()) => {
+                trace(format_args!("replace: verified in {:?}; {calls}", started.elapsed()));
+                return true;
+            }
+            Err(found) => found,
+        };
+        if started.elapsed() >= patience.total {
+            break found;
         }
         std::thread::sleep(POLL);
+    };
+    if last == ReadBack::NoAnswer {
+        // The paste may well have landed, with the app slow to say so. One answer decides: a
+        // call refused while UI Automation still waits on the earlier one is no answer yet.
+        let late = Instant::now();
+        loop {
+            let left = LATE_ANSWER.saturating_sub(late.elapsed());
+            match read_back(&mut calls, left.max(LEAST_CALL)) {
+                Ok(()) => {
+                    trace(format_args!("replace: verified late, in {:?}; {calls}", started.elapsed()));
+                    return true;
+                }
+                Err(ReadBack::NoAnswer) if late.elapsed() < LATE_ANSWER => std::thread::sleep(POLL),
+                Err(_) => break,
+            }
+        }
     }
+    trace(format_args!("replace: not verified in {:?}; {calls}", started.elapsed()));
+    false
 }
 
 #[cfg(test)]
@@ -376,6 +429,51 @@ mod tests {
         assert!(matches!(world.replace(&capture, "they’re going"), ReplaceOutcome::Applied));
         assert_eq!(world.document(), "Rhyan said they’re going.");
         assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_chromium_browser_slow_to_show_a_paste_is_verified_and_the_clipboard_comes_back() {
+        // On a slow machine, the paste landed in a freshly started browser, but reading it back took
+        // longer than the usual paste wait.
+        let world = World::new("chrome.exe").with_document("Rhyan said their going.", "their going");
+        let capture = world.capture(true).unwrap();
+        world.read_back_takes(CALL + Duration::from_millis(50));
+        assert!(matches!(world.replace(&capture, "they’re going"), ReplaceOutcome::Applied));
+        assert_eq!(world.document(), "Rhyan said they’re going.");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_chromium_browser_that_never_shows_a_paste_is_uncertain_within_its_limit() {
+        let world = World::new("chrome.exe").with_document("Rhyan said their going.", "their going");
+        let capture = world.capture(true).unwrap();
+        world.read_back_never_answers();
+        let started = Instant::now();
+        assert!(matches!(world.replace(&capture, "they’re going"), ReplaceOutcome::Uncertain(_)));
+        let took = started.elapsed();
+        assert!(took < (CHROMIUM_PASTE_WAIT + LATE_ANSWER) * 2, "{took:?}");
+        // A Ctrl+V still queued would paste whatever is on the clipboard: the fix stays there.
+        assert_eq!(world.clipboard_text().as_deref(), Some("they’re going"));
+    }
+
+    #[test]
+    fn a_read_back_answered_after_the_paste_wait_is_checked_once_more() {
+        // The app answers the read back only after the paste wait: the later check sees the fix,
+        // so the Ctrl+V was acted on and the user's clipboard can come back.
+        let world = World::new("notepad.exe").with_document("Rhyan said their going.", "their going");
+        let capture = world.capture(true).unwrap();
+        world.read_back_takes(PASTE_WAIT + Duration::from_millis(70));
+        assert!(matches!(world.replace(&capture, "they’re going"), ReplaceOutcome::Applied));
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_later_check_that_doesnt_find_the_fix_leaves_it_on_the_clipboard() {
+        let world = World::new("notepad.exe").with_document("Rhyan said their going.", "their going").pasting_late();
+        let capture = world.capture(true).unwrap();
+        world.read_back_takes(PASTE_WAIT + Duration::from_millis(70));
+        assert!(matches!(world.replace(&capture, "they’re going"), ReplaceOutcome::Uncertain(_)));
+        assert_eq!(world.clipboard_text().as_deref(), Some("they’re going"));
     }
 
     #[test]

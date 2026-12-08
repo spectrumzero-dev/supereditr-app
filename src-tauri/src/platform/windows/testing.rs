@@ -6,12 +6,12 @@ use super::capture::{self, Desktop, InputWatch, Key, Services};
 use super::clipboard::fake::Fake;
 use super::clipboard::{CF_UNICODETEXT, Clipboard, Raw, utf16z};
 use super::replace;
-use super::uia::{CONTEXT, Field, Fields, PxRect, ReadError, Recheck};
+use super::uia::{CONTEXT, CallError, Field, Fields, PxRect, ReadError, Recheck};
 use super::window::WindowRef;
 use crate::platform::{PlatformError, ReplaceOutcome};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HTML: u32 = 0xC100;
 
@@ -83,6 +83,16 @@ pub struct World {
     on_release: Mutex<Option<Hook>>,
     /// Runs while the focused field is read.
     on_read: Mutex<Option<Hook>>,
+    /// How long the app takes to answer the next read of the focused field, and the next read back
+    /// of its text; each answers at once when None.
+    next_read_takes: Mutex<Option<Duration>>,
+    next_read_back_takes: Mutex<Option<Duration>>,
+    /// The app never answers a read of the focused field, or of its text.
+    reads_hang: AtomicBool,
+    read_backs_hang: AtomicBool,
+    /// UI Automation is inside a call the app hasn't answered until then: it refuses others, as the
+    /// worker in `uia.rs` does.
+    busy_until: Mutex<Option<Instant>>,
     /// Counts the user's other keyboard and mouse input, which SuperEditr ignores.
     inputs: Arc<AtomicUsize>,
     /// Counts the copy keys the user pressed themselves.
@@ -122,6 +132,11 @@ impl World {
             on_focus: Mutex::new(None),
             on_release: Mutex::new(None),
             on_read: Mutex::new(None),
+            next_read_takes: Mutex::new(None),
+            next_read_back_takes: Mutex::new(None),
+            reads_hang: AtomicBool::new(false),
+            read_backs_hang: AtomicBool::new(false),
+            busy_until: Mutex::new(None),
             inputs: Arc::default(),
             copy_keys: Arc::default(),
             copy_during_wait: AtomicBool::new(false),
@@ -166,6 +181,56 @@ impl World {
     pub fn answering_late(self, n: usize) -> Self {
         self.late.store(n, Ordering::SeqCst);
         self
+    }
+
+    /// The app takes `takes` to answer the next read of its focused field, as a freshly started
+    /// browser can on a slow machine.
+    pub fn read_takes(&self, takes: Duration) {
+        *self.next_read_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app never answers a read of its focused field.
+    pub fn never_answering(self) -> Self {
+        self.reads_hang.store(true, Ordering::SeqCst);
+        self
+    }
+
+    /// UI Automation is still inside an earlier call to the app, such as the one made when its
+    /// window came to the front, which the app answers `after` that.
+    pub fn still_answering_an_earlier_call(self, after: Duration) -> Self {
+        *self.busy_until.lock().unwrap() = Some(Instant::now() + after);
+        self
+    }
+
+    /// The app takes `takes` to answer the next read back of its text, after a paste.
+    pub fn read_back_takes(&self, takes: Duration) {
+        *self.next_read_back_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app never answers a read back of its text.
+    pub fn read_back_never_answers(&self) {
+        self.read_backs_hang.store(true, Ordering::SeqCst);
+    }
+
+    /// One UI Automation call to the app, as the worker in `uia.rs` makes it: refused while an
+    /// earlier call is still waiting, and timed out when the app takes longer than `limit`, after
+    /// which the worker stays busy until the app answers.
+    fn call(&self, limit: Duration, takes: Option<Duration>) -> Result<(), ReadError> {
+        if self.busy_until.lock().unwrap().is_some_and(|until| Instant::now() < until) {
+            return Err(ReadError::Call(CallError::Wedged));
+        }
+        match takes {
+            Some(takes) if takes > limit => {
+                std::thread::sleep(limit);
+                *self.busy_until.lock().unwrap() = Some(Instant::now() + (takes - limit));
+                Err(ReadError::Call(CallError::Timeout))
+            }
+            Some(takes) => {
+                std::thread::sleep(takes);
+                Ok(())
+            }
+            None => Ok(()),
+        }
     }
 
     /// The app copies `text` when sent the copy key.
@@ -391,6 +456,9 @@ impl World {
     }
 }
 
+/// How long an app that never answers takes: longer than any test runs.
+const HANG: Duration = Duration::from_secs(3600);
+
 fn context(text: &[u16], start: usize, end: usize) -> (Vec<u16>, Vec<u16>) {
     (text[start.saturating_sub(CONTEXT)..start].to_vec(), text[end..(end + CONTEXT).min(text.len())].to_vec())
 }
@@ -403,6 +471,11 @@ impl Fields for World {
             act(self);
         }
         self.read_limits.lock().unwrap().push(limit);
+        let takes = match self.reads_hang.load(Ordering::SeqCst) {
+            true => Some(HANG),
+            false => self.next_read_takes.lock().unwrap().take(),
+        };
+        self.call(limit, takes)?;
         if self.late.load(Ordering::SeqCst) > 0 {
             self.late.fetch_sub(1, Ordering::SeqCst);
             return Err(ReadError::NoText);
@@ -421,7 +494,8 @@ impl Fields for World {
         Ok(field)
     }
 
-    fn recheck(&self, token: u64, _limit: Duration) -> Result<Recheck, ReadError> {
+    fn recheck(&self, token: u64, limit: Duration) -> Result<Recheck, ReadError> {
+        self.call(limit, None)?;
         if self.rechecks_without_text.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
             return Err(ReadError::NoText);
         }
@@ -439,7 +513,12 @@ impl Fields for World {
         })
     }
 
-    fn document(&self, token: u64, _limit: Duration) -> Result<Vec<u16>, ReadError> {
+    fn document(&self, token: u64, limit: Duration) -> Result<Vec<u16>, ReadError> {
+        let takes = match self.read_backs_hang.load(Ordering::SeqCst) {
+            true => Some(HANG),
+            false => self.next_read_back_takes.lock().unwrap().take(),
+        };
+        self.call(limit, takes)?;
         let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
         let doc = self.doc.lock().unwrap();
         if doc.element != stored.1 {
@@ -448,7 +527,10 @@ impl Fields for World {
         Ok(doc.text.clone())
     }
 
-    fn focused_is(&self, token: u64, _limit: Duration) -> bool {
+    fn focused_is(&self, token: u64, limit: Duration) -> bool {
+        if self.call(limit, None).is_err() {
+            return false;
+        }
         let stored = *self.stored.lock().unwrap();
         self.app_in_front() && stored.is_some_and(|s| s.0 == token && s.1 == self.doc.lock().unwrap().element)
     }

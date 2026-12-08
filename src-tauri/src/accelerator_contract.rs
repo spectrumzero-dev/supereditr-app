@@ -93,6 +93,20 @@ fn recorded_double_presses_parse_as_recorded() {
     }
 }
 
+/// Windows accepts the double presses its recorder writes (`keys::windows_conflict`), which its
+/// keyboard hook watches for.
+#[test]
+fn windows_accepts_its_recorded_double_presses() {
+    let fixture = fixture();
+    let on_windows = |case: &&Value| case["platforms"].as_array().unwrap().iter().any(|p| p == "windows");
+    let cases: Vec<&Value> = fixture["doubled"].as_array().unwrap().iter().filter(on_windows).collect();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let accelerator = case["accelerator"].as_str().unwrap();
+        assert_eq!(keys::windows_conflict(accelerator, &[]), None, "{accelerator:?}");
+    }
+}
+
 /// macOS registers a single press with the global-shortcut plugin (`hotkeys::register_from_config`),
 /// which must accept every string the macOS recorder writes.
 #[cfg(target_os = "macos")]

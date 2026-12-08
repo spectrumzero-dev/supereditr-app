@@ -148,6 +148,25 @@ fn written(id: &str) -> String {
             outcome: &outcome_in_source("skipped: the field isn't editable"),
         }
         .to_string(),
+        "automatic-shown-gtk" => Automatic {
+            app: Some("org.gnome.TextEditor"),
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("shown"),
+        }
+        .to_string(),
+        "automatic-shown-chromium" => Automatic {
+            app: Some("chromium"),
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("shown"),
+        }
+        .to_string(),
+        "automatic-password-field" => Automatic {
+            app: None,
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("skipped: the selection couldn't be read ({error})")
+                .replace("{error}", &PlatformError::SecureField.to_string()),
+        }
+        .to_string(),
         "pasted-in-place" => PastedInPlace { app: "chromium", changes: 2, writes: 2, ms: 310 }.to_string(),
         "pasted-in-place-in-steps" => PastedInPlace { app: "chromium", changes: 5, writes: 4, ms: 640 }.to_string(),
         "pasted-whole-too-many-writes" => {
@@ -176,6 +195,7 @@ fn written(id: &str) -> String {
         "webview-stopped" => WebviewStopped { window: "overlay", process: RENDERER }.to_string(),
         "webview-made-again" => WebviewMadeAgain { window: "overlay", took: ms(850) }.to_string(),
         "hotkey-pressed" => HotkeyPressed { id: 1, action: &Some(Action::Review) }.to_string(),
+        "keyboard-hook-installed-again" => KeyboardHookInstalled { again: true }.to_string(),
         other => panic!("tests/contracts/log-lines.json lists {other}, which these tests don't write"),
     }
 }

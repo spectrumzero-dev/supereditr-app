@@ -275,12 +275,13 @@ function Wait-FixtureField($window, $label, $seconds, $probe, $sw = [Diagnostics
 
 function Panel { [Desk]::Exact('supereditr', 'SuperEditr') }
 function Panel-Text { Ui-Text (Panel) }
-# Milliseconds until the panel shows with the keyboard, or -1.
-function Wait-Panel($secs) {
+# Milliseconds until the panel shows while FRONT stays the foreground window, or -1. The keyboard
+# hook hands the panel its keys, so the reviewed window keeps the keyboard focus throughout.
+function Wait-Panel($secs, $front = [Desk]::GetForegroundWindow()) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   do {
     $p = Panel
-    if ($p -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -eq $p) { return [int]$sw.Elapsed.TotalMilliseconds }
+    if ($p -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($p) -and [Desk]::GetForegroundWindow() -eq $front) { return [int]$sw.Elapsed.TotalMilliseconds }
     Start-Sleep -Milliseconds 30
   } while ($sw.Elapsed.TotalSeconds -lt $secs)
   -1
@@ -346,14 +347,16 @@ function Wait-SettingsText($pattern, $secs) {
 # nothing was replaced and leave the clipboard alone, and Ctrl+C copies the fix. Sets $script:Read
 # (capture.log's line for reading the selection), $script:Shown (the panel's text with the fix) and
 # $script:Result (capture.log's line for the replace).
-function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $beforeReview = $null) {
+# -applyKey is the key that applies in 'apply' mode.
+function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $beforeReview = $null, $applyKey = 'alt+enter') {
   $script:Read = ''; $script:Result = ''; $script:Shown = ''
   $img = [regex]::Escape($image)
   $mark = Log-Mark
   if ($beforeReview) { & $beforeReview }
+  $front = [Desk]::GetForegroundWindow()
   Key 'ctrl+shift+f2'
-  $ms = Wait-Panel 6
-  Check "${label}: the review shortcut opens the panel with the keyboard" ($ms -ge 0) "after $ms ms"
+  $ms = Wait-Panel 6 $front
+  Check "${label}: the review shortcut opens the panel and the reviewed window stays in front" ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
   $script:Read = Bare (Wait-Log $mark " shortcut ${img}: " 4)
   if ($ms -lt 0) { Shot "$shot-no-panel"; return }
   $text = Wait-PanelText '\d+ changes?' 15
@@ -375,7 +378,7 @@ function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $b
     $script:Result = 'copy'
   } else {
     if ($beforeApply) { & $beforeApply }
-    Key 'alt+enter'
+    Key $applyKey
     # A focus that didn't come back ends the apply before anything is replaced. A replace done
     # anyway says so between the app's name and the colon (log_lines.rs, Replaced).
     $script:Result = Bare (Wait-Log $mark " replace ${img}( anyway[^:]*)?: |^\d+\.\d+ focus not back" 6)
@@ -592,8 +595,8 @@ function Keys-Case {
   $w = Notepad-Open $Sample
   Select-NotepadAll $w
   Key 'ctrl+shift+f2'
-  $ms = Wait-Panel 6
-  Check 'the review shortcut opens the panel with the keyboard' ($ms -ge 0) "after $ms ms"
+  $ms = Wait-Panel 6 $w
+  Check 'the review shortcut opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
   $text = Wait-PanelText '\d+ changes?' 15
   Check 'the panel shows a fix' ($text -match '\d+ changes?') $text
   Placement-Check $w
@@ -645,6 +648,98 @@ function Keys-Case {
   Check 'Esc leaves the text selected in Notepad' ($still -eq $Sample) "selected: '$still'"
   Shot 'keys-closed'
   Close-App notepad
+  End-Case
+}
+
+# Settings-Edit SCRIPT: quits SuperEditr, runs SCRIPT on settings.json's object, saves it and starts
+# SuperEditr again. Returns the file's text from before, for Settings-Restore.
+function Settings-Edit($script) {
+  App-Quit
+  $before = Get-Content -Raw $Settings -Encoding UTF8
+  $j = $before | ConvertFrom-Json
+  & $script $j
+  [IO.File]::WriteAllText($Settings, ($j | ConvertTo-Json -Depth 50), (New-Object Text.UTF8Encoding $false))
+  App-Start
+  Start-Sleep 5
+  $before
+}
+function Settings-Restore($before) {
+  App-Quit
+  [IO.File]::WriteAllText($Settings, $before, (New-Object Text.UTF8Encoding $false))
+  App-Start
+  Start-Sleep 5
+}
+
+# A double press is the string Settings records for Ctrl+E pressed twice (accelerators.json).
+function Double-Case {
+  Begin-Case double-press 'a double press (Ctrl+E E) as the review shortcut opens the panel, and Notepad keeps the keyboard'
+  $before = Settings-Edit {
+    param($j)
+    $keys = if ($j.PSObject.Properties['windows_hotkeys']) { $j.windows_hotkeys } else { New-Object PSObject }
+    $keys | Add-Member -Force NoteProperty review 'Control+E Control+E'
+    $j | Add-Member -Force NoteProperty windows_hotkeys $keys
+  }
+  # A case that stops early must not leave the double press as the review shortcut for the cases
+  # after it.
+  try {
+    $w = Notepad-Open $Sample
+    # A single press is handed on to the app (key_hook.rs's tests): Notepad's Ctrl+E searches the
+    # web, so the driver doesn't press it once.
+    Select-NotepadAll $w
+    $mark = Log-Mark
+    Key 'ctrl+e'
+    Key 'ctrl+e'
+    $ms = Wait-Panel 6 $w
+    Check 'Ctrl+E pressed twice opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
+    Note "capture.log: $(Bare (Wait-Log $mark ' shortcut ' 4))"
+    $text = Wait-PanelText '\d+ changes?' 15
+    Check 'the panel shows a fix' ($text -match '\d+ changes?') $text
+    Shot 'double-press-review'
+    Key 'esc'
+    Check 'Esc closes the panel' (Wait-Closed 3)
+    $t = Notepad-Text $w
+    Check 'nothing reached Notepad' ($t -eq $Sample) $t
+  } finally {
+    Close-App notepad
+    Settings-Restore $before
+  }
+  End-Case
+}
+
+# SUPEREDITR_TEST_DROP_HOOK_ON_F24 makes the keyboard hook remove itself on F24, as Windows removes a
+# hook, without telling the rest of SuperEditr. Windows doesn't remove a hook the first time it is
+# slow, so a stalling hook can't stand in for it. SuperEditr notices other input the hook missed,
+# checks by sending itself a key, and installs the hook again.
+function Hook-Case {
+  Begin-Case hook 'Windows removes the keyboard hook: SuperEditr notices, installs it again, and reviews still work'
+  App-Quit
+  $env:SUPEREDITR_TEST_DROP_HOOK_ON_F24 = '1'
+  App-Start
+  Remove-Item Env:SUPEREDITR_TEST_DROP_HOOK_ON_F24
+  Start-Sleep 5
+  # A case that stops early must not leave the dropping hook running under the cases after it.
+  try {
+    $w = Notepad-Open $Sample
+    $mark = Log-Mark
+    Key 'f24'
+    Start-Sleep 4
+    # Input the removed hook doesn't see, as a person's typing would be.
+    for ($i = 0; $i -lt 8; $i++) { Key 'shift'; Start-Sleep -Milliseconds 500 }
+    $line = Wait-Log $mark 'keyboard hook installed again' 15
+    Check 'the removed hook is noticed and installed again' ([bool]$line) $(if ($line) { Bare $line } else { (Log-Since $mark | ForEach-Object { Bare $_ }) -join '; ' })
+    # Notepad is known safe, so Enter applies. Plain Enter reaches the panel only through the hook,
+    # unlike Alt+Enter, which is also a registered shortcut while the panel shows; without the hook
+    # it would reach Notepad and replace the selection with a new line.
+    Review 'after the hook came back' 'Notepad.exe' 'hook' -beforeReview { Select-NotepadAll $w } -applyKey 'enter'
+    Check 'after the hook came back: Enter applies' ((Outcome $script:Result) -eq 'applied') $script:Result
+    $t = Notepad-Text $w
+    Check 'after the hook came back: Notepad holds the fix' ($t -like "*They're going*" -and $t -like '*tomorrow*') $t
+  } finally {
+    Close-App notepad
+    App-Quit
+    App-Start
+    Start-Sleep 5
+  }
   End-Case
 }
 
@@ -1207,6 +1302,8 @@ try {
     Run-Case { FirstRun-Case }
     if (Wants notepad) { Run-Case { Notepad-Case } }
     if (Wants keys) { Run-Case { Keys-Case } }
+    if (Wants double-press) { Run-Case { Double-Case } }
+    if (Wants hook) { Run-Case { Hook-Case } }
     if (Wants edge) { Run-Case { Browser-Case 'Edge' $Edge 'msedge' 'msedge.exe' 9223 } }
     if (Wants chrome) { Run-Case { Browser-Case 'Chrome' $Chrome 'chrome' 'chrome.exe' 9222 } }
     if (Wants terminal) { Run-Case { Terminal-Case } }

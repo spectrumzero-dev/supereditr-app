@@ -481,6 +481,18 @@ fn switching_to_another_app_closes_the_review_and_leaves_focus_there() {
     assert_eq!(state.watch_generation.load(Ordering::Relaxed), 1);
 }
 
+/// Windows reports the lock screen, or another desktop taking the input, as no window (0) in front.
+/// The panel never had focus, so this is all that tells it the user has gone.
+#[test]
+fn another_desktop_taking_the_input_closes_the_review() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    open(&state, 7, true);
+    fake.controller().on_app_switch(0);
+    assert_eq!(fake.take(), [vec![SelectionAppSwitched, ForgetFocusReturn], closes()].concat());
+    assert_eq!(showing(&state), None);
+}
+
 #[test]
 fn supereditr_coming_to_the_front_changes_nothing() {
     let state = test_state();

@@ -619,6 +619,51 @@ fn a_settled_selection_that_passes_every_rule_opens_an_automatic_review() {
 }
 
 #[test]
+fn a_selection_change_that_leaves_nothing_selected_closes_the_automatic_suggestion() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    turned_on(&state);
+    select(&fake, Ok(capture(TEXT, false)));
+    select_with(&fake, SelectionGesture::Reported);
+    assert!(showing(&state).is_some());
+    // A click in the field, or an arrow key, cleared the selection: on Linux that arrives only as
+    // another selection change.
+    select(&fake, Err(PlatformError::NoSelection));
+    let calls = select_with(&fake, SelectionGesture::Reported);
+    assert_eq!(showing(&state), None, "{calls:?}");
+    assert!(calls.contains(&Hide), "{calls:?}");
+    assert_eq!(
+        traces(&calls).last().unwrap(),
+        "automatic: after selection change, skipped: the selection couldn't be read (Select some text first.)"
+    );
+}
+
+#[test]
+fn a_selection_change_with_nothing_selected_leaves_a_review_that_has_the_keys() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    turned_on(&state);
+    let id = opened(&fake);
+    select(&fake, Err(PlatformError::NoSelection));
+    let calls = select_with(&fake, SelectionGesture::Reported);
+    assert_eq!(showing(&state), Some(id), "{calls:?}");
+    assert!(!calls.contains(&Hide));
+}
+
+#[test]
+fn an_unreadable_selection_leaves_the_automatic_suggestion_showing() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    turned_on(&state);
+    select(&fake, Ok(capture(TEXT, false)));
+    select_with(&fake, SelectionGesture::Reported);
+    let id = showing(&state).unwrap();
+    select(&fake, Err(PlatformError::Other("Brynlee’s editor isn’t responding.".into())));
+    select_with(&fake, SelectionGesture::Reported);
+    assert_eq!(showing(&state), Some(id));
+}
+
+#[test]
 fn a_rule_that_stops_an_automatic_review_is_logged_before_any_wait() {
     let state = test_state();
     let fake = Fake::new(&state);

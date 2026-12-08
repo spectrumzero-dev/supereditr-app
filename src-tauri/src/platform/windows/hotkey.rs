@@ -9,6 +9,10 @@
 //! - The thread also follows the window in front (`EVENT_SYSTEM_FOREGROUND`), which closes the
 //!   panel when the user moves to another app, and its window owns what SuperEditr puts on the
 //!   clipboard, since it answers clipboard messages.
+//! - A switch to another desktop (`EVENT_SYSTEM_DESKTOPSWITCH`), such as the lock screen or an
+//!   administrator prompt, counts as no window in front, so it closes the panel too. While the
+//!   keyboard hook hands the panel its keys the panel never has focus, so nothing else tells it the
+//!   session locked, and the reviewed window stays the foreground window of the desktop left behind.
 //!
 //! The thread never runs app code: shortcuts and window changes go to `on_event`'s own thread, so
 //! the message loop can't wait on the main thread while the main thread waits on it.
@@ -24,9 +28,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, GetWindowThreadProcessId,
-    HWND_MESSAGE, MSG, PostMessageW, RegisterClassW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_HOTKEY, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_FOREGROUND,
+    GetMessageW, GetWindowThreadProcessId, HWND_MESSAGE, MSG, PostMessageW, RegisterClassW, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_HOTKEY, WNDCLASSW,
 };
 use windows::core::w;
 
@@ -78,7 +82,8 @@ pub enum RegisterError {
 #[derive(Debug, Clone, Copy)]
 pub enum Event {
     Hotkey(i32),
-    /// A window of this process came to the front.
+    /// A window of this process came to the front, or 0 when no window did: another desktop, such
+    /// as the lock screen, took the input.
     Foreground(u32),
 }
 
@@ -124,7 +129,7 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, wparam: WPARAM, 
 
 unsafe extern "system" fn foreground_changed(
     _hook: HWINEVENTHOOK,
-    _event: u32,
+    event: u32,
     window: HWND,
     _object: i32,
     _child: i32,
@@ -132,8 +137,11 @@ unsafe extern "system" fn foreground_changed(
     _time: u32,
 ) {
     let mut pid = 0;
-    // SAFETY: `pid` is a live local; a window destroyed meanwhile makes the call fail, leaving it 0.
-    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    if event != EVENT_SYSTEM_DESKTOPSWITCH {
+        // SAFETY: `pid` is a live local; a window destroyed meanwhile makes the call fail, leaving
+        // it 0.
+        unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    }
     if let Some(events) = EVENTS.get() {
         let _ = events.send(Event::Foreground(pid));
     }
@@ -191,6 +199,16 @@ pub fn start(on_event: impl Fn(Event) + Send + 'static) {
             0,
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        // The event names no window, so it arrives as process 0.
+        let _desktop = SetWinEventHook(
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            None,
+            Some(foreground_changed),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
         );
         let _ = ready.send(());
         let mut message = MSG::default();

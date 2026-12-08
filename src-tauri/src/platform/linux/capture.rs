@@ -387,6 +387,32 @@ mod tests {
     }
 
     #[test]
+    fn an_automatic_review_reads_gtk_and_chromium_fields_through_atspi_alone() {
+        for app in ["org.gnome.TextEditor", "chromium", "google-chrome"] {
+            let world = World::new(app).with_field(field("Their going")).copying("Their going");
+            let capture = world.capture(false, false).unwrap();
+            assert_eq!((capture.source, capture.text.as_str()), (Source::Atspi, "Their going"), "{app}");
+            assert!(capture.editable, "{app}");
+            assert!(world.keys_sent().is_empty(), "{app}: no keys");
+            assert_eq!(world.clipboard_offers(), 0, "{app}: the clipboard isn't touched");
+        }
+    }
+
+    #[test]
+    fn an_automatic_review_never_reads_a_password_field_or_manager() {
+        let mut secret = field("hunter2");
+        secret.password = true;
+        let world = World::new("chromium").with_field(secret);
+        assert!(matches!(world.capture(false, false), Err(PlatformError::SecureField)));
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.clipboard_offers(), 0);
+
+        let world = World::new("org.keepassxc.KeePassXC").with_field(field("hunter2"));
+        assert!(matches!(world.capture(false, false), Err(PlatformError::SecureField)));
+        assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
     fn password_fields_and_managers_are_never_read() {
         let mut secret = field("");
         secret.password = true;

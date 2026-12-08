@@ -10,7 +10,8 @@
 # The tests themselves run on the test machine, inside the signed-in desktop user's session
 # (tests/ui/windows): they install SuperEditr from the given installer, then review text in Notepad, Edge, Chrome and Windows Terminal with the
 # review shortcut, Alt+Enter, Tab, Space, digits, / and Esc, and look at Settings with no AI and with
-# a signed-out Claude Code. Then the races: two identical sentences, the focus moving and the user
+# a signed-out Claude Code. A double press starts a review, and a keyboard hook Windows removed is
+# installed again. Then the races: two identical sentences, the focus moving and the user
 # copying while a fix is applied, a paste the app acts on late, and an app that keeps hanging; the
 # session locked with the panel open; and WebView2's processes stopping under SuperEditr. No AI
 # account and no sign-in is used: reviews come from the built-in rule-based checker. Not covered:
@@ -33,7 +34,8 @@
 #   --desktop-user NAME  the signed-in standard user whose desktop the tests drive
 #   --identity FILE      the SSH key for both hosts
 #   --out DIR            where results and screenshots go (default build/ui-smoke-windows)
-#   --only "CASE ..."    run only these cases: notepad keys edge chrome terminal races lock webview
+#   --only "CASE ..."    run only these cases: notepad keys double-press hook edge chrome terminal
+#                        races lock webview
 #                        (install and first-run always run)
 #
 # When the test machine is a Proxmox virtual machine, these make each run start from a known state

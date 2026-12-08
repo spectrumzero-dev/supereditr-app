@@ -26,7 +26,7 @@ interface KeyEvent {
 
 interface Accelerators {
   cases: { name: string; platforms: Platform[]; event: KeyEvent; accelerator: string | null }[];
-  doubled: { name: string; event: KeyEvent; accelerator: string }[];
+  doubled: { name: string; platforms: Platform[]; event: KeyEvent; accelerator: string }[];
   windowsKeyNames: { vk: string; name: string }[];
 }
 
@@ -68,11 +68,13 @@ describe("accelerators.json", () => {
 
   // ShortcutInput.svelte writes a double press as the recorded chord, a space, and the chord again.
   for (const c of accelerators.doubled) {
-    it(`records the chord of ${c.name}`, () => {
-      setPlatform("macos");
-      const chord = acceleratorFromEvent(keydown(c.event));
-      expect(`${chord} ${chord}`).toBe(c.accelerator);
-    });
+    for (const platform of c.platforms) {
+      it(`records the chord of ${c.name} on ${platform}`, () => {
+        setPlatform(platform);
+        const chord = acceleratorFromEvent(keydown(c.event));
+        expect(`${chord} ${chord}`).toBe(c.accelerator);
+      });
+    }
   }
 
   // keys::name also names Esc, Backspace, Delete, PrintScreen and Pause, and gives every other key

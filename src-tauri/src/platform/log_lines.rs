@@ -426,5 +426,22 @@ impl Display for WebviewMadeAgain<'_> {
     }
 }
 
+/// The keyboard hook went in (Windows): `keyboard hook installed`, or, after a probe found that Windows
+/// had removed it, `keyboard hook installed again: Windows had removed it`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct KeyboardHookInstalled {
+    pub again: bool,
+}
+
+impl Display for KeyboardHookInstalled {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.again {
+            write!(f, "keyboard hook installed again: Windows had removed it")
+        } else {
+            write!(f, "keyboard hook installed")
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

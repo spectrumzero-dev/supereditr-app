@@ -782,13 +782,19 @@ automatic_case() {
   check "Chromium: the log says it was shown" "$(ok has "$line" "automatic chromium: after selection change, shown")" "${line#* }"
   vm "shot 71-automatic-chromium"
   vm "cdp \"document.getElementById('plain').setSelectionRange(0, 0)\"" > /dev/null
-  check "Chromium: clearing the selection hides the suggestion" "$(ok vm 'wait_closed 3')"
+  # Only a suggestion that showed can be hidden.
+  local hidden=0
+  [[ "$shown" != none ]] && vm 'wait_closed 3' && hidden=1
+  check "Chromium: clearing the selection hides the suggestion" "$hidden" "$([[ "$shown" == none ]] && echo "none was showing")"
 
-  # A password field shows nothing.
+  # A password field shows nothing, and the log says its selection was seen and not read.
   mark="$(vm log_mark)"
   vm "cdp_select password" > /dev/null
   why="$(stays_hidden "$mark" chromium)"
-  check "Chromium: a password field shows nothing" "$(($? == 0))" "${why:-no automatic line}"
+  hidden=$((! $?))
+  line="$(vm "wait_log $mark 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 1")"
+  check "Chromium: a password field shows nothing" "$hidden" "${why:-no automatic line}"
+  check "Chromium: the log says the password field wasn't read" "$(ok isnt "$line" "")" "${line#* }"
 
   # An excluded app shows nothing.
   check "exclude Chromium" "$(ok settings_change '.excluded_apps += ["chromium"]')"

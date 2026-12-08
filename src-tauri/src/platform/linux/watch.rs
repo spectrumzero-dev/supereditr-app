@@ -10,7 +10,9 @@
 //! - **A caret move** is typing or a click that moves it: the user has moved on. An app also moves
 //!   its caret with each step of a selection, so a caret move just after a selection change is
 //!   part of it.
-//! - **Focus moving** to another object, such as another field, is the user moving on too.
+//! - **Focus moving** to another object, such as another field, is the user moving on too. Focus
+//!   arriving at the object whose selection is under way is not: Chromium reports a field's focus
+//!   after its selection when both change at once, as when a page or Tab selects a field's text.
 //!
 //! A click that clears the selection is reported only as a selection change. The automatic review
 //! then finds nothing selected and closes the suggestion it was showing (`review.rs`).
@@ -43,8 +45,9 @@ pub enum Report {
 /// A message to the watcher.
 #[derive(Debug)]
 pub enum Message {
-    /// `report`, from the app on accessibility bus name `bus`.
-    Report(Report, String),
+    /// `report` about the object at `path` (third) in the app on accessibility bus name `bus`
+    /// (second).
+    Report(Report, String, String),
     /// Another app or workspace came to the front: a selection under way belonged to the one left.
     Switched,
 }
@@ -57,25 +60,35 @@ pub struct Selections {
     settles_at: Option<Instant>,
     /// The last selection change.
     last_change: Option<Instant>,
+    /// The object of the last selection change: its bus name and path.
+    selecting: Option<(String, String)>,
 }
 
 impl Selections {
-    /// Takes a report from the app in front. Returns what to tell the review now, if anything.
-    pub fn feed(&mut self, report: Report, now: Instant) -> Option<WatchEvent> {
+    /// Takes a report about `object` (bus name and path) from the app in front. Returns what to
+    /// tell the review now, if anything.
+    pub fn feed(&mut self, report: Report, object: (&str, &str), now: Instant) -> Option<WatchEvent> {
         match report {
             Report::Selection => {
                 self.last_change = Some(now);
+                self.selecting = Some((object.0.to_string(), object.1.to_string()));
                 // The first change of a gesture holds off an automatic review about to start.
                 self.settles_at.replace(now + SETTLE).is_none().then_some(WatchEvent::Wait)
             }
             Report::Caret if self.last_change.is_some_and(|at| now.saturating_duration_since(at) < WITH_SELECTION) => {
                 None
             }
+            // The field being selected getting focus along with its selection: the user hasn't moved on.
+            Report::Focus if self.settles_at.is_some() && self.is_selecting(object) => None,
             Report::Caret | Report::Focus => {
                 self.settles_at = None;
                 Some(WatchEvent::Interaction)
             }
         }
+    }
+
+    fn is_selecting(&self, (bus, path): (&str, &str)) -> bool {
+        self.selecting.as_ref().is_some_and(|(b, p)| b == bus && p == path)
     }
 
     /// Forgets a selection under way: another app came to the front.
@@ -123,10 +136,10 @@ pub async fn run(
             // The app has quit.
             Some(None) => return,
             Some(Some(Message::Switched)) => selections.switched(),
-            Some(Some(Message::Report(report, bus))) => {
+            Some(Some(Message::Report(report, bus, path))) => {
                 let from = atspi.pid_of(&bus).await.ok();
                 if counts(from, front(), own, acting())
-                    && let Some(event) = selections.feed(report, Instant::now())
+                    && let Some(event) = selections.feed(report, (&bus, &path), Instant::now())
                 {
                     on_event(event);
                 }
@@ -145,10 +158,13 @@ mod tests {
     use super::*;
 
     const STEP: Duration = Duration::from_millis(16);
+    /// The field the tests select in, and another field in the same app.
+    const FIELD: (&str, &str) = (":1.31", "/org/a11y/atspi/accessible/12");
+    const OTHER: (&str, &str) = (":1.31", "/org/a11y/atspi/accessible/14");
 
     /// Feeds `reports`, `STEP` apart from `start`, and returns what each said.
     fn feed(selections: &mut Selections, start: Instant, reports: &[Report]) -> Vec<Option<WatchEvent>> {
-        reports.iter().enumerate().map(|(i, &report)| selections.feed(report, start + STEP * i as u32)).collect()
+        reports.iter().enumerate().map(|(i, &report)| selections.feed(report, FIELD, start + STEP * i as u32)).collect()
     }
 
     fn settled() -> Option<WatchEvent> {
@@ -184,11 +200,11 @@ mod tests {
     fn typing_or_moving_the_caret_is_an_interaction_and_cancels_a_selection() {
         let mut selections = Selections::default();
         let start = Instant::now();
-        assert_eq!(selections.feed(Report::Caret, start), Some(WatchEvent::Interaction));
-        selections.feed(Report::Selection, start);
+        assert_eq!(selections.feed(Report::Caret, FIELD, start), Some(WatchEvent::Interaction));
+        selections.feed(Report::Selection, FIELD, start);
         // Typed over a moment later, before the selection settled.
         let later = start + WITH_SELECTION;
-        assert_eq!(selections.feed(Report::Caret, later), Some(WatchEvent::Interaction));
+        assert_eq!(selections.feed(Report::Caret, FIELD, later), Some(WatchEvent::Interaction));
         assert_eq!(selections.settles_at(), None);
         assert_eq!(selections.due(later + SETTLE), None);
     }
@@ -197,20 +213,33 @@ mod tests {
     fn focus_moving_is_an_interaction_and_cancels_a_selection() {
         let mut selections = Selections::default();
         let start = Instant::now();
-        selections.feed(Report::Selection, start);
-        assert_eq!(selections.feed(Report::Focus, start + STEP), Some(WatchEvent::Interaction));
+        selections.feed(Report::Selection, FIELD, start);
+        assert_eq!(selections.feed(Report::Focus, OTHER, start + STEP), Some(WatchEvent::Interaction));
         assert_eq!(selections.due(start + SETTLE * 2), None);
+    }
+
+    #[test]
+    fn focus_reported_with_a_fields_selection_is_part_of_it() {
+        // Chromium, when a page or Tab selects a field's text: the selection, the caret, then the
+        // field getting focus, in one batch.
+        let mut selections = Selections::default();
+        let start = Instant::now();
+        let events = feed(&mut selections, start, &[Report::Selection, Report::Caret, Report::Focus]);
+        assert_eq!(events, [Some(WatchEvent::Wait), None, None]);
+        assert_eq!(selections.due(start + SETTLE), settled());
+        // Once the selection has been reviewed, focus coming back to the field is the user again.
+        assert_eq!(selections.feed(Report::Focus, FIELD, start + SETTLE * 2), Some(WatchEvent::Interaction));
     }
 
     #[test]
     fn a_selection_under_way_is_forgotten_when_another_app_comes_to_the_front() {
         let mut selections = Selections::default();
         let start = Instant::now();
-        selections.feed(Report::Selection, start);
+        selections.feed(Report::Selection, FIELD, start);
         selections.switched();
         assert_eq!(selections.due(start + SETTLE), None);
         assert_eq!(
-            selections.feed(Report::Caret, start + STEP),
+            selections.feed(Report::Caret, FIELD, start + STEP),
             Some(WatchEvent::Interaction),
             "no selection to go with"
         );
@@ -220,9 +249,9 @@ mod tests {
     fn a_new_gesture_after_a_review_holds_off_the_next_one_again() {
         let mut selections = Selections::default();
         let start = Instant::now();
-        selections.feed(Report::Selection, start);
+        selections.feed(Report::Selection, FIELD, start);
         assert_eq!(selections.due(start + SETTLE), settled());
-        assert_eq!(selections.feed(Report::Selection, start + SETTLE * 2), Some(WatchEvent::Wait));
+        assert_eq!(selections.feed(Report::Selection, FIELD, start + SETTLE * 2), Some(WatchEvent::Wait));
     }
 
     #[test]

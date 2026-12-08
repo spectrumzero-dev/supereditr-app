@@ -303,6 +303,19 @@
       ]
     },
     {
+      "id": "automatic-password-field",
+      "writer": "Automatic",
+      "text": "automatic: after selection change, skipped: the selection couldn't be read (SuperEditr doesn’t read password fields.)",
+      "matched_by": [
+        {
+          "driver": "linux",
+          "file": "scripts/ui-smoke-linux.sh",
+          "kind": "regex",
+          "pattern": "skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields"
+        }
+      ]
+    },
+    {
       "id": "automatic-not-editable",
       "writer": "Automatic",
       "text": "automatic com.apple.Terminal: after ⌘A, skipped: the field isn't editable",

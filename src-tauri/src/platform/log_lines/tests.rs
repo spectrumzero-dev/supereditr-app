@@ -160,6 +160,13 @@ fn written(id: &str) -> String {
             outcome: &outcome_in_source("shown"),
         }
         .to_string(),
+        "automatic-password-field" => Automatic {
+            app: None,
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("skipped: the selection couldn't be read ({error})")
+                .replace("{error}", &PlatformError::SecureField.to_string()),
+        }
+        .to_string(),
         "pasted-in-place" => PastedInPlace { app: "chromium", changes: 2, writes: 2, ms: 310 }.to_string(),
         "pasted-in-place-in-steps" => PastedInPlace { app: "chromium", changes: 5, writes: 4, ms: 640 }.to_string(),
         "pasted-whole-too-many-writes" => {

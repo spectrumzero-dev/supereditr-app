@@ -257,12 +257,12 @@ impl Atspi {
                 Ok(Event::Object(ObjectEvents::StateChanged(changed))) => changed,
                 Ok(Event::Object(ObjectEvents::TextSelectionChanged(changed))) => {
                     self.text_events.notify_one();
-                    self.report(Report::Selection, changed.item.name_as_str());
+                    self.report(Report::Selection, changed.item.name_as_str(), changed.item.path_as_str());
                     continue;
                 }
                 Ok(Event::Object(ObjectEvents::TextCaretMoved(moved))) => {
                     self.text_events.notify_one();
-                    self.report(Report::Caret, moved.item.name_as_str());
+                    self.report(Report::Caret, moved.item.name_as_str(), moved.item.path_as_str());
                     continue;
                 }
                 Ok(Event::Object(ObjectEvents::TextChanged(_))) => {
@@ -277,19 +277,20 @@ impl Atspi {
             let (Some(bus), path) = (changed.item.name_as_str(), changed.item.path_as_str()) else { continue };
             let id = FieldId { bus: bus.to_string(), path: path.to_string() };
             self.last_focus.lock().unwrap().insert(id.bus.clone(), id);
-            self.report(Report::Focus, Some(bus));
+            self.report(Report::Focus, Some(bus), path);
         }
         Ok(())
     }
 
-    /// Hands a report from the app on bus name `bus` to the selection watcher, while it watches.
-    fn report(&self, report: Report, bus: Option<&str>) {
+    /// Hands a report about object `path` of the app on bus name `bus` to the selection watcher,
+    /// while it watches.
+    fn report(&self, report: Report, bus: Option<&str>, path: &str) {
         let Some(bus) = bus else { return };
         if !self.watching.load(Ordering::Relaxed) {
             return;
         }
         if let Some(watcher) = self.watcher.lock().unwrap().as_ref() {
-            let _ = watcher.send(Message::Report(report, bus.to_string()));
+            let _ = watcher.send(Message::Report(report, bus.to_string(), path.to_string()));
         }
     }
 

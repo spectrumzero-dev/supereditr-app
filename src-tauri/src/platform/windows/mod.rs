@@ -15,6 +15,7 @@
 mod apps;
 mod capture;
 mod clipboard;
+mod formatting;
 pub mod hotkey;
 mod input;
 pub mod keyboard;
@@ -72,8 +73,8 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Ranges of `text` a review leaves as written: code. No Windows read finds code or list
-    /// markers yet.
+    /// Ranges of `text` a review leaves as written: code, as a web field's formatting shows it.
+    /// No Windows read finds code in other fields.
     pub fn protected(&self) -> Vec<(usize, usize)> {
         supereditr_core::policy::protected_ranges(&self.code, &[])
     }
@@ -113,7 +114,7 @@ impl Capture {
             bounds,
             editable: class == Class::KnownSafe,
             playground: false,
-            code: Vec::new(),
+            code: field.rich.as_ref().map(|rich| rich.code()).unwrap_or_default(),
             source: Source::Uia,
             window: Some(window),
             field: Some(field),
@@ -339,23 +340,30 @@ pub fn focused_app_identity() -> Option<(i32, String, String)> {
     Some((front.pid as i32, image, name))
 }
 
-/// Pastes `text` over the captured selection. `_proofread` asks macOS to change only the words a
-/// proofread fixes; Windows replaces the whole selection. Runs on a worker thread.
-pub fn replace(capture: &Capture, text: &str, _proofread: bool, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
-    replace_with(capture, text, replace::Clip::Restore, mode)
+/// Pastes `text` over the captured selection. `proofread` says it is a proofread of the selection:
+/// in a web field with formatting, a few changes are pasted one by one over only the words they
+/// fix. Runs on a worker thread.
+pub fn replace(capture: &Capture, text: &str, proofread: bool, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
+    replace_with(capture, text, proofread, replace::Clip::Restore, mode)
 }
 
 /// Pastes `text` over the captured selection without putting the clipboard aside, after a
 /// replacement that couldn't (`PlatformError::ClipboardUnrestorable`): the fix stays on the
 /// clipboard. Every other check runs as for [`replace`]. Runs on a worker thread.
 pub fn replace_anyway(capture: &Capture, text: &str) -> ReplaceOutcome {
-    replace_with(capture, text, replace::Clip::Leave, super::ReplaceMode::Apply)
+    replace_with(capture, text, false, replace::Clip::Leave, super::ReplaceMode::Apply)
 }
 
-fn replace_with(capture: &Capture, text: &str, clip: replace::Clip, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
+fn replace_with(
+    capture: &Capture,
+    text: &str,
+    proofread: bool,
+    clip: replace::Clip,
+    mode: super::ReplaceMode<'_>,
+) -> ReplaceOutcome {
     let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let _acting = selections::Acting::begin();
-    replace::replace(&services(), capture, text, clip, mode)
+    replace::replace(&services(), capture, text, proofread, clip, mode)
 }
 
 /// Puts `text` on the clipboard for the user to paste. The copy is made on a thread of its own, one

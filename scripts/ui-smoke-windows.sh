@@ -145,7 +145,7 @@ rollback_to() {
 }
 from_snapshot() {
   check_free
-  px "qm listsnapshot $VMID" | grep -q -- "-> $FROM " || { say "VM $VMID has no snapshot $FROM"; exit 1; }
+  px "qm listsnapshot $VMID" | grep -- "-> $FROM " > /dev/null || { say "VM $VMID has no snapshot $FROM"; exit 1; }
   say "Rolling VM $VMID back to $FROM"
   rollback_to "$FROM" || { say "The rollback to $FROM failed; not running the tests on whatever VM $VMID holds now"; exit 1; }
   ROLLED_BACK=1
@@ -156,7 +156,7 @@ take_checkpoint() {
   say "Checkpoint $SNAPSHOT of VM $VMID, with its memory"
   px "qm snapshot $VMID $SNAPSHOT --vmstate 1 --description 'SuperEditr Windows smoke test run, rolled back and deleted when the run ends.'" > /dev/null ||
     { say "The checkpoint failed"; exit 1; }
-  px "qm listsnapshot $VMID" | grep -q -- "-> $SNAPSHOT " || { say "The checkpoint isn't listed"; exit 1; }
+  px "qm listsnapshot $VMID" | grep -- "-> $SNAPSHOT " > /dev/null || { say "The checkpoint isn't listed"; exit 1; }
 }
 restore_checkpoint() {
   [[ -n "$SNAPSHOT" ]] || return 0
@@ -166,7 +166,7 @@ restore_checkpoint() {
     say "The rollback to $SNAPSHOT failed, so VM $VMID may still hold this run's changes (Smart App Control off, SuperEditr installed). The checkpoint stays: roll back to it by hand, then delete it."
     exit 1
   fi
-  if px "qm delsnapshot $VMID $SNAPSHOT" > /dev/null && ! px "qm listsnapshot $VMID" | grep -q -- "-> $SNAPSHOT "; then
+  if px "qm delsnapshot $VMID $SNAPSHOT" > /dev/null && ! px "qm listsnapshot $VMID" | grep -- "-> $SNAPSHOT " > /dev/null; then
     SNAPSHOT=""
   else
     say "Couldn't delete the checkpoint $SNAPSHOT"
@@ -296,4 +296,4 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f "$OUT/timings.tsv" ]]; then
     awk -F '\t' '{ printf "| %s | %s |\n", $1, $2 }' "$OUT/timings.tsv"; } >> "$GITHUB_STEP_SUMMARY"
 fi
 [[ "$state" == "done" && -f "$OUT/results.tsv" ]] || { say "The driver didn't finish"; exit 1; }
-! cut -f2 "$OUT/results.tsv" | grep -q FAIL
+! cut -f2 "$OUT/results.tsv" | grep FAIL > /dev/null

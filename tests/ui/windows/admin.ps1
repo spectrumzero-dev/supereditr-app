@@ -19,8 +19,11 @@
 #   admin.ps1 helpers ROOT                compiles the helper programs from ROOT into the folder where
 #                                         every run finds them (helpers.ps1), for a snapshot prepared
 #                                         for the tests
-#   admin.ps1 quiet                       holds off the updaters and maintenance that a clock set forward
-#                                         makes overdue, for a machine rolled back after the run
+#   admin.ps1 quiet ROOT USER             holds off the updaters and maintenance that a clock set forward
+#                                         makes overdue, and USER's OneDrive and notifications, for a
+#                                         machine rolled back after the run
+#   admin.ps1 settle [-Seconds N]         waits up to N seconds (180) until the CPUs have been under 20 %
+#                                         busy for 15 s, naming the busiest processes every 15 s
 #   admin.ps1 clock -Seconds N            sets the clock to N seconds after 1970 (UTC): a snapshot taken
 #                                         with its memory comes back with the clock it had then
 param([string]$Action, [string]$Root = 'C:\SmokeWin', [string]$User = '', [string]$Only = '', [long]$Seconds = 0)
@@ -84,23 +87,110 @@ switch ($Action) {
     Hold 'listing the updater tasks' {
       $script:tasks = @(Get-ScheduledTask | Where-Object {
           $_.State -ne 'Disabled' -and (
-            ($_.TaskPath -eq '\Microsoft\Windows\WindowsUpdate\' -and $_.TaskName -eq 'Scheduled Start') -or
+            ($_.TaskPath -eq '\Microsoft\Windows\WindowsUpdate\' -and $_.TaskName -in 'Scheduled Start', 'sih', 'sihboot', 'sihpostreboot') -or
+            $_.TaskName -like '*WinGet*' -or $_.TaskName -like '*AppInstaller*' -or
+            ($_.TaskPath -eq '\Microsoft\Windows\WaaSMedic\') -or
+            ($_.TaskPath -eq '\Microsoft\Windows\Servicing\' -and $_.TaskName -eq 'StartComponentCleanup') -or
+            $_.TaskPath -eq '\Microsoft\Windows\PushToInstall\' -or
             $_.TaskPath -in '\Microsoft\Windows\InstallService\', '\Microsoft\Windows\Windows Defender\' -or
             $_.TaskPath -like '\GoogleSystem\*' -or $_.TaskName -like 'MicrosoftEdgeUpdate*') })
     }
     foreach ($t in $tasks) { Hold "task $($t.TaskName)" { $t | Disable-ScheduledTask | Out-Null } }
-    $services = @('wuauserv', 'UsoSvc', 'BITS', 'InstallService', 'edgeupdate', 'edgeupdatem', 'WSearch') +
+    # TrustedInstaller runs TiWorker, which services Windows components; nothing the tests do needs
+    # it. WaaSMedicSvc repairs Windows Update and starts its SIH client; Windows may refuse to change
+    # it, which the output then says.
+    $services = @('wuauserv', 'UsoSvc', 'BITS', 'InstallService', 'edgeupdate', 'edgeupdatem', 'WSearch', 'TrustedInstaller', 'WaaSMedicSvc') +
       @(Get-Service 'GoogleUpdater*' -ErrorAction SilentlyContinue | ForEach-Object Name)
     foreach ($s in $services) {
       if (-not (Get-Service $s -ErrorAction SilentlyContinue)) { continue }
       # -NoWait: a service slow to stop doesn't hold up the run; disabled, it can't start again.
       Hold "service $s" { Set-Service $s -StartupType Disabled; Stop-Service $s -Force -NoWait }
     }
+    # The desktop user's own background work. OneDrive updates itself and, once it has, can show a
+    # notification that stays until it's answered; a notification on screen as a window closes can
+    # take the foreground from the app the tests drive. So OneDrive is stopped and its tasks
+    # turned off, and so are the desktop user's notifications (Settings' Notifications switch and
+    # the policy that turns toasts off), which apply once the notification service starts again.
+    if ($User) {
+      $sid = (New-Object System.Security.Principal.NTAccount($User)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+      Hold "$User's notifications" {
+        Set-Policy "Registry::HKEY_USERS\$sid\Software\Microsoft\Windows\CurrentVersion\PushNotifications" ToastEnabled 0
+        Set-Policy "Registry::HKEY_USERS\$sid\Software\Policies\Microsoft\Windows\CurrentVersion\PushNotifications" NoToastApplicationNotification 1
+        Get-Service 'WpnUserService_*' | Restart-Service -Force
+      }
+      Hold "$User's OneDrive tasks" {
+        Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -like 'OneDrive *' -and $_.State -ne 'Disabled' } |
+          Disable-ScheduledTask | Out-Null
+      }
+    }
+    # Processes that are already running: OneDrive, its setup and updater, the Windows Package
+    # Manager's server (winget, which App Installer starts with no scheduled task of its own) and the
+    # Windows Update health and servicing workers.
+    Hold 'OneDrive, winget and update workers' {
+      Get-Process OneDrive, OneDriveSetup, OneDriveStandaloneUpdater, FileCoAuth, WindowsPackageManagerServer, winget, sihclient, MoUsoCoreWorker, TiWorker -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    }
     # The network stays open: with outbound traffic blocked, Defender's cloud lookup of the
     # installer and SuperEditr's first start waited out connection timeouts (40 s against 4 s).
     $line = "held off $($held.Count) updaters and maintenance jobs"
     if ($missed.Count) { $line += "; couldn't hold: $($missed -join '; ')" }
     $line
+  }
+  'settle' {
+    # Waits until the machine has settled: the CPUs under 20 % busy for 15 s in a row, up to
+    # -Seconds (default 180), then says how long that took. Every 15 s it names the busiest
+    # processes, so a run that starts on a busy machine says what kept it busy. Never fails: past
+    # the bound the run goes on, and says so.
+    $limit = if ($Seconds -gt 0) { $Seconds } else { 180 }
+    $under = 20; $needed = 15
+    $cores = [Environment]::ProcessorCount
+    # One sample a second of the whole machine, and every fifth second of every process as well, so
+    # a process that lived only a few seconds is likely counted too; sampling every process costs
+    # CPU of its own. A process's share is of all the CPUs, like the total's.
+    $total = '\Processor(_Total)\% Processor Time'
+    $counters = $total, '\Process(*)\% Processor Time', '\Process(*)\ID Process'
+    $looks = 0
+    $services = @{}
+    foreach ($s in Get-CimInstance Win32_Service -Filter 'ProcessId > 0') { $services[[int]$s.ProcessId] += @($s.Name) }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $calm = 0; $loads = @(); $used = @{}; $from = 0.0; $load = 0
+    $settled = $false
+    function Busiest {
+      $top = @($used.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 6 |
+          ForEach-Object { $share = [int]($_.Value / [Math]::Max(1, $looks) / $cores); if ($share -ge 2) { "$($_.Key) $share%" } })
+      if ($top.Count) { $top -join ', ' } else { 'nothing over 2%' }
+    }
+    while ($sw.Elapsed.TotalSeconds -lt $limit) {
+      $every = ($loads.Count % 5) -eq 0
+      $set = (Get-Counter $(if ($every) { $counters } else { $total }) -SampleInterval 1 -MaxSamples 1 -ErrorAction SilentlyContinue).CounterSamples
+      if ($every) { $looks++ }
+      $ids = @{}; $times = @{}
+      foreach ($c in $set) {
+        if ($c.Path -like '*\processor(_total)\*') { $load = [int]$c.CookedValue }
+        elseif ($c.InstanceName -in '_total', 'idle') { }
+        elseif ($c.Path -like '*\id process') { $ids[$c.InstanceName] = [int]$c.CookedValue }
+        else { $times[$c.InstanceName] = $c.CookedValue }
+      }
+      foreach ($i in $times.Keys) {
+        if ($times[$i] -le 0) { continue }
+        $name = $i -replace '#\d+$', ''
+        $id = $ids[$i]
+        # A shared service host is named by its services.
+        if ($name -eq 'svchost' -and $id -and $services.ContainsKey($id)) { $name = "svchost($(($services[$id] | Select-Object -First 2) -join ','))" }
+        $used[$name] += $times[$i]
+      }
+      $loads += $load
+      if ($load -lt $under) { $calm++ } else { $calm = 0 }
+      if ($calm -ge $needed) { $settled = $true; break }
+      $at = $sw.Elapsed.TotalSeconds
+      if ($at - $from -ge 15) {
+        "  at $([int]$at) s: CPU $([int](($loads | Measure-Object -Average).Average))% over the last $([int]($at - $from)) s; busiest: $(Busiest)"
+        $from = $at; $loads = @(); $used = @{}; $looks = 0
+      }
+    }
+    $secs = [int]$sw.Elapsed.TotalSeconds
+    if ($settled) { "settled after $secs s: CPU under $under% for $needed s in a row" }
+    else { "not settled after $secs s (CPU $load% at the end); going on. Busiest lately: $(Busiest)" }
   }
   'clock' {
     Set-Date ([DateTimeOffset]::FromUnixTimeSeconds($Seconds).LocalDateTime) | Out-Null
@@ -142,9 +232,11 @@ switch ($Action) {
   }
   'unlock' {
     # tscon run as SYSTEM connects a disconnected session to the console without its password.
-    $id = ((query session $User | Select-Object -Skip 1) -split '\s+' | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1)
-    foreach ($step in @(@('tsdiscon.exe', "$id"), @('tscon.exe', "$id /dest:console"))) {
-      $a = New-ScheduledTaskAction -Execute $step[0] -Argument $step[1]
+    # The session takes a moment to become disconnected, and tscon fails until it has, so tscon
+    # is tried up to three times until the session is active.
+    function Session-State { (query session $User | Select-Object -Skip 1) -split '\s+' | Where-Object { $_ -in 'Active', 'Disc' } | Select-Object -First 1 }
+    function As-System($exe, $arguments) {
+      $a = New-ScheduledTaskAction -Execute $exe -Argument $arguments
       $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
       Register-ScheduledTask -TaskName "$Task-Unlock" -Action $a -Principal $p -Force | Out-Null
       Start-ScheduledTask "$Task-Unlock"
@@ -152,10 +244,22 @@ switch ($Action) {
       Start-Sleep 1
       $result = (Get-ScheduledTaskInfo "$Task-Unlock").LastTaskResult
       Unregister-ScheduledTask "$Task-Unlock" -Confirm:$false
-      if ($result -ne 0) { "$($step[0]) failed ($result)"; break }
+      $result
     }
-    $state = ((query session $User | Select-Object -Skip 1) -split '\s+' | Where-Object { $_ -in 'Active', 'Disc' } | Select-Object -First 1)
-    "session $id $state"
+    $id = ((query session $User | Select-Object -Skip 1) -split '\s+' | Where-Object { $_ -match '^\d+$' } | Select-Object -First 1)
+    $notes = @()
+    $result = As-System 'tsdiscon.exe' "$id"
+    if ($result -ne 0) { $notes += "tsdiscon.exe failed ($result)" }
+    for ($i = 0; $i -lt 10 -and (Session-State) -ne 'Disc'; $i++) { Start-Sleep -Milliseconds 500 }
+    for ($try = 1; $try -le 3; $try++) {
+      $result = As-System 'tscon.exe' "$id /dest:console"
+      for ($i = 0; $i -lt 10 -and (Session-State) -ne 'Active'; $i++) { Start-Sleep -Milliseconds 500 }
+      if ((Session-State) -eq 'Active') { break }
+      $notes += "tscon.exe failed ($result)"
+      Start-Sleep 2
+    }
+    $state = Session-State
+    "$(($notes + "session $id $state") -join '; ')"
   }
   'scale' {
     # A custom scale for every display, which Windows applies at the next sign-in.

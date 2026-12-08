@@ -149,10 +149,53 @@ $ButtonType = [Windows.Automation.ControlType]::Button
 $EditType = [Windows.Automation.ControlType]::Edit
 $DocumentType = [Windows.Automation.ControlType]::Document
 
+# The window in front, by its process and title, for messages.
+function Describe-Foreground {
+  $f = [Desk]::GetForegroundWindow()
+  if ($f -eq [IntPtr]::Zero) { 'no window (the session may be locked or disconnected)' } else { "$([Desk]::Owner($f)).exe '$([Desk]::Title($f))'" }
+}
+
+# A notification on screen takes the foreground when the window in front goes away (as when a test
+# closes an app by force), and then no other window can take it: SetForegroundWindow and the title
+# bar both fail, and Esc doesn't dismiss it. When a notification has the foreground, this moves it
+# to the notification centre and brings WINDOW to the front, says what it did, and is true.
+function Clear-Notification($window) {
+  $f = [Desk]::GetForegroundWindow()
+  if ([Desk]::Owner($f) -ne 'ShellExperienceHost') { return $false }
+  $what = Flat (Ui-Text $f) 160
+  $close = Ui-All $f | Where-Object { try { $_.Current.ControlType -eq $ButtonType -and $_.Current.Name -match '^(Move this notification to Notification Center|Dismiss|Close)' } catch { $false } } | Select-Object -First 1
+  $how = if ($close -and (Ui-Invoke $close)) { "pressed '$($close.Current.Name)'" } else { 'found no button to put it away' }
+  Start-Sleep -Milliseconds 300
+  if (-not [Desk]::Front($window)) {
+    # The shell's host keeps the foreground even with the notification gone; stopped, it starts
+    # again at once without it.
+    Get-Process ShellExperienceHost -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep 1
+    [Desk]::Front($window) | Out-Null
+    $how += ', then stopped ShellExperienceHost, which still had the foreground'
+  }
+  Note "a notification had the foreground ($what): $how"
+  $true
+}
+
+# Brings a fixture window to the front before a case drives it, putting away a notification that
+# holds the foreground. When the window still can't come to the front, the case fails here, naming
+# what has the foreground, and stops: every key it would send next would go to that window instead.
+function Bring-Front($window, $label) {
+  if ($window -ne [IntPtr]::Zero) {
+    if ([Desk]::Front($window)) { return }
+    if ((Clear-Notification $window) -and [Desk]::GetForegroundWindow() -eq $window) { return }
+    if ([Desk]::ClickCaption($window) -and [Desk]::GetForegroundWindow() -eq $window) { Note "$label came to the front through its title bar"; return }
+  }
+  $why = if ($window -eq [IntPtr]::Zero) { 'there is no such window' } else { "the foreground is $(Describe-Foreground)" }
+  Check "$label comes to the front" $false $why
+  throw [InvalidOperationException]::new("Case stopped: $label can't come to the front; $why")
+}
+
 function Assert-FixtureForeground($window, $label) {
   $foreground = [Desk]::GetForegroundWindow()
   if ($window -eq [IntPtr]::Zero -or $foreground -ne $window) {
-    throw [OperationCanceledException]::new("Fixture precondition failed for $label. Expected foreground HWND $window '$([Desk]::Title($window))', found $foreground '$([Desk]::Title($foreground))'.")
+    throw [OperationCanceledException]::new("Fixture precondition failed for $label. Expected foreground HWND $window '$([Desk]::Title($window))', found $foreground $(Describe-Foreground).")
   }
 }
 
@@ -160,6 +203,7 @@ function Assert-FixtureForeground($window, $label) {
 function Focus-Fixture($window, $label) {
   if ($window -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -ne $window) {
     [Desk]::Front($window) | Out-Null
+    if ([Desk]::GetForegroundWindow() -ne $window) { Clear-Notification $window | Out-Null }
     if ([Desk]::GetForegroundWindow() -ne $window -and [Desk]::ClickCaption($window) -and
         [Desk]::GetForegroundWindow() -eq $window) {
       Note "$label regained foreground through its title bar"
@@ -406,7 +450,7 @@ function Notepad-Open($text) {
   # Notepad's first start after the machine was rolled back took over 15 s once.
   $w = Wait-Window notepad 'smoke-sample' 40
   Start-Sleep 1
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w 'Notepad'
   # Its document answers UI Automation once it has loaded: until then a review's read times out.
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while ((Notepad-Text $w) -ne $text -and $sw.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 250 }
@@ -459,7 +503,7 @@ function Notepad-Case {
   Check 'Notepad: the document holds the fix' ($t -like "*They're going*" -and $t -like '*tomorrow*') $t
   Check 'Notepad: the clipboard is put back' ((Clip-Text) -eq 'Brynlee copied this earlier.') (Clip-Text)
   Shot 'notepad-applied'
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w 'Notepad'
   Key 'ctrl+z'
   Start-Sleep -Milliseconds 500
   # A slow undo gets three seconds more; a second Ctrl+Z is never pressed.
@@ -482,7 +526,7 @@ function Notepad-Case {
     Check 'clicking the replace key: the document holds the fix' ($t -like "*They're going*" -and $t -like '*tomorrow*') $t
     Check 'clicking the replace key closes the panel' (Wait-Closed 3)
     Shot 'notepad-replace-key'
-    [Desk]::Front($w) | Out-Null
+    Bring-Front $w 'Notepad'
     Key 'ctrl+z'
     Start-Sleep -Milliseconds 500
   }
@@ -711,7 +755,7 @@ function Terminal-Case {
   Start-Process wt.exe -ArgumentList '--title', 'SmokeTerminal', 'cmd.exe', '/k', 'echo Their going to love this, and it work good.'
   $w = Wait-Window WindowsTerminal '' 15
   Start-Sleep 3
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w 'Windows Terminal'
   Check 'Windows Terminal opens' ($w -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -eq $w) "window '$([Desk]::Title($w))'"
   # Windows Terminal's own Select all.
   Key 'ctrl+shift+a'
@@ -747,7 +791,7 @@ function Pad-Open($name, $text, [string[]]$extra = @()) {
   Start-Process $PadExe -ArgumentList (@($name, $file) + $extra)
   $w = Wait-Window racepad "RacePad $name" 15
   Start-Sleep -Milliseconds 500
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w "RacePad $name"
   $w
 }
 # What the editor holds, from the file it writes on every change: readable even while it hangs.
@@ -889,7 +933,7 @@ function Races-Case {
   Key 'ctrl+a'
   Clip-Set 'Rhyan copied this before the app hung.'
   foreach ($i in 1, 2, 3) {
-    [Desk]::Front($hung) | Out-Null
+    Bring-Front $hung 'RacePad hung'
     '4000' | Set-Content $hang
     Start-Sleep -Milliseconds 400
     $mark = Log-Mark
@@ -904,7 +948,7 @@ function Races-Case {
     Check "hung $($i): once the app answers again, the clipboard is still the user's" ((Clip-Text) -eq 'Rhyan copied this before the app hung.') (Clip-Text)
     Check "hung $($i): nothing changed in the app" ((Pad-Text 'hung') -eq $Sample) (Pad-Text 'hung')
   }
-  [Desk]::Front($hung) | Out-Null
+  Bring-Front $hung 'RacePad hung'
   Key 'ctrl+a'
   Review 'after the hangs' 'racepad.exe' 'race-hung-recovered'
   Check 'after the hangs: a review is read and applied' ($script:Read -match 'KnownSafe' -and (Outcome $script:Result) -eq 'applied') "$script:Read; $script:Result"
@@ -1006,7 +1050,7 @@ function Lock-Case {
   Check 'after unlocking, the clipboard is the user''s' ((Clip-Text) -eq 'Rhyan copied this before locking.') (Clip-Text)
   Shot 'lock-unlocked'
   # Everything works as before.
-  [Desk]::Front($w) | Out-Null
+  Bring-Front $w 'Notepad'
   Key 'ctrl+a'
   Review 'after unlocking' 'Notepad.exe' 'lock-review'
   Check 'after unlocking: a review applies' ((Outcome $script:Result) -eq 'applied') $script:Result
@@ -1037,6 +1081,20 @@ function WarmUp-Case {
 
 # Run ----------------------------------------------------------------------------------------
 
+# Runs one case. A case that stops early fails, saying why, and the next case still runs: each
+# starts its own apps. A case that couldn't bring its window to the front has already failed a check
+# naming what had the foreground.
+function Run-Case($case) {
+  try { & $case }
+  catch {
+    if ("$_" -like 'Case stopped:*') { Note "$_" }
+    else { Check 'the case ran to the end' $false "$_ at $($_.InvocationInfo.PositionMessage)" }
+    [Desk]::ReleaseModifiers()
+    Panel-Close
+    if ($script:OpenCase) { End-Case }
+  }
+}
+
 Remove-Item "$Out\results.tsv", "$Out\summary.txt", "$Out\done.txt", "$Out\capture.log", "$Out\timings.tsv" -ErrorAction SilentlyContinue
 Remove-Item "$Shots\*" -ErrorAction SilentlyContinue
 $started = [Diagnostics.Stopwatch]::StartNew()
@@ -1044,15 +1102,15 @@ Say "SuperEditr Windows smoke tests, $([Environment]::OSVersion.VersionString), 
 try {
   if ($Only -eq 'warm-up') { WarmUp-Case }
   elseif ((Install-Case | Select-Object -Last 1) -eq $true) {
-    FirstRun-Case
-    if (Wants notepad) { Notepad-Case }
-    if (Wants keys) { Keys-Case }
-    if (Wants edge) { Browser-Case 'Edge' $Edge 'msedge' 'msedge.exe' 9223 }
-    if (Wants chrome) { Browser-Case 'Chrome' $Chrome 'chrome' 'chrome.exe' 9222 }
-    if (Wants terminal) { Terminal-Case }
-    if (Wants races) { Races-Case }
-    if (Wants lock) { Lock-Case }
-    if (Wants webview) { Webview-Case }
+    Run-Case { FirstRun-Case }
+    if (Wants notepad) { Run-Case { Notepad-Case } }
+    if (Wants keys) { Run-Case { Keys-Case } }
+    if (Wants edge) { Run-Case { Browser-Case 'Edge' $Edge 'msedge' 'msedge.exe' 9223 } }
+    if (Wants chrome) { Run-Case { Browser-Case 'Chrome' $Chrome 'chrome' 'chrome.exe' 9222 } }
+    if (Wants terminal) { Run-Case { Terminal-Case } }
+    if (Wants races) { Run-Case { Races-Case } }
+    if (Wants lock) { Run-Case { Lock-Case } }
+    if (Wants webview) { Run-Case { Webview-Case } }
     Begin-Case watchdog "SuperEditr kept running"
     Check 'SuperEditr is still running' ([bool](Get-Process supereditr -ErrorAction SilentlyContinue))
     End-Case

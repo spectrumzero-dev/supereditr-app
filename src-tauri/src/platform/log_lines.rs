@@ -248,9 +248,9 @@ impl Display for OverMaximum {
     }
 }
 
-/// A proofread pasted change by change (Linux): `paste chromium: applied in place: 2 changes in 2
+/// A proofread pasted change by change (Linux and Windows): `paste chromium: applied in place: 2 changes in 2
 /// writes in 310 ms`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct PastedInPlace<'a> {
     pub app: &'a str,
     pub changes: usize,
@@ -268,8 +268,8 @@ impl Display for PastedInPlace<'_> {
     }
 }
 
-/// A fix pasted over the whole selection rather than change by change (Linux).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// A fix pasted over the whole selection rather than change by change (Linux and Windows).
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct PastedWhole<'a> {
     pub app: &'a str,
     pub why: &'a dyn Display,
@@ -282,7 +282,7 @@ impl Display for PastedWhole<'_> {
 }
 
 /// A [`PastedWhole`] reason: applying the changes one by one takes more writes than are made.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct TooManyWrites {
     pub changes: usize,
     pub writes: usize,
@@ -295,8 +295,8 @@ impl Display for TooManyWrites {
     }
 }
 
-/// How a pasted fix carries its formatting (Linux).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// How a pasted fix carries its formatting (Linux and Windows).
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct PastedFormatting<'a> {
     pub app: &'a str,
     pub html: bool,
@@ -423,6 +423,23 @@ pub struct WebviewMadeAgain<'a> {
 impl Display for WebviewMadeAgain<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "webview: made the {} window again in {:?}", self.window, self.took)
+    }
+}
+
+/// The keyboard hook went in (Windows): `keyboard hook installed`, or, after a probe found that Windows
+/// had removed it, `keyboard hook installed again: Windows had removed it`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct KeyboardHookInstalled {
+    pub again: bool,
+}
+
+impl Display for KeyboardHookInstalled {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        if self.again {
+            write!(f, "keyboard hook installed again: Windows had removed it")
+        } else {
+            write!(f, "keyboard hook installed")
+        }
     }
 }
 

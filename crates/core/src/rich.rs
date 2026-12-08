@@ -648,7 +648,7 @@ impl Writer<'_> {
         // The number a numbered item gets when it says nothing.
         let mut expected: Option<u32> = None;
         let list_end = |ordered: bool| if ordered { "</ol>" } else { "</ul>" };
-        for child in &node.children {
+        for (i, child) in node.children.iter().enumerate() {
             if let Kind::List { ordered } = node.kind {
                 let (ordered, number) = match child.kind {
                     Kind::Item { ordered, number } => (ordered, number),
@@ -673,7 +673,15 @@ impl Writer<'_> {
                     expected = number.or(expected).map(|number| number.saturating_add(1));
                 }
             }
-            let (start, end) = self.span(child);
+            // An empty block that shares its place with the block after it, as Chromium's empty
+            // paragraph shares its line break, holds nothing: text added there begins that block.
+            let shared = child.kind.is_block()
+                && child.start == child.end
+                && node.children.get(i + 1).is_some_and(|next| next.kind.is_block() && next.start == child.start);
+            let (start, end) = match shared {
+                true => (self.lo[child.start], self.lo[child.start]),
+                false => self.span(child),
+            };
             let start = start.clamp(cursor, to);
             let end = end.clamp(start, to);
             let child_block = child.kind.is_block();
@@ -776,6 +784,33 @@ mod tests {
                  <p><br></p><p>See you soon.</p>"
             )
         );
+    }
+
+    #[test]
+    fn text_added_at_the_start_of_a_block_after_an_empty_paragraph_sharing_its_line_break_begins_it() {
+        // Chromium's text for "A", an empty paragraph and a bold "B" is "A\nB": the empty paragraph
+        // is only the line break before "B", so it starts where "B"'s paragraph does.
+        let node = |kind, start, end, children| Node { kind, start, end, children };
+        let root = node(
+            Kind::Root,
+            0,
+            3,
+            vec![
+                node(Kind::Paragraph, 0, 1, vec![]),
+                node(Kind::Paragraph, 2, 2, vec![]),
+                node(Kind::Paragraph, 2, 3, vec![node(Kind::Bold, 2, 3, vec![])]),
+            ],
+        );
+        let shared =
+            |revised: &str| html("A\nB", &root, revised).map(|html| html.strip_prefix(META).unwrap().to_string());
+        assert_eq!(shared("A\nThe B").as_deref(), Some("<p>A</p><p><br></p><p>The <strong>B</strong></p>"));
+        assert_eq!(shared("A\nB").as_deref(), Some("<p>A</p><p><br></p><p><strong>B</strong></p>"));
+        // Laid out line by line, the empty paragraph has a line of its own, and text written on that
+        // line fills it.
+        let pieces = [block("p", vec![text("A")]), block("p", vec![text("\n")]), block("p", vec![inline("b", "B")])];
+        assert_eq!(assemble(&pieces).text, "A\n\nB");
+        let filled = pasted(&pieces, |text| text.replace("\n\n", "\nNew\n"));
+        assert_eq!(filled.as_deref(), Some("<p>A</p><p>New</p><p><strong>B</strong></p>"));
     }
 
     #[test]

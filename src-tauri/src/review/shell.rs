@@ -59,8 +59,8 @@ pub(crate) trait Host: Engine + Sync {
     fn gesture_ended(&self) -> bool;
     /// Starts following the window review `id`'s text is in (`follow::start`).
     fn follow(&self, id: u64, capture: &Capture) -> Option<Following>;
-    /// The panel's keys come from the app numbered `pid` only; 0 for none (macOS only; does nothing
-    /// elsewhere).
+    /// The panel's keys come from the app numbered `pid` only; 0 for none (macOS and Windows, where
+    /// the keyboard tap or hook passes the panel its keys; does nothing on Linux).
     fn set_review_app(&self, pid: i32);
     /// SuperEditr's own Settings window has focus, asked of the window itself.
     fn settings_focused(&self) -> bool;
@@ -181,9 +181,9 @@ impl Host for Live<'_> {
     }
 
     fn set_review_app(&self, pid: i32) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         platform::set_review_app(pid);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = pid;
     }
 

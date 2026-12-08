@@ -27,8 +27,10 @@
 //!   `desktop_set_up`, `run_helper_command`, and the log: `log_path`, `set_trace` and `trace`.
 //!
 //! A module also has functions of its own that the app calls only inside a `cfg` for that system:
-//! macOS's selection watcher and window glide, Linux's desktop setup and panel placement
-//! (`place_overlay`, `focus_overlay`), and Windows's `hotkey`, `overlay`, `webview` and `login`.
+//! the selection watcher on macOS and Linux (`start_selection_watcher`, and on Linux
+//! `watch_selections`), macOS's window glide, Linux's desktop setup and panel placement
+//! (`place_overlay`, `focus_overlay`), Windows's `hotkey`, `keyboard`, `overlay`, `webview` and
+//! `login`, and `set_review_app`, which macOS and Windows provide for their keyboard hooks.
 //! The `const` items after the module selection check the signatures of some of the shared
 //! functions at compile time.
 
@@ -132,7 +134,14 @@ pub enum PlatformError {
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     #[error("SuperEditr couldn’t confirm the change. Check the text before copying the suggestion.")]
     Unverified,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A web field's text is formatted, but its formatting couldn't be read as the selected text, so
+    /// a paste would turn it into plain paragraphs. The suggestion is copied instead.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    #[error(
+        "SuperEditr couldn’t read how this text is formatted, so it didn’t replace it and lose the formatting. The suggestion is on your clipboard."
+    )]
+    FormattingUnread,
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     #[error(
         "SuperEditr applied {applied} of {total} fixes, then stopped because the text no longer matched. Check the text before copying the full suggestion."
     )]
@@ -212,7 +221,7 @@ pub fn mouse_button_down() -> bool {
 }
 
 /// Something the selection watcher noticed in another app.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchEvent {
     /// A selection may be finished: review it if nothing else happens within `settle`.
@@ -225,14 +234,22 @@ pub enum WatchEvent {
 
 /// How the user made a selection, for capture.log. After Select All, a capture that finds no
 /// selection is tried again briefly.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionGesture {
+    // The Mac's watcher sees the gesture itself; Linux's only hears that the selection changed.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Drag,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     DoubleClick,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     SelectAll,
     /// Shift with the arrow keys, Home/End or Page Up/Down, or a Shift-click.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Shift,
+    /// The app reported that its selection changed (AT-SPI, on Linux), without saying how.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Reported,
 }
 
 impl std::fmt::Display for SelectionGesture {
@@ -242,6 +259,7 @@ impl std::fmt::Display for SelectionGesture {
             Self::DoubleClick => "double-click",
             Self::SelectAll => "⌘A",
             Self::Shift => "Shift selection",
+            Self::Reported => "selection change",
         })
     }
 }

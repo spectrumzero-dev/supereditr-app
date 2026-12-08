@@ -57,6 +57,7 @@ fn made(id: &str) -> String {
     let config = Config::default();
     match id {
         "unconfirmed" => PlatformError::Unverified.to_string(),
+        "stale" => PlatformError::Stale.to_string(),
         "password-field" => PlatformError::SecureField.to_string(),
         // Built from pieces, so no complete token is in the source.
         "secret" => supereditr_core::sensitive::find(&format!(

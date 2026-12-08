@@ -134,6 +134,13 @@
       ]
     },
     {
+      "id": "stale",
+      "made_by": "rust",
+      "file": "src-tauri/src/platform/mod.rs",
+      "text": "The text changed since it was checked. Select it again.",
+      "matched_by": [{ "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "changed since it was checked" }]
+    },
+    {
       "id": "password-field",
       "made_by": "rust",
       "file": "src-tauri/src/platform/mod.rs",

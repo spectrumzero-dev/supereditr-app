@@ -3,7 +3,9 @@
 //! 1. **Refuse first**: a window of an app running as administrator, a password manager, a password
 //!    field, or text an input method is still composing.
 //! 2. **UI Automation**: the focused editor's selection, read again for about a second while a
-//!    Chromium or Electron app answers with its window instead of the field.
+//!    Chromium or Electron app answers with its window instead of the field. A Chromium browser
+//!    gets three seconds, for one slow answer too: a freshly started one can take more than a
+//!    second to answer on a slow machine.
 //! 3. **A guarded copy**, on a shortcut press only: the clipboard is put aside, Ctrl+C sent (Ctrl+Insert
 //!    in a terminal, where Ctrl+C interrupts), the copy read, and the clipboard given back. Its text
 //!    is copy-only. An app that copies after SuperEditr stopped waiting has its copy undone
@@ -17,12 +19,13 @@
 
 use super::apps::{self, Profile};
 use super::clipboard::{Clipboard, Limits, Raw, Restore};
-use super::uia::{Field, Fields, PxRect, ReadError};
+use super::uia::{CallError, Calls, Field, Fields, PxRect, ReadError};
 use super::window::WindowRef;
 use super::{Capture, Source, trace};
 use crate::platform::{PlatformError, Rect, log_lines};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use supereditr_core::policy::Patience;
 
 /// How long reading the focused field may take in all, retries included. A warm read takes a few
 /// milliseconds; a Chromium app answers with its window for the first 25–370 ms. One call may take
@@ -32,6 +35,10 @@ const READ_BUDGET: Duration = Duration::from_millis(if cfg!(test) { 150 } else {
 /// its field: it builds its accessibility tree on the first request. A freshly started Chrome on a
 /// test machine without a GPU took over a second.
 const FIRST_READ_BUDGET: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
+/// The least a Chromium browser's read gets, first or not, and one call in it may take all of it
+/// ([`Patience::for_app`]): on a slow test machine, a freshly started Chrome took over a second to
+/// answer one call, after it had answered another client at once.
+const CHROMIUM_BROWSER_BUDGET: Duration = FIRST_READ_BUDGET;
 /// A read isn't started with less time than this left: it would only time out, and an app that is
 /// answering would be reported as not responding.
 const LEAST_CALL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 100 });
@@ -193,7 +200,7 @@ fn read<R: Raw>(
     }
     let mut not_answering = false;
     let mut terminal = profile.terminal;
-    let field = match read_field(services.fields, profile, window.pid) {
+    let field = match read_field(services.fields, profile, image, window.pid) {
         Ok(field) => Some(field),
         Err(ReadError::Password) => return Err(PlatformError::SecureField),
         Err(ReadError::Call(error)) => {
@@ -281,34 +288,42 @@ fn read<R: Raw>(
 static READ_IN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 /// Reads the focused field, again and again within the budget while the app answers with something
-/// that isn't a field yet.
-fn read_field(fields: &dyn Fields, profile: Profile, pid: u32) -> Result<Field, ReadError> {
+/// that isn't a field yet. A Chromium browser's read is also made again while its accessibility is
+/// still busy with an earlier request, such as the one SuperEditr makes when a window comes to the
+/// front.
+fn read_field(fields: &dyn Fields, profile: Profile, image: &str, pid: u32) -> Result<Field, ReadError> {
     let started = Instant::now();
     let browser = profile.chromium || profile.gecko;
     let first = !READ_IN.lock().unwrap_or_else(|p| p.into_inner()).contains(&pid);
-    let (budget, call) = match (browser, first) {
+    let (total, call) = match (browser, first) {
         (true, true) => (FIRST_READ_BUDGET, READ_BUDGET),
         (true, false) | (false, true) => (READ_BUDGET, READ_BUDGET),
         (false, false) => (OTHER_BUDGET, OTHER_BUDGET),
     };
-    let mut tries = 0;
+    let patience =
+        Patience { total, call, retry_unanswered: false }.for_app(profile.chromium_browser, CHROMIUM_BROWSER_BUDGET);
+    let mut calls = Calls::new(image, "reading the focused field");
+    // Answers the app gave. A call that timed out or found UI Automation busy isn't one: a browser
+    // still busy with an earlier call keeps its retries for answers without the selection.
+    let mut answers = 0;
     loop {
-        tries += 1;
-        let left = budget.saturating_sub(started.elapsed());
-        let result = fields.focused(left.min(call));
+        let left = patience.total.saturating_sub(started.elapsed());
+        let result = calls.time(|| fields.focused(left.min(patience.call)));
+        if !matches!(result, Err(ReadError::Call(CallError::Timeout | CallError::Wedged))) {
+            answers += 1;
+        }
         let again = match &result {
-            Ok(field) => field.text.is_empty() && browser && tries < 3,
+            Ok(field) => field.text.is_empty() && browser && answers < 3,
             Err(ReadError::NoText | ReadError::Gone | ReadError::Failed(_)) => true,
+            Err(ReadError::Call(CallError::Timeout | CallError::Wedged)) => patience.retry_unanswered,
             Err(_) => false,
         };
-        if !again || started.elapsed() + RETRY + LEAST_CALL >= budget {
-            if tries > 1 {
-                trace(format_args!(
-                    "read the field after {tries} tries in {:?}{}",
-                    started.elapsed(),
-                    if first { ", the first read in this process" } else { "" }
-                ));
-            }
+        if !again || started.elapsed() + RETRY + LEAST_CALL >= patience.total {
+            trace(format_args!(
+                "{calls}; {}{}",
+                if first { "the first read in this process" } else { "a later read in this process" },
+                if patience.retry_unanswered { ", a Chromium browser" } else { "" }
+            ));
             if result.is_ok() && first {
                 let mut read_in = READ_IN.lock().unwrap_or_else(|p| p.into_inner());
                 if read_in.len() >= 64 {
@@ -592,6 +607,77 @@ mod tests {
         let capture = world.capture(true).unwrap();
         assert!(capture.editable);
         assert_eq!(world.reads(), 4);
+    }
+
+    #[test]
+    fn a_chromium_browser_slow_to_answer_its_first_read_is_read_through_ui_automation() {
+        // On a slow machine, a freshly started browser took longer than one read's usual limit to
+        // answer, and the review then said the browser wasn't responding.
+        let world = World::new("chrome.exe").in_process(4310).with_field(field("Their going"));
+        world.read_takes(READ_BUDGET + Duration::from_millis(50));
+        let capture = world.capture(true).unwrap();
+        assert_eq!((capture.source, capture.editable), (Source::Uia, true));
+        assert!(world.keys_sent().is_empty(), "no copy");
+    }
+
+    #[test]
+    fn a_chromium_browser_slow_to_answer_a_later_read_is_waited_for_too() {
+        let world = World::new("msedge.exe").in_process(4311).with_field(field("Their going"));
+        world.capture(true).unwrap();
+        world.read_takes(READ_BUDGET + Duration::from_millis(50));
+        assert_eq!(world.capture(true).unwrap().source, Source::Uia);
+        assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn a_chromium_browser_still_answering_an_earlier_call_is_read_once_it_answers() {
+        // UI Automation asks a window for its focused element when it comes to the front; a slow
+        // browser can still be answering that when the review reads the field.
+        let world = World::new("chrome.exe")
+            .with_field(field("Their going"))
+            .still_answering_an_earlier_call(Duration::from_millis(100));
+        assert_eq!(world.capture(true).unwrap().source, Source::Uia);
+        assert!(world.reads() > 1, "read again once UI Automation was free");
+        assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn a_chromium_browser_busy_and_then_without_the_selection_is_read_again() {
+        // UI Automation is still waiting on the browser for a while, and the browser's first answer
+        // has no selection yet: the calls refused while it was busy don't use up its retries.
+        let world = World::new("chrome.exe")
+            .with_field(field("Their going"))
+            .still_answering_an_earlier_call(Duration::from_millis(20))
+            .answering_blank(1);
+        let capture = world.capture(true).unwrap();
+        assert_eq!((capture.text.as_str(), capture.source), ("Their going", Source::Uia));
+        assert!(world.reads() > 3, "refused at least twice, then blank, then read: {}", world.reads());
+        assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn a_chromium_browser_that_never_answers_is_reported_within_its_limit() {
+        let world = World::new("chrome.exe").with_field(field("Their going")).never_answering();
+        let started = Instant::now();
+        match world.capture(true) {
+            Err(PlatformError::Other(message)) => assert!(message.contains("isn’t responding"), "{message}"),
+            other => panic!("expected the not-responding notice, got {other:?}"),
+        }
+        let took = started.elapsed();
+        assert!(took < CHROMIUM_BROWSER_BUDGET * 2, "{took:?}");
+        assert_eq!(world.keys_sent(), ["Ctrl+C", "Ctrl+C"], "a copy was tried");
+    }
+
+    #[test]
+    fn another_app_slow_to_answer_keeps_its_usual_limit() {
+        let world = World::new("notepad.exe").in_process(4312).with_field(field("Their going"));
+        world.read_takes(READ_BUDGET + Duration::from_millis(50));
+        match world.capture(true) {
+            Err(PlatformError::Other(message)) => assert!(message.contains("isn’t responding"), "{message}"),
+            other => panic!("expected the not-responding notice, got {other:?}"),
+        }
+        assert_eq!(world.reads(), 1, "not read again");
+        assert!(world.read_limits()[0] <= READ_BUDGET);
     }
 
     #[test]

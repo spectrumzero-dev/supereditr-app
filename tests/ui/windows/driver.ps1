@@ -874,6 +874,100 @@ function Browser-Case($name, $exe, $process, $image, $port) {
   End-Case
 }
 
+# Whether no suggestion shows for a selection made after MARK: 2.5 s on (more than a selection's
+# settle and a read), no panel shows and the log has no suggestion shown in the app IMG (a pattern).
+# '' when none showed; otherwise what did.
+function Automatic-Shown($mark, $img) {
+  Start-Sleep -Milliseconds 2500
+  if ((Panel) -ne [IntPtr]::Zero) { return "a panel shows: $(Flat (Panel-Text) 120)" }
+  $line = Log-Since $mark | Where-Object { $_ -match " automatic ${img}: after selection change, shown" } | Select-Object -First 1
+  if ($line) { return Bare $line }
+  ''
+}
+# The last automatic line since MARK, for a check's detail.
+function Automatic-Last($mark) { Bare (Log-Since $mark | Where-Object { $_ -match ' automatic' } | Select-Object -Last 1) }
+
+# Automatic suggestions: with the setting on, a selection alone shows a suggestion, read through UI
+# Automation, while the app keeps the keyboard; a key typed in the app or a click elsewhere hides it.
+# An excluded app and a password field show nothing, and the log says why.
+function Automatic-Case {
+  Begin-Case automatic 'automatic suggestions: a selection alone shows one, only where SuperEditr may read'
+  $before = $null
+  # A case that stops early must not leave automatic suggestions on, an app excluded, or its apps
+  # open for the cases after it.
+  try {
+    # Opened, and its accessibility tree built, before suggestions are on: the warm-up's selections
+    # would each show one.
+    $chrome = Browser-Open 'Chrome' $Chrome 'chrome' 9222
+    $before = Settings-Edit { param($j) $j | Add-Member -Force NoteProperty auto_popup $true }
+
+    # Notepad: select all, and press nothing more.
+    $w = Notepad-Open $Sample
+    $img = 'Notepad\.exe'
+    $mark = Log-Mark
+    Select-NotepadAll $w
+    $ms = Wait-Panel 8 $w
+    Check 'Notepad: a selection shows a suggestion, no shortcut pressed, and Notepad keeps the keyboard' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
+    $line = Wait-Log $mark " automatic ${img}: after selection change, shown" 6
+    Check 'Notepad: the log says it was shown' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    $text = Wait-PanelText '\d+ changes?' 15
+    Check 'Notepad: the suggestion shows a fix' ($text -match '\d+ changes?') $text
+    Shot 'automatic-notepad'
+    # A key typed in the app goes to the app, and hides the suggestion.
+    Key 'right'
+    Check 'Notepad: a key typed in the app hides the suggestion' (Wait-Closed 3)
+    $t = Notepad-Text $w
+    Check 'Notepad: the text is as it was' ($t -eq $Sample) $t
+    # A click elsewhere hides it too: in the document's far corner, away from the panel, which opens
+    # by the selection on the first line.
+    Select-NotepadAll $w
+    $ms = Wait-Panel 8 $w
+    Check 'Notepad: selecting again shows it again' ($ms -ge 0) "after $ms ms"
+    $box = (Notepad-Document $w).Current.BoundingRectangle
+    [Desk]::Click([int]($box.X + $box.Width - 40), [int]($box.Y + $box.Height - 30))
+    Check 'Notepad: a click elsewhere hides the suggestion' (Wait-Closed 4)
+    Shot 'automatic-notepad-clicked'
+    Close-App notepad
+
+    # Chrome: a page's text box, selected by the page.
+    $img = 'chrome\.exe'
+    $mark = Log-Mark
+    Select-BrowserField $chrome 'Chrome plain' 'plain' | Out-Null
+    $ms = Wait-Panel 8 $chrome
+    Check 'Chrome: a selection in a text box shows a suggestion, no shortcut pressed' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
+    $line = Wait-Log $mark " automatic ${img}: after selection change, shown" 6
+    Check 'Chrome: the log says it was shown' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    Shot 'automatic-chrome'
+    Panel-Close
+
+    # A password field shows nothing, and the log says its selection was seen and not read.
+    $mark = Log-Mark
+    Select-BrowserField $chrome 'Chrome password' 'password' | Out-Null
+    $line = Wait-Log $mark 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 5
+    $shown = Automatic-Shown $mark $img
+    Check 'Chrome: a password field shows nothing' ($shown -eq '') $shown
+    Check 'Chrome: the log says the password field was not read' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    Shot 'automatic-chrome-password'
+    Panel-Close
+
+    # An excluded app shows nothing, and the log says it was skipped.
+    Settings-Edit { param($j) $j.excluded_apps = @($j.excluded_apps) + 'chrome.exe' } | Out-Null
+    $mark = Log-Mark
+    Select-BrowserField $chrome 'Chrome rich' 'rich' | Out-Null
+    $line = Wait-Log $mark 'skipped: the app is excluded' 5
+    $shown = Automatic-Shown $mark $img
+    Check 'an excluded app: the selection is skipped' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    Check 'an excluded app shows nothing' ($shown -eq '') $shown
+    Shot 'automatic-excluded'
+  } finally {
+    Panel-Close
+    Close-App notepad
+    Close-App chrome
+    if ($before) { Settings-Restore $before }
+  }
+  End-Case
+}
+
 function Terminal-Case {
   Begin-Case terminal 'Windows Terminal: read with a guarded copy, copy-only'
   $before = @(Get-Process WindowsTerminal -ErrorAction SilentlyContinue | ForEach-Object Id)
@@ -1234,6 +1328,7 @@ try {
     if (Wants hook) { Run-Case { Hook-Case } }
     if (Wants edge) { Run-Case { Browser-Case 'Edge' $Edge 'msedge' 'msedge.exe' 9223 } }
     if (Wants chrome) { Run-Case { Browser-Case 'Chrome' $Chrome 'chrome' 'chrome.exe' 9222 } }
+    if (Wants automatic) { Run-Case { Automatic-Case } }
     if (Wants terminal) { Run-Case { Terminal-Case } }
     if (Wants races) { Run-Case { Races-Case } }
     if (Wants lock) { Run-Case { Lock-Case } }

@@ -5,7 +5,9 @@
 //! (`replace`). Shortcuts are `RegisterHotKey` chords (`hotkey`), and double presses are watched by a
 //! low-level keyboard hook (`keyboard`). The same hook passes the panel its keys during a review
 //! started with the shortcut, so the reviewed window keeps the keyboard; until the hook is installed,
-//! the panel takes keyboard focus instead and gives it back when it closes (`overlay`). Windows needs
+//! the panel takes keyboard focus instead and gives it back when it closes (`overlay`). While
+//! automatic suggestions are on, UI Automation's selection reports start a review too
+//! (`selections`). Windows needs
 //! no permission to read other apps, so Accessibility always counts as granted.
 //!
 //! Positions are physical pixels on the virtual desktop, as UI Automation reports them.
@@ -20,6 +22,7 @@ mod log;
 pub mod login;
 pub mod overlay;
 mod replace;
+mod selections;
 #[cfg(test)]
 mod testing;
 mod uia;
@@ -29,6 +32,7 @@ mod window;
 
 pub use super::diagnostic_log::{log_path, set_trace, trace};
 pub(in crate::platform) use log::log_dir;
+pub use selections::{start_selection_watcher, watch_selections};
 pub use watch::{WindowWatch, mouse_button_down, pressed_on_window, watch_window};
 
 use super::{PlatformError, Rect, ReplaceOutcome};
@@ -285,6 +289,7 @@ pub fn return_focus(pid: i32) {
 pub fn return_to_field(capture: &Capture) -> bool {
     match (capture.window, &capture.field) {
         (Some(window), Some(field)) if capture.editable => {
+            let _acting = selections::Acting::begin();
             let started = std::time::Instant::now();
             let back = replace::hand_back(&services(), window, field);
             trace(format_args!("{}", super::log_lines::FocusReturned { back, took: started.elapsed() }));
@@ -322,6 +327,7 @@ pub fn capture(
     _select_sentence: bool,
 ) -> Result<Capture, PlatformError> {
     let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _acting = selections::Acting::begin();
     *super::lock(&TARGET) = window::foreground().filter(|w| w.pid as i32 != own_pid());
     capture::capture(&services(), allow_clipboard)
 }
@@ -348,6 +354,7 @@ pub fn replace_anyway(capture: &Capture, text: &str) -> ReplaceOutcome {
 
 fn replace_with(capture: &Capture, text: &str, clip: replace::Clip, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
     let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _acting = selections::Acting::begin();
     replace::replace(&services(), capture, text, clip, mode)
 }
 
@@ -449,7 +456,10 @@ pub fn app_identity(pid: i32) -> (String, String) {
     }
 }
 
-pub fn selection_app_switched() {}
+/// Another app came to the front: the selection watcher forgets a selection under way.
+pub fn selection_app_switched() {
+    selections::switched();
+}
 
 /// What each key saved by virtual key types on the keyboard layout of the window in front (Settings,
 /// when it asks), upper-cased: "VkBA" is "Ü" on a German layout and ";" on a US one. Named keys

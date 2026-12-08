@@ -85,7 +85,7 @@ it("associates General, Dictionary and Styles controls with their captions", asy
 it.each([
   ["macos", true],
   ["linux", true],
-  ["windows", false],
+  ["windows", true],
 ])("offers automatic suggestions in General where the system reports selections (%s)", async (platform, offered) => {
   vi.spyOn(api, "get").mockResolvedValue({ ...await api.get(), platform });
   render(App);
@@ -96,7 +96,7 @@ it.each([
 
 it.each([
   ["linux", true],
-  ["windows", false],
+  ["windows", true],
 ])("Get Started asks when suggestions show where they can show on their own (%s)", async (platform, offered) => {
   vi.spyOn(api, "get").mockResolvedValue({ ...await api.get(), platform, accessibility: true });
   render(App);

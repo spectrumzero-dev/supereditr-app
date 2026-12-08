@@ -813,6 +813,29 @@ mod tests {
     }
 
     #[test]
+    fn an_automatic_review_reads_a_field_through_ui_automation_alone() {
+        // What the selection watcher's reviews read: Notepad and a Chromium browser's page field.
+        for app in ["notepad.exe", "chrome.exe"] {
+            let world = World::new(app).with_field(field("Their going")).copying("Brynlee's copy");
+            let capture = world.capture(false).unwrap();
+            assert_eq!((capture.text.as_str(), capture.source, capture.editable), ("Their going", Source::Uia, true));
+            assert!(world.keys_sent().is_empty(), "{app}: no copy");
+            assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"), "{app}: clipboard untouched");
+        }
+    }
+
+    #[test]
+    fn an_automatic_review_never_reads_a_password_field_or_manager() {
+        let mut secret = field("hunter2");
+        secret.password = true;
+        let world = World::new("chrome.exe").with_field(secret).copying("hunter2");
+        assert!(matches!(world.capture(false), Err(PlatformError::SecureField)));
+        let world = World::new("KeePassXC.exe").with_field(field("hunter2")).copying("hunter2");
+        assert!(matches!(world.capture(false), Err(PlatformError::SecureField)));
+        assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
     fn nothing_selected_is_no_capture_and_the_clipboard_comes_back() {
         let world = World::new("soffice.bin");
         assert!(matches!(world.capture(true), Err(PlatformError::NoSelection)));

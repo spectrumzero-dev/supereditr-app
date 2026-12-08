@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import type { Config } from "../lib/types";
   import { api } from "./ipc";
-  import { isLinux, isMac, words } from "../lib/platform";
+  import { words } from "../lib/platform";
 
   interface Props {
     config: Config;
@@ -41,9 +41,6 @@
 
   <div class="group-title">Suggestions</div>
   <div class="group">
-    <!-- Automatic suggestions need a view of selections in other apps: macOS's Accessibility, or
-         AT-SPI's selection reports on Linux. Windows has neither yet. -->
-    {#if isMac() || isLinux()}
     <div class="row">
       <div>
         <label class="label" for="auto-popup">Suggest as soon as I select text</label>
@@ -65,7 +62,6 @@
       </div>
       <span><input id="auto-max" type="number" min="500" max="100000" aria-describedby="auto-max-unit auto-max-hint" bind:value={config.auto_max_chars} onchange={onchange} style="width: 70px" /> <span id="auto-max-unit">characters</span></span>
     </div>
-    {/if}
     <div class="row">
       <div>
         <label class="label" for="keep-formatting">Keep formatting when applying fixes</label>

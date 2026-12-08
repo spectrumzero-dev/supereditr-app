@@ -55,6 +55,8 @@ static CHORDS: Mutex<Vec<(u8, u16)>> = Mutex::new(Vec::new());
 static PAUSED: AtomicBool = AtomicBool::new(false);
 /// The panel wants its keys.
 static TAKING: AtomicBool = AtomicBool::new(false);
+/// The panel shows, so a click elsewhere closes it (`watch_clicks`).
+static CLICKS: AtomicBool = AtomicBool::new(false);
 /// The hook is installed, so the panel's keys can be taken.
 static ONLINE: AtomicBool = AtomicBool::new(false);
 /// The app under review, or 0 for a notice.
@@ -89,7 +91,7 @@ static WORK: OnceLock<Sender<Work>> = OnceLock::new();
 const DROP_VARIABLE: &str = "SUPEREDITR_TEST_DROP_HOOK_ON_F24";
 const VK_F24: u16 = 0x87;
 
-/// Posted to the hook's thread: install or remove the mouse hook, as `TAKING` now says.
+/// Posted to the hook's thread: install or remove the mouse hook, as [`clicks_wanted`] now says.
 const MOUSE: u32 = WM_APP + 0x4B;
 
 enum Work {
@@ -128,13 +130,31 @@ pub fn pause_double_presses(paused: bool) {
 /// hook isn't installed, so the keys can't be taken and the panel takes focus instead.
 pub fn take_review_keys(take: bool) -> bool {
     TAKING.store(take, Ordering::SeqCst);
-    // Before the hook's thread runs, its first install reads TAKING itself.
+    update_mouse_hook();
+    ONLINE.load(Ordering::Relaxed)
+}
+
+/// Starts or stops telling the click callback (`set_on_click`) about clicks outside SuperEditr's
+/// windows: on while the panel shows, so a click elsewhere closes an automatic suggestion, which
+/// takes no keys, as it closes a review that does.
+pub fn watch_clicks(on: bool) {
+    CLICKS.store(on, Ordering::SeqCst);
+    update_mouse_hook();
+}
+
+/// Whether the mouse hook is wanted: while the panel takes keys or shows.
+fn clicks_wanted() -> bool {
+    TAKING.load(Ordering::SeqCst) || CLICKS.load(Ordering::SeqCst)
+}
+
+/// Has the hook's thread install or remove the mouse hook, as [`clicks_wanted`] now says.
+fn update_mouse_hook() {
+    // Before the hook's thread runs, its first install asks `clicks_wanted` itself.
     let thread = HOOK_THREAD.load(Ordering::SeqCst);
     if thread != 0 {
         // SAFETY: the message carries no pointers.
         let _ = unsafe { PostThreadMessageW(thread, MOUSE, WPARAM(0), LPARAM(0)) };
     }
-    ONLINE.load(Ordering::Relaxed)
 }
 
 /// How many copy keys the user has pressed into an app that the hook saw: it tells the user's keys
@@ -165,7 +185,7 @@ pub fn set_never_read(never_read: impl Fn(&str) -> bool + Send + Sync + 'static)
     let _ = NEVER_READ.set(Box::new(never_read));
 }
 
-/// Tells the hook what a click outside SuperEditr's windows does while the panel takes keys: the
+/// Tells the hook what a click outside SuperEditr's windows does while the panel shows: the
 /// user has moved on, which the panel can't tell by losing focus, since it never had it. Call once,
 /// before [`start`].
 pub fn set_on_click(on_click: impl Fn() + Send + Sync + 'static) {
@@ -333,6 +353,9 @@ fn on_key(info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
     if outcome.probe {
         PROBE_SEEN.store(true, Ordering::Relaxed);
     }
+    if let Some(key) = key_hook::selection_key(&event, &outcome, off) {
+        super::selections::key(key);
+    }
     let work = WORK.get();
     if let Some(key) = outcome.panel
         && let Some(work) = work
@@ -430,7 +453,7 @@ impl LiveHook {
                         return false;
                     }
                     // The latest word, whichever message it came with.
-                    MOUSE if message.hwnd.is_invalid() => set_mouse_hook(TAKING.load(Ordering::SeqCst)),
+                    MOUSE if message.hwnd.is_invalid() => set_mouse_hook(clicks_wanted()),
                     _ => unsafe {
                         // SAFETY: a message this thread's queue gave it.
                         let _ = TranslateMessage(&message);
@@ -471,7 +494,7 @@ impl HookOwner for LiveHook {
         LAST_SEEN.store(seen, Ordering::Relaxed);
         self.last_probed = probed;
         ONLINE.store(true, Ordering::Relaxed);
-        set_mouse_hook(TAKING.load(Ordering::SeqCst));
+        set_mouse_hook(clicks_wanted());
         trace(format_args!("{}", KeyboardHookInstalled { again: std::mem::take(&mut self.again) }));
         true
     }

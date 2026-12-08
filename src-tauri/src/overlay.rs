@@ -322,6 +322,9 @@ fn on_main(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
 /// selection as they were.
 pub fn show(app: &AppHandle, keys: bool) {
     let take_focus = keys && !platform::take_review_keys(true);
+    // A click elsewhere closes the panel, automatic suggestions included.
+    #[cfg(windows)]
+    platform::keyboard::watch_clicks(true);
     #[cfg(target_os = "macos")]
     if !keys {
         platform::take_escape_key();
@@ -436,6 +439,8 @@ pub fn forget_focus_return() {
 
 pub fn hide(app: &AppHandle) {
     platform::take_review_keys(false);
+    #[cfg(windows)]
+    platform::keyboard::watch_clicks(false);
     // At once, not on the main thread: the app coming back to the front from here on isn't the user
     // moving on.
     #[cfg(windows)]

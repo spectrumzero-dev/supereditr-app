@@ -160,6 +160,18 @@ fn written(id: &str) -> String {
             outcome: &outcome_in_source("shown"),
         }
         .to_string(),
+        "automatic-shown-notepad" => Automatic {
+            app: Some("Notepad.exe"),
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("shown"),
+        }
+        .to_string(),
+        "automatic-shown-chrome" => Automatic {
+            app: Some("chrome.exe"),
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("shown"),
+        }
+        .to_string(),
         "automatic-password-field" => Automatic {
             app: None,
             gesture: &super::super::SelectionGesture::Reported,

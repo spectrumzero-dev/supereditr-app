@@ -186,6 +186,14 @@ pub fn protected_ranges(code: &[(usize, usize)], markers: &[(usize, usize)]) -> 
     ranges
 }
 
+/// Whether a selection change reported by process `from` is the user's doing in the app in front,
+/// `front`, rather than another app's, SuperEditr's own windows' (`own`), or SuperEditr's own
+/// reading or writing (`acting`). An unknown process or front window counts as neither. Linux's
+/// AT-SPI and Windows's UI Automation watchers both report changes from every app on the desktop.
+pub fn selection_report_counts(from: Option<i32>, front: Option<i32>, own: i32, acting: bool) -> bool {
+    !acting && matches!((from, front), (Some(from), Some(front)) if from == front && from != own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +280,16 @@ mod tests {
         assert_eq!(protected_ranges(&[(10, 14), (2, 6)], &[]), [(2, 6), (10, 14)]);
         assert_eq!(protected_ranges(&[(4, 9)], &[(0, 2), (12, 15)]), [(0, 2), (4, 9), (12, 15)]);
         assert!(protected_ranges(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn only_the_app_in_front_counts_and_never_supereditr_itself() {
+        let own = 1;
+        assert!(selection_report_counts(Some(4242), Some(4242), own, false));
+        assert!(!selection_report_counts(Some(4242), Some(5150), own, false), "a background app");
+        assert!(!selection_report_counts(Some(own), Some(own), own, false), "SuperEditr's own window");
+        assert!(!selection_report_counts(Some(4242), Some(4242), own, true), "SuperEditr reading or writing");
+        assert!(!selection_report_counts(None, Some(4242), own, false), "a process that couldn't be named");
+        assert!(!selection_report_counts(Some(4242), None, own, false), "no window known to be in front");
     }
 }

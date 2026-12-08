@@ -245,9 +245,11 @@ pub struct Config {
 }
 
 /// Whether suggestions appear on their own by default: only where SuperEditr sees every selection.
-/// Linux offers them (Settings → General, and the choice on Get Started), but they reach only the
-/// fields AT-SPI can read, so a web page or Electron app started without accessibility, or a
-/// terminal, shows nothing until the shortcut is pressed. Windows doesn't offer them yet.
+/// Linux and Windows offer them (Settings → General, and the choice on Get Started), but they reach
+/// only the fields the system's accessibility interface can read: on Linux, a web page or Electron
+/// app started without accessibility, or a terminal, shows nothing until the shortcut is pressed; on
+/// Windows, a field UI Automation can't read, or a page in a WebView2 window, which runs in a
+/// process of its own.
 const AUTO_POPUP: bool = cfg!(not(any(target_os = "linux", windows)));
 
 impl Default for Config {
@@ -596,7 +598,7 @@ mod tests {
         assert!(!is_terminal("ProtonPass.exe"));
         assert_eq!(config.hotkeys.review, "Control+Shift+F2");
         assert_eq!(config.hotkeys.quick_fix, "", "quick fix starts unbound");
-        assert!(!config.auto_popup, "no automatic suggestions on Windows");
+        assert!(!config.auto_popup, "automatic suggestions start off on Windows, until the user chooses them");
     }
 
     #[test]

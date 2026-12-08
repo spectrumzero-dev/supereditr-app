@@ -176,6 +176,9 @@ public static class Desk {
     return found.ToArray();
   }
 
+  /// <summary>The name of the process (no ".exe") that owns a window, or "" for none.</summary>
+  public static string Owner(IntPtr h) { return h == IntPtr.Zero ? "" : ProcessName(Pid(h)); }
+
   /// <summary>Visible top-level windows of a process whose title is exactly title.</summary>
   public static IntPtr Exact(string process, string title) {
     foreach (var h in Windows(process, title)) if (Title(h) == title) return h;

@@ -24,6 +24,10 @@ pub struct Profile {
     /// Chromium answers the first accessibility queries with its window or a `View` pane; the
     /// focused field comes a few queries later. Electron apps too.
     pub chromium: bool,
+    /// A Chromium browser (`policy::is_chromium_browser`), not an app built on Chromium: its
+    /// accessibility can take seconds to answer the first time it's asked
+    /// (`policy::Patience::for_app`).
+    pub chromium_browser: bool,
     /// Firefox's own UI Automation misses a field focused before SuperEditr first asked.
     pub gecko: bool,
 }
@@ -74,12 +78,14 @@ fn listed(list: &[&str], image: &str) -> bool {
 pub fn profile(image: &str, window_class: &str) -> Profile {
     let terminal = is_terminal(image) || listed(TERMINAL_WINDOWS, window_class);
     let password_manager = is_password_manager(Os::Windows, image);
+    let chromium_browser = is_chromium_browser(Os::Windows, image);
     Profile {
         pastes: !listed(NO_PASTE, image) && !terminal && !password_manager,
         terminal,
         password_manager,
         code_editor: listed(CODE_EDITORS, image),
-        chromium: is_chromium_browser(Os::Windows, image) || listed(CHROMIUM_APPS, image),
+        chromium: chromium_browser || listed(CHROMIUM_APPS, image),
+        chromium_browser,
         gecko: image.eq_ignore_ascii_case("firefox.exe"),
     }
 }
@@ -173,6 +179,9 @@ mod tests {
         }
         assert!(!profile("firefox.exe", "").chromium);
         assert!(!profile("notepad.exe", "").chromium);
+        assert!(profile("chrome.exe", "").chromium_browser);
+        assert!(profile("MSEDGE.EXE", "").chromium_browser);
+        assert!(!profile("Code.exe", "").chromium_browser, "an app built on Chromium is no browser");
     }
 
     #[test]

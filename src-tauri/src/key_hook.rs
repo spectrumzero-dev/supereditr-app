@@ -250,6 +250,13 @@ pub fn replay_keys(chord: (u8, u16), held: &[(u8, u16)]) -> Vec<(u16, bool)> {
     keys
 }
 
+/// Whether `event` presses a copy key: Ctrl with C, X or Insert. AltGr is a way to type, not Ctrl.
+/// A guarded copy asks whether the user pressed one themselves (`platform::windows::input`), and
+/// only the hook can tell theirs from SuperEditr's own, by the tag on SuperEditr's keys.
+pub fn is_copy_key(event: &Event) -> bool {
+    event.down && event.modifiers & CONTROL != 0 && !event.altgr && matches!(event.vk, 0x43 | 0x58 | 0x2D)
+}
+
 /// How often, at most, the hook is checked while the user is active.
 pub const PROBE_EVERY_MS: u32 = 5_000;
 
@@ -640,6 +647,18 @@ mod tests {
             replay_keys((CONTROL | ALT, E), &[(ALT, 0xA4)]),
             [(0x11, false), (E, false), (E, true), (0x11, true)]
         );
+    }
+
+    #[test]
+    fn ctrl_with_c_x_or_insert_is_a_copy_key() {
+        for vk in [0x43, 0x58, 0x2D] {
+            assert!(is_copy_key(&press(vk, CONTROL)), "{vk:#x}");
+            assert!(is_copy_key(&press(vk, CONTROL | SHIFT)), "{vk:#x} with Shift");
+            assert!(!is_copy_key(&release(vk, CONTROL)), "{vk:#x} let go");
+            assert!(!is_copy_key(&press(vk, 0)), "{vk:#x} alone");
+        }
+        assert!(!is_copy_key(&press(0x56, CONTROL)), "Ctrl+V");
+        assert!(!is_copy_key(&Event { altgr: true, ..press(0x43, CONTROL | ALT) }), "AltGr+C types a character");
     }
 
     #[test]

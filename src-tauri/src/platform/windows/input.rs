@@ -70,11 +70,21 @@ fn copy_keys_down() -> bool {
     held(VK_CONTROL) && [VIRTUAL_KEY(u16::from(b'C')), VIRTUAL_KEY(u16::from(b'X')), VK_INSERT].into_iter().any(held)
 }
 
-/// Starts watching, on a thread of its own, for the user pressing a copy key themselves (Ctrl+C,
-/// Ctrl+X or Ctrl+Insert); keys down just after SuperEditr sent its own don't count. The function
-/// returned says whether they did, and says yes when the watch couldn't start. Dropping it ends the
-/// watch.
+/// How recently the keyboard hook must have seen a copy key for one down now to be the one it saw.
+const HOOK_SAW_WITHIN: Duration = Duration::from_secs(1);
+
+/// Starts watching for the user pressing a copy key themselves (Ctrl+C, Ctrl+X or Ctrl+Insert). The
+/// function returned says whether they did, and says yes when the watch couldn't start. Dropping it
+/// ends the watch.
+///
+/// While the keyboard hook is installed, it counts the user's copy keys, telling them from
+/// SuperEditr's own by their tag (`keyboard::user_copies`). The key state, which a thread of the
+/// watch's own polls, can't: a key down just after SuperEditr sent its own is taken for one of them.
+/// That guess fails when Windows is slow to deliver SuperEditr's keys, as it can be while the app in
+/// front isn't responding, so a copy key down that the hook saw is left to the hook's count. One it
+/// didn't see means Windows removed the hook, and counts as the user's.
 pub fn watch_copy_keys() -> InputWatch {
+    let hooked = super::keyboard::user_copies();
     struct Stop(Arc<AtomicBool>);
     impl Drop for Stop {
         fn drop(&mut self) {
@@ -87,10 +97,10 @@ pub fn watch_copy_keys() -> InputWatch {
     let watching = std::thread::Builder::new().name("copy keys".into()).spawn(move || {
         let started = Instant::now();
         while !stopped.load(Ordering::SeqCst) && started.elapsed() < KEY_WATCH_LIMIT {
-            // The key state can't say who pressed a key: a user's own Ctrl+C within OWN_KEYS_MS of
-            // SuperEditr's keys is taken for SuperEditr's; only a keyboard hook could tell them apart.
+            // Without the hook, a user's own Ctrl+C within OWN_KEYS_MS of SuperEditr's keys is taken
+            // for SuperEditr's.
             let ours = since_start().saturating_sub(LAST_SENT.load(Ordering::SeqCst)) < OWN_KEYS_MS;
-            if !ours && copy_keys_down() {
+            if !ours && copy_keys_down() && !super::keyboard::saw_copy_key(HOOK_SAW_WITHIN) {
                 seen.store(true, Ordering::SeqCst);
                 return;
             }
@@ -102,7 +112,8 @@ pub fn watch_copy_keys() -> InputWatch {
     }
     Box::new(move || {
         let _ends_with_this = &stop;
-        pressed.load(Ordering::SeqCst)
+        let counted = hooked.is_some_and(|from| super::keyboard::user_copies().is_some_and(|now| now != from));
+        pressed.load(Ordering::SeqCst) || counted
     })
 }
 

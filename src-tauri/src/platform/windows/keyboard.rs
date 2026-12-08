@@ -25,7 +25,7 @@ use crate::double_press::{self, ALT, COMMAND, CONTROL, SHIFT};
 use crate::key_hook::{self, Context, Event, HookOwner, Keyboard, Origin, Probe, Wake};
 use crate::platform::log_lines::KeyboardHookInstalled;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -69,6 +69,10 @@ static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
 static LAST_SEEN: AtomicU32 = AtomicU32::new(0);
 /// The hook saw the probe key.
 static PROBE_SEEN: AtomicBool = AtomicBool::new(false);
+/// The copy keys the user pressed into an app (`key_hook::is_copy_key`), counted by the hook.
+static USER_COPIES: AtomicU64 = AtomicU64::new(0);
+/// When the hook last saw a copy key from anyone (`GetTickCount`), or 0 for never.
+static COPY_KEY_SEEN: AtomicU32 = AtomicU32::new(0);
 /// Whether SuperEditr never reads an app, by its program file name (`review::never_read`).
 type Rule = Box<dyn Fn(&str) -> bool + Send + Sync>;
 /// Which apps SuperEditr never reads.
@@ -126,6 +130,22 @@ pub fn take_review_keys(take: bool) -> bool {
         let _ = unsafe { PostThreadMessageW(thread, MOUSE, WPARAM(usize::from(take)), LPARAM(0)) };
     }
     ONLINE.load(Ordering::Relaxed)
+}
+
+/// How many copy keys the user has pressed into an app, while the hook is installed: it tells the
+/// user's keys from SuperEditr's own by their tag, which the key state can't. `None` when the hook
+/// isn't installed, so it can't say.
+pub fn user_copies() -> Option<u64> {
+    ONLINE.load(Ordering::Relaxed).then(|| USER_COPIES.load(Ordering::Relaxed))
+}
+
+/// Whether the hook saw a copy key, from anyone, within `within`. The hook sees each key before
+/// Windows marks it down, so a copy key down now that it didn't see means Windows removed it.
+pub fn saw_copy_key(within: Duration) -> bool {
+    let at = COPY_KEY_SEEN.load(Ordering::Relaxed);
+    // SAFETY: takes no arguments.
+    let now = unsafe { GetTickCount() };
+    at != 0 && ONLINE.load(Ordering::Relaxed) && now.wrapping_sub(at) < within.as_millis() as u32
 }
 
 /// Names the app whose review the panel shows, or 0 for a notice, which belongs to no app.
@@ -285,6 +305,13 @@ fn on_key(info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         Some((outcome, hooked.detector.clone()))
     });
     let Some((outcome, detector)) = decided else { return false };
+    if key_hook::is_copy_key(&event) {
+        // SAFETY: takes no arguments.
+        COPY_KEY_SEEN.store(unsafe { GetTickCount() }.max(1), Ordering::Relaxed);
+        if origin == Origin::User && !outcome.swallow {
+            USER_COPIES.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     if outcome.probe {
         PROBE_SEEN.store(true, Ordering::Relaxed);
     }

@@ -498,7 +498,9 @@ impl<R: Raw> Clipboard<R> {
         }
         let written = self.raw.empty()
             && self.raw.set(CF_UNICODETEXT, &Data::Bytes(utf16z(text)))
-            && html.is_none_or(|html| self.raw.set(self.raw.html_format(), &Data::Bytes(cf_html(html))))
+            && html.is_none_or(|html| {
+                self.raw.set(self.raw.html_format(), &Data::Bytes(supereditr_core::cf_html::encode(html)))
+            })
             && self.raw.set(self.raw.exclude_format(), &Data::Bytes(vec![0, 0, 0, 0]));
         self.raw.close();
         if written { Ok(self.raw.sequence()) } else { Err(WriteError::Failed) }
@@ -629,28 +631,6 @@ pub fn html_paragraphs(text: &str) -> Option<String> {
         }
     }
     Some(html)
-}
-
-/// `fragment` in the clipboard's HTML Format: a header of byte offsets, then the document, UTF-8 and
-/// ending in a NUL.
-pub fn cf_html(fragment: &str) -> Vec<u8> {
-    const BEFORE: &str = "<html><body><!--StartFragment-->";
-    const AFTER: &str = "<!--EndFragment--></body></html>";
-    let header = |start: usize, end: usize, from: usize, to: usize| {
-        format!(
-            "Version:0.9\r\nStartHTML:{start:010}\r\nEndHTML:{end:010}\r\nStartFragment:{from:010}\r\nEndFragment:{to:010}\r\n"
-        )
-    };
-    let start = header(0, 0, 0, 0).len();
-    let from = start + BEFORE.len();
-    let to = from + fragment.len();
-    let end = to + AFTER.len();
-    let mut out = header(start, end, from, to).into_bytes();
-    out.extend_from_slice(BEFORE.as_bytes());
-    out.extend_from_slice(fragment.as_bytes());
-    out.extend_from_slice(AFTER.as_bytes());
-    out.push(0);
-    out
 }
 
 pub fn utf16z(text: &str) -> Vec<u8> {
@@ -1142,6 +1122,11 @@ pub mod fake {
             self.copy_from_app(text);
         }
 
+        /// Adds a format beside those already there, as part of the same copy.
+        pub fn put(&self, format: u32, data: &[u8]) {
+            self.formats.lock().unwrap().push((format, data.to_vec()));
+        }
+
         pub fn get(&self, format: u32) -> Option<Vec<u8>> {
             self.formats.lock().unwrap().iter().find(|(f, _)| *f == format).map(|(_, b)| b.clone())
         }
@@ -1470,17 +1455,16 @@ mod tests {
     }
 
     #[test]
-    fn cf_html_offsets_point_at_the_fragment() {
-        let bytes = cf_html("Kyndal’s <b>notes</b>");
-        assert_eq!(bytes.last(), Some(&0));
-        let text = std::str::from_utf8(&bytes[..bytes.len() - 1]).unwrap();
-        let offset = |key: &str| {
-            let at = text.find(key).unwrap() + key.len();
-            text[at..at + 10].parse::<usize>().unwrap()
-        };
-        assert_eq!(&text[offset("StartFragment:")..offset("EndFragment:")], "Kyndal’s <b>notes</b>");
-        assert!(text[offset("StartHTML:")..].starts_with("<html>"));
-        assert_eq!(offset("EndHTML:"), text.len());
+    fn the_html_version_is_a_cf_html_payload_whose_offsets_count_utf8_bytes() {
+        let clipboard = users_clipboard();
+        let snapshot = clipboard.snapshot(&quick()).unwrap();
+        let html = "<meta charset=\"utf-8\"><p>Brynlee’s café <strong>today</strong> 👋🏽</p>";
+        clipboard.write_text(snapshot.sequence, "Brynlee’s café today 👋🏽", Some(html)).unwrap();
+        let payload = clipboard.raw().get(HTML).unwrap();
+        assert_eq!(
+            supereditr_core::cf_html::fragment(&payload),
+            Some("<p>Brynlee’s café <strong>today</strong> 👋🏽</p>")
+        );
     }
 
     /// The app the guarded copy sent Ctrl+C to copies after SuperEditr gave up waiting.

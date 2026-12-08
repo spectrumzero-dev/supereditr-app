@@ -134,7 +134,14 @@ pub enum PlatformError {
     #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     #[error("SuperEditr couldn’t confirm the change. Check the text before copying the suggestion.")]
     Unverified,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// A web field's text is formatted, but its formatting couldn't be read as the selected text, so
+    /// a paste would turn it into plain paragraphs. The suggestion is copied instead.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    #[error(
+        "SuperEditr couldn’t read how this text is formatted, so it didn’t replace it and lose the formatting. The suggestion is on your clipboard."
+    )]
+    FormattingUnread,
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     #[error(
         "SuperEditr applied {applied} of {total} fixes, then stopped because the text no longer matched. Check the text before copying the full suggestion."
     )]

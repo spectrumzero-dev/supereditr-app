@@ -9,9 +9,11 @@
 //!   meant for the app underneath.
 //! - Placed in physical pixels on the selection's monitor, with that monitor's scale: the window's
 //!   own scale is the old monitor's until it has moved.
-//! - It takes keyboard focus only for a review the user asked for (the shortcut, or typing in it),
-//!   and gives it back to the app when it closes. Whether it has the keyboard is read from the
-//!   foreground window, never from the page, which thinks it has focus after any click.
+//! - During a review the user asked for, the keyboard hook passes it its keys
+//!   (`platform::keyboard`), so the app keeps the foreground. It takes keyboard focus only while the
+//!   user types in it, or for such a review while the hook isn't installed, and gives it back to the
+//!   app when it closes. Whether it has the keyboard is read from the foreground window, never from
+//!   the page, which thinks it has focus after any click.
 //! - When the reviewed window has moved and settled, the panel glides to its new place
 //!   (`crate::follow`): on a thread of its own, one step per frame the desktop composes
 //!   (`DwmFlush`, or a high-resolution timer at the refresh rate when that returns early), each

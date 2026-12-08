@@ -11,6 +11,8 @@ mod hotkeys;
 #[cfg(test)]
 mod ipc_contract;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod key_hook;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod keys;
 mod last_review;
 mod login_item;
@@ -578,6 +580,11 @@ pub fn run() {
                 let shortcut_app = handle.clone();
                 platform::start(move |action| hotkeys::on_linux_shortcut(&shortcut_app, action));
                 platform::watchdog::start(&handle);
+                // Automatic suggestions follow AT-SPI's selection reports, which apps send only
+                // while they're on (`state::AppState::config_changed` keeps that up to date).
+                let watcher_app = handle.clone();
+                platform::start_selection_watcher(move |event| review::on_watch_event(&watcher_app, event));
+                platform::watch_selections(handle.state::<AppState>().config().auto_popup);
                 let switch_app = handle.clone();
                 platform::start_app_switch_watcher(move |pid| {
                     review::on_app_switch(&switch_app, pid);
@@ -596,6 +603,16 @@ pub fn run() {
                         review::on_app_switch(&events, pid as i32);
                         app_toggle::on_app_switch(&events, pid as i32);
                     }
+                });
+                // The keyboard hook takes nothing in an app SuperEditr never reads, and a click
+                // elsewhere while the panel takes keys closes it, as a click in another app does.
+                let rules = handle.clone();
+                platform::keyboard::set_never_read(move |image| {
+                    review::never_read(&rules.state::<AppState>().config(), image)
+                });
+                let clicks = handle.clone();
+                platform::keyboard::set_on_click(move || {
+                    review::on_watch_event(&clicks, platform::WatchEvent::Interaction);
                 });
             }
             let problems = hotkeys::register_from_config(&handle);

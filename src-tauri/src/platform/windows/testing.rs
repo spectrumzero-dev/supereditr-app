@@ -6,12 +6,12 @@ use super::capture::{self, Desktop, InputWatch, Key, Services};
 use super::clipboard::fake::Fake;
 use super::clipboard::{CF_UNICODETEXT, Clipboard, Raw, utf16z};
 use super::replace;
-use super::uia::{CONTEXT, Field, Fields, PxRect, ReadError, Recheck};
+use super::uia::{CONTEXT, CallError, Field, Fields, PxRect, ReadError, Recheck};
 use super::window::WindowRef;
 use crate::platform::{PlatformError, ReplaceOutcome};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const HTML: u32 = 0xC100;
 
@@ -39,7 +39,153 @@ pub fn field(text: &str) -> Field {
         after: Vec::new(),
         bounds: Some(PxRect { left: 200, top: 300, right: 260, bottom: 320 }),
         element_bounds: None,
+        rich: None,
+        runs: Vec::new(),
+        formatting_unread: false,
     }
+}
+
+/// A field in a web page holding `elements`, all of it selected, with the formatting the elements
+/// give it. Its text is what Chromium's would be: an empty paragraph's line break is also the break
+/// between the blocks around it.
+pub fn formatted_field(elements: &[super::formatting::Element]) -> Field {
+    use super::formatting::{empty_lines_shared, rich_of};
+    web_field_reading(&empty_lines_shared(rich_of(elements)).text, elements)
+}
+
+/// A field in a web page whose text is `text`, all of it selected, with `elements` read for its
+/// formatting as the app reads a browser's: used only when they read as `text`.
+pub fn web_field_reading(text: &str, elements: &[super::formatting::Element]) -> Field {
+    let (read, unread) = super::formatting::read(text, elements);
+    let mut field = field(text);
+    field.framework = "Chrome".into();
+    if let Some(read) = read {
+        field.rich = Some(read.root);
+        field.runs = read.runs;
+    }
+    field.formatting_unread = unread;
+    field
+}
+
+/// Text in a web field, drawn bold when `bold`.
+pub fn web_text(text: &str, bold: bool) -> super::formatting::Element {
+    use super::formatting::{Content, Element, Leaf, Style, TEXT};
+    let style = Style { bold, ..Style::default() };
+    Element {
+        control_type: TEXT,
+        content: Content::Text(Leaf { text: text.into(), offset: 0, style }),
+        ..Element::default()
+    }
+}
+
+/// An element of a web field holding `children`: `control_type` with Chromium's `role` for it.
+pub fn web_element(
+    control_type: i32,
+    role: &str,
+    children: Vec<super::formatting::Element>,
+) -> super::formatting::Element {
+    use super::formatting::{Content, Element};
+    Element { control_type, role: role.into(), content: Content::Children(children), ..Element::default() }
+}
+
+/// A web field's paragraph with bold and a link in it, then a bulleted list:
+/// "Rhyan 👋🏽 said their going **today**. Kyndal have read [the notes](https://example.com/notes)."
+pub fn formatted_paragraph_and_list() -> Vec<super::formatting::Element> {
+    use super::formatting::{Element, HYPERLINK, LIST, LIST_ITEM};
+    let link = Element {
+        href: Some("https://example.com/notes".into()),
+        ..web_element(HYPERLINK, "link", vec![web_text("the notes", false)])
+    };
+    let item = |name: &str| web_element(LIST_ITEM, "listitem", vec![web_text("• ", false), web_text(name, false)]);
+    vec![
+        web_element(
+            50026,
+            "paragraph",
+            vec![
+                web_text("Rhyan 👋🏽 said their going ", false),
+                web_text("today", true),
+                web_text(". Kyndal have read ", false),
+                link,
+                web_text(".", false),
+            ],
+        ),
+        web_element(LIST, "list", vec![item("Apples"), item("Pears")]),
+    ]
+}
+
+/// The smoke test's steps document (tests/ui/composers) in an editable div, as Edge's UI Automation
+/// reports it with all of it selected: the selection's text, and the elements. Each paragraph is a
+/// group; the empty paragraph holds a line break, which in the text is also the one line break
+/// between the paragraph before it and the list.
+pub fn edge_steps_document() -> (&'static str, Vec<super::formatting::Element>) {
+    use super::formatting::{Content, Element, HYPERLINK, LIST, LIST_ITEM, Leaf, Style, TEXT};
+    const GROUP: i32 = 50026;
+    let text = |text: &str| web_text(text, false);
+    let styled = |text: &str, style: Style| Element {
+        control_type: TEXT,
+        content: Content::Text(Leaf { text: text.into(), offset: 0, style }),
+        ..Element::default()
+    };
+    let named = |control_type: i32, localized: &str, children: Vec<Element>| Element {
+        control_type,
+        localized: localized.into(),
+        content: Content::Children(children),
+        ..Element::default()
+    };
+    let group = |children: Vec<Element>| named(GROUP, "group", children);
+    let item = |marker: &str, children: Vec<Element>| {
+        named(LIST_ITEM, "list item", std::iter::once(text(marker)).chain(children).collect())
+    };
+    let code = Style { code: true, ..Style::default() };
+    let elements = vec![
+        Element {
+            heading: Some(3),
+            ..named(TEXT, "heading", vec![styled("Weekly notes", Style { bold: true, ..Style::default() })])
+        },
+        group(vec![
+            text("We fixed teh "),
+            named(TEXT, "strong", vec![styled("bold", Style { bold: true, ..Style::default() })]),
+            text(" and "),
+            named(TEXT, "emphasis", vec![styled("italic", Style { italic: true, ..Style::default() })]),
+            text(" text and the "),
+            Element { href: Some("https://example.com/notes".into()), ..named(HYPERLINK, "link", vec![text("notes")]) },
+            text(" with "),
+            named(TEXT, "code", vec![styled("make teh", code)]),
+            text(" too."),
+        ]),
+        group(vec![text("\n")]),
+        named(
+            LIST,
+            "list",
+            vec![
+                item("• ", vec![group(vec![text("Apples")])]),
+                item(
+                    "• ",
+                    vec![
+                        group(vec![text("Pears")]),
+                        named(LIST, "list", vec![item("◦ ", vec![group(vec![text("Ripe ones")])])]),
+                    ],
+                ),
+                item("• ", vec![group(vec![text("Plums")])]),
+            ],
+        ),
+        named(
+            LIST,
+            "list",
+            vec![
+                item("1. ", vec![group(vec![text("First step")])]),
+                item("2. ", vec![group(vec![text("Secend step")])]),
+            ],
+        ),
+        named(GROUP, "blockquote", vec![group(vec![text("Quoted line with realy good news for teh team.")])]),
+        group(vec![named(TEXT, "code", vec![styled("let teh = 1;", code)])]),
+        group(vec![text("Line one"), text("\n"), text("Line two after a break.")]),
+        group(vec![text("See you you soon.")]),
+    ];
+    let selected = "Weekly notes\nWe fixed teh bold and italic text and the notes with make teh too.\n• Apples\n• Pears\n\
+                    ◦ Ripe ones\n• Plums\n1. First step\n2. Secend step\nQuoted line with realy good news for teh team.\n\
+                    let teh = 1;\nLine one\nLine two after a break.\nSee you you soon.";
+    (selected, elements)
 }
 
 type Stored = (u64, u64, (usize, usize));
@@ -50,6 +196,19 @@ struct Document {
     selection: (usize, usize),
     /// Which element has focus; a new one means focus moved.
     element: u64,
+}
+
+/// How the app answers a request to select words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selecting {
+    Yes,
+    /// The field's search finds nothing.
+    Refused,
+    /// The field's search finds nothing for the words that start at this unit, as Chromium's
+    /// stepping can't reach a place inside a list item's number.
+    RefusedAt(usize),
+    /// The app selects the words and then moves the selection back to where it was.
+    MovesBack,
 }
 
 pub struct World {
@@ -70,6 +229,16 @@ pub struct World {
     /// The app takes this long to act on each copy key.
     copy_delay: Mutex<Option<Duration>>,
     paste_lands: AtomicBool,
+    /// Ctrl+V lands only for this many more pastes.
+    pastes_left: AtomicUsize,
+    /// Pastes sent so far, and how long the read back after paste number `.0` (from 1) takes.
+    pastes: AtomicUsize,
+    read_back_after_paste: Mutex<Option<(usize, Duration)>>,
+    selecting: Mutex<Selecting>,
+    /// Each selection the app was asked to make.
+    selections: Mutex<Vec<(usize, usize)>>,
+    /// Each place the field was asked whether it could select, without selecting it.
+    placings: Mutex<Vec<(usize, usize)>>,
     refusing_focus: AtomicBool,
     elevated: AtomicBool,
     caret: AtomicBool,
@@ -77,12 +246,27 @@ pub struct World {
     on_focus: Mutex<Option<(usize, usize)>>,
     /// The time each read of the focused field was given.
     read_limits: Mutex<Vec<Duration>>,
+    /// How many more answered reads find the field with nothing selected.
+    blank_answers: AtomicUsize,
     /// How many more rechecks answer without the field's text.
     rechecks_without_text: AtomicUsize,
     /// Runs while SuperEditr waits for the user to let go of their modifiers.
     on_release: Mutex<Option<Hook>>,
     /// Runs while the focused field is read.
     on_read: Mutex<Option<Hook>>,
+    /// How long the app takes to answer the next read of the focused field, and the next read back
+    /// of its text; each answers at once when None.
+    next_read_takes: Mutex<Option<Duration>>,
+    next_read_back_takes: Mutex<Option<Duration>>,
+    /// How long the app takes to answer each read back of its text that `next_read_back_takes`
+    /// doesn't cover.
+    read_backs_take: Mutex<Option<Duration>>,
+    /// The app never answers a read of the focused field, or of its text.
+    reads_hang: AtomicBool,
+    read_backs_hang: AtomicBool,
+    /// UI Automation is inside a call the app hasn't answered until then: it refuses others, as the
+    /// worker in `uia.rs` does.
+    busy_until: Mutex<Option<Instant>>,
     /// Counts the user's other keyboard and mouse input, which SuperEditr ignores.
     inputs: Arc<AtomicUsize>,
     /// Counts the copy keys the user pressed themselves.
@@ -115,6 +299,12 @@ impl World {
             copying: Mutex::new(None),
             copy_delay: Mutex::new(None),
             paste_lands: AtomicBool::new(true),
+            pastes_left: AtomicUsize::new(usize::MAX),
+            pastes: AtomicUsize::new(0),
+            read_back_after_paste: Mutex::new(None),
+            selecting: Mutex::new(Selecting::Yes),
+            selections: Mutex::default(),
+            placings: Mutex::default(),
             refusing_focus: AtomicBool::new(false),
             elevated: AtomicBool::new(false),
             caret: AtomicBool::new(true),
@@ -122,9 +312,16 @@ impl World {
             on_focus: Mutex::new(None),
             on_release: Mutex::new(None),
             on_read: Mutex::new(None),
+            next_read_takes: Mutex::new(None),
+            next_read_back_takes: Mutex::new(None),
+            read_backs_take: Mutex::new(None),
+            reads_hang: AtomicBool::new(false),
+            read_backs_hang: AtomicBool::new(false),
+            busy_until: Mutex::new(None),
             inputs: Arc::default(),
             copy_keys: Arc::default(),
             copy_during_wait: AtomicBool::new(false),
+            blank_answers: AtomicUsize::new(0),
             rechecks_without_text: AtomicUsize::new(0),
             read_limits: Mutex::default(),
             clipboard: Clipboard::new(Fake::with(&[
@@ -168,6 +365,74 @@ impl World {
         self
     }
 
+    /// The app's first `n` answers show its field with nothing selected, as a browser still
+    /// building its accessibility tree can.
+    pub fn answering_blank(self, n: usize) -> Self {
+        self.blank_answers.store(n, Ordering::SeqCst);
+        self
+    }
+
+    /// The app takes `takes` to answer the next read of its focused field, as a freshly started
+    /// browser can on a slow machine.
+    pub fn read_takes(&self, takes: Duration) {
+        *self.next_read_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app never answers a read of its focused field.
+    pub fn never_answering(self) -> Self {
+        self.reads_hang.store(true, Ordering::SeqCst);
+        self
+    }
+
+    /// UI Automation is still inside an earlier call to the app, such as the one made when its
+    /// window came to the front, which the app answers `after` that.
+    pub fn still_answering_an_earlier_call(self, after: Duration) -> Self {
+        *self.busy_until.lock().unwrap() = Some(Instant::now() + after);
+        self
+    }
+
+    /// The app takes `takes` to answer the next read back of its text, after a paste.
+    pub fn read_back_takes(&self, takes: Duration) {
+        *self.next_read_back_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app takes `takes` to answer every read back of its text.
+    pub fn every_read_back_takes(&self, takes: Duration) {
+        *self.read_backs_take.lock().unwrap() = Some(takes);
+    }
+
+    /// The app takes `takes` to answer the read back of its text right after paste number `n`,
+    /// counting from 1: one step of a proofread applied change by change.
+    pub fn read_back_after_paste_takes(&self, n: usize, takes: Duration) {
+        *self.read_back_after_paste.lock().unwrap() = Some((n, takes));
+    }
+
+    /// The app never answers a read back of its text.
+    pub fn read_back_never_answers(&self) {
+        self.read_backs_hang.store(true, Ordering::SeqCst);
+    }
+
+    /// One UI Automation call to the app, as the worker in `uia.rs` makes it: refused while an
+    /// earlier call is still waiting, and timed out when the app takes longer than `limit`, after
+    /// which the worker stays busy until the app answers.
+    fn call(&self, limit: Duration, takes: Option<Duration>) -> Result<(), ReadError> {
+        if self.busy_until.lock().unwrap().is_some_and(|until| Instant::now() < until) {
+            return Err(ReadError::Call(CallError::Wedged));
+        }
+        match takes {
+            Some(takes) if takes > limit => {
+                std::thread::sleep(limit);
+                *self.busy_until.lock().unwrap() = Some(Instant::now() + (takes - limit));
+                Err(ReadError::Call(CallError::Timeout))
+            }
+            Some(takes) => {
+                std::thread::sleep(takes);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     /// The app copies `text` when sent the copy key.
     pub fn copying(self, text: &str) -> Self {
         *self.copying.lock().unwrap() = Some(text.into());
@@ -184,6 +449,43 @@ impl World {
     pub fn pasting_late(self) -> Self {
         self.paste_lands.store(false, Ordering::SeqCst);
         self
+    }
+
+    /// Only the first `n` pastes land; later ones reach the app too late to verify.
+    pub fn landing_pastes(self, n: usize) -> Self {
+        self.pastes_left.store(n, Ordering::SeqCst);
+        self
+    }
+
+    pub fn selecting(self, how: Selecting) -> Self {
+        *self.selecting.lock().unwrap() = how;
+        self
+    }
+
+    /// Each selection the app was asked to make, as UTF-16 units of the document.
+    pub fn selections(&self) -> Vec<(usize, usize)> {
+        self.selections.lock().unwrap().clone()
+    }
+
+    /// Each place the field was asked whether it could select, as UTF-16 units of the document.
+    pub fn placings(&self) -> Vec<(usize, usize)> {
+        self.placings.lock().unwrap().clone()
+    }
+
+    /// Focus moves to another control in the app's window, such as its address bar.
+    pub fn focus_another_control(&self) {
+        self.doc.lock().unwrap().element += 1;
+    }
+
+    /// Puts another app's private format on the clipboard beside the text and HTML.
+    pub fn with_private_clipboard_format(self, format: u32, data: &[u8]) -> Self {
+        self.clipboard.raw().put(format, data);
+        self
+    }
+
+    /// The clipboard's bytes in `format`.
+    pub fn clipboard_format(&self, format: u32) -> Option<Vec<u8>> {
+        self.clipboard.raw().get(format)
     }
 
     pub fn refusing_focus(self) -> Self {
@@ -303,7 +605,27 @@ impl World {
 
     pub fn replace(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
         self.clear_keys();
-        replace::replace(&self.services(), capture, text, replace::Clip::Restore, crate::platform::ReplaceMode::Apply)
+        replace::replace(
+            &self.services(),
+            capture,
+            text,
+            false,
+            replace::Clip::Restore,
+            crate::platform::ReplaceMode::Apply,
+        )
+    }
+
+    /// Applies `text` as a proofread of the capture.
+    pub fn proofread(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
+        self.clear_keys();
+        replace::replace(
+            &self.services(),
+            capture,
+            text,
+            true,
+            replace::Clip::Restore,
+            crate::platform::ReplaceMode::Apply,
+        )
     }
 
     pub fn quick_fix(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
@@ -317,6 +639,7 @@ impl World {
             &self.services(),
             capture,
             text,
+            false,
             replace::Clip::Restore,
             crate::platform::ReplaceMode::QuickFix(run),
         )
@@ -325,7 +648,14 @@ impl World {
     /// The user chose to replace without their clipboard put aside.
     pub fn replace_anyway(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
         self.clear_keys();
-        replace::replace(&self.services(), capture, text, replace::Clip::Leave, crate::platform::ReplaceMode::Apply)
+        replace::replace(
+            &self.services(),
+            capture,
+            text,
+            false,
+            replace::Clip::Leave,
+            crate::platform::ReplaceMode::Apply,
+        )
     }
 
     /// The app that put the clipboard's text there takes `wait` to render it.
@@ -391,6 +721,25 @@ impl World {
     }
 }
 
+/// How long an app that never answers takes: longer than any test runs.
+const HANG: Duration = Duration::from_secs(3600);
+
+impl World {
+    /// Whether the field's search finds units `start..end` of the stored element.
+    fn find(&self, token: u64, start: usize, end: usize) -> Result<(), ReadError> {
+        let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
+        let doc = self.doc.lock().unwrap();
+        if doc.element != stored.1 || end > doc.text.len() {
+            return Err(ReadError::Gone);
+        }
+        match *self.selecting.lock().unwrap() {
+            Selecting::Refused => Err(ReadError::Failed("not found".into())),
+            Selecting::RefusedAt(at) if at == start => Err(ReadError::Failed("not found".into())),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn context(text: &[u16], start: usize, end: usize) -> (Vec<u16>, Vec<u16>) {
     (text[start.saturating_sub(CONTEXT)..start].to_vec(), text[end..(end + CONTEXT).min(text.len())].to_vec())
 }
@@ -403,6 +752,11 @@ impl Fields for World {
             act(self);
         }
         self.read_limits.lock().unwrap().push(limit);
+        let takes = match self.reads_hang.load(Ordering::SeqCst) {
+            true => Some(HANG),
+            false => self.next_read_takes.lock().unwrap().take(),
+        };
+        self.call(limit, takes)?;
         if self.late.load(Ordering::SeqCst) > 0 {
             self.late.fetch_sub(1, Ordering::SeqCst);
             return Err(ReadError::NoText);
@@ -415,13 +769,17 @@ impl Fields for World {
         let (start, end) = doc.selection;
         field.token = self.tokens.fetch_add(1, Ordering::SeqCst) + 1;
         field.text = doc.text[start..end].to_vec();
+        if self.blank_answers.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            field.text.clear();
+        }
         (field.start, field.end) = (start, end);
         (field.before, field.after) = context(&doc.text, start, end);
         *self.stored.lock().unwrap() = Some((field.token, doc.element, (start, end)));
         Ok(field)
     }
 
-    fn recheck(&self, token: u64, _limit: Duration) -> Result<Recheck, ReadError> {
+    fn recheck(&self, token: u64, limit: Duration) -> Result<Recheck, ReadError> {
+        self.call(limit, None)?;
         if self.rechecks_without_text.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
             return Err(ReadError::NoText);
         }
@@ -439,7 +797,12 @@ impl Fields for World {
         })
     }
 
-    fn document(&self, token: u64, _limit: Duration) -> Result<Vec<u16>, ReadError> {
+    fn document(&self, token: u64, limit: Duration) -> Result<Vec<u16>, ReadError> {
+        let takes = match self.read_backs_hang.load(Ordering::SeqCst) {
+            true => Some(HANG),
+            false => self.next_read_back_takes.lock().unwrap().take().or(*self.read_backs_take.lock().unwrap()),
+        };
+        self.call(limit, takes)?;
         let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
         let doc = self.doc.lock().unwrap();
         if doc.element != stored.1 {
@@ -448,9 +811,39 @@ impl Fields for World {
         Ok(doc.text.clone())
     }
 
-    fn focused_is(&self, token: u64, _limit: Duration) -> bool {
+    fn focused_is(&self, token: u64, limit: Duration) -> bool {
+        if self.call(limit, None).is_err() {
+            return false;
+        }
         let stored = *self.stored.lock().unwrap();
         self.app_in_front() && stored.is_some_and(|s| s.0 == token && s.1 == self.doc.lock().unwrap().element)
+    }
+
+    fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
+        self.call(limit, None)?;
+        self.selections.lock().unwrap().push((start, end));
+        self.find(token, start, end)?;
+        match *self.selecting.lock().unwrap() {
+            Selecting::MovesBack => {}
+            _ => self.doc.lock().unwrap().selection = (start, end),
+        }
+        Ok(())
+    }
+
+    fn placeable(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
+        self.call(limit, None)?;
+        self.placings.lock().unwrap().push((start, end));
+        self.find(token, start, end)
+    }
+
+    fn selection(&self, token: u64, limit: Duration) -> Result<(usize, usize), ReadError> {
+        self.call(limit, None)?;
+        let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
+        let doc = self.doc.lock().unwrap();
+        if doc.element != stored.1 {
+            return Err(ReadError::Gone);
+        }
+        Ok(doc.selection)
     }
 }
 
@@ -509,9 +902,15 @@ impl Desktop for World {
                 }
             }
             Key::V => {
-                if self.paste_lands.load(Ordering::SeqCst)
-                    && let Some(text) = self.clipboard.raw().text()
+                let n = self.pastes.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some((after, takes)) = *self.read_back_after_paste.lock().unwrap()
+                    && after == n
                 {
+                    *self.next_read_back_takes.lock().unwrap() = Some(takes);
+                }
+                let lands = self.paste_lands.load(Ordering::SeqCst)
+                    && self.pastes_left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+                if lands && let Some(text) = self.clipboard.raw().text() {
                     let mut doc = self.doc.lock().unwrap();
                     let (start, end) = doc.selection;
                     let pasted: Vec<u16> = text.replace("\r\n", "\n").encode_utf16().collect();

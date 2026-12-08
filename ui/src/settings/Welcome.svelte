@@ -144,8 +144,9 @@
       </div>
       {#if trusted}
         <div class="inset tight"><Keycaps review={config.hotkeys.review} auto={config.auto_popup} /></div>
-        <!-- Automatic suggestions need a system-wide view of selections, which only macOS gives. -->
-        {#if isMac()}
+        <!-- Automatic suggestions need a view of selections in other apps: macOS's Accessibility, or
+             AT-SPI's selection reports on Linux. Windows has neither yet. -->
+        {#if isMac() || isLinux()}
         <fieldset class="inset when">
           <legend>Show suggestions</legend>
           <label>

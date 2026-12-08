@@ -82,6 +82,29 @@ it("associates General, Dictionary and Styles controls with their captions", asy
   expect(screen.getByRole("button", { name: /^Shortcut\b/, description: /Runs this style on the selection/ })).toBeTruthy();
 });
 
+it.each([
+  ["macos", true],
+  ["linux", true],
+  ["windows", false],
+])("offers automatic suggestions in General where the system reports selections (%s)", async (platform, offered) => {
+  vi.spyOn(api, "get").mockResolvedValue({ ...await api.get(), platform });
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "General" }));
+  expect(screen.queryByRole("checkbox", { name: "Suggest as soon as I select text" }) !== null).toBe(offered);
+  expect(screen.queryByRole("spinbutton", { name: "Minimum selection" }) !== null).toBe(offered);
+});
+
+it.each([
+  ["linux", true],
+  ["windows", false],
+])("Get Started asks when suggestions show where they can show on their own (%s)", async (platform, offered) => {
+  vi.spyOn(api, "get").mockResolvedValue({ ...await api.get(), platform, accessibility: true });
+  render(App);
+  await screen.findByRole("heading", { level: 1 });
+  expect(screen.queryByRole("radio", { name: /When I select text/ }) !== null).toBe(offered);
+  expect(screen.queryByRole("radio", { name: /Only when I press/ }) !== null).toBe(offered);
+});
+
 it("names the model setup fields for the provider and check result on screen", async () => {
   const payload = await api.get();
   const [claude] = payload.config.providers;

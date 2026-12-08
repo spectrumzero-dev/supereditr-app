@@ -98,8 +98,8 @@
     }
     problem = "";
     clearTimeout(timer);
-    // Double presses work only on macOS, so elsewhere the first chord is the shortcut.
-    if (!isMac()) {
+    // Linux has no double presses, so there the first chord is the shortcut.
+    if (!isMac() && !isWindows()) {
       finish(accelerator);
       return;
     }

@@ -2,6 +2,7 @@
 //! checker, settings, and account detection. The desktop shell supplies text capture,
 //! replacement, and UI for each operating system.
 
+pub mod cf_html;
 pub mod config;
 pub mod detect;
 pub mod diff;

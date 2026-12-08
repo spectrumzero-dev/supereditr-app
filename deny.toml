@@ -1,0 +1,22 @@
+# cargo-deny configuration. Only the advisory check is used: `cargo deny check advisories` fails on
+# a dependency in Cargo.lock with a security advisory in the RustSec database, or a yanked version.
+# scripts/check.sh runs it.
+
+[advisories]
+version = 2
+yanked = "deny"
+# Each ignored advisory names why SuperEditr never reaches the affected code. Remove an entry once
+# the dependency that brings it in moves to a fixed version.
+ignore = [
+  # zip 8.x, used only by harper-core's `weirpack` module, which loads packs of extra grammar rules.
+  # SuperEditr never loads a weirpack: it builds plain-English harper documents with its own
+  # dictionary. harper-core requires zip 8, which has no fixed release.
+  { id = "RUSTSEC-2026-0367", reason = "zip extraction; harper-core's weirpack loader never extracts and SuperEditr never loads a weirpack" },
+  { id = "RUSTSEC-2026-0368", reason = "zip extraction; harper-core's weirpack loader never extracts and SuperEditr never loads a weirpack" },
+  { id = "RUSTSEC-2026-0369", reason = "zip extraction; harper-core's weirpack loader never extracts and SuperEditr never loads a weirpack" },
+  { id = "RUSTSEC-2026-0429", reason = "zip extraction; harper-core's weirpack loader never extracts and SuperEditr never loads a weirpack" },
+  { id = "RUSTSEC-2026-0545", reason = "zip AES entries; harper-core builds zip without AES and SuperEditr never loads a weirpack" },
+  { id = "RUSTSEC-2026-0546", reason = "zip extraction; harper-core's weirpack loader never extracts and SuperEditr never loads a weirpack" },
+  { id = "RUSTSEC-2026-0547", reason = "zip legacy decoders; harper-core builds zip with deflate only and SuperEditr never loads a weirpack" },
+  { id = "RUSTSEC-2026-0548", reason = "zip stream reader; harper-core's weirpack loader doesn't use it and SuperEditr never loads a weirpack" },
+]

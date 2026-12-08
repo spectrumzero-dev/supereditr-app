@@ -1,0 +1,30 @@
+# Weekly dependency updates. Minor and patch updates are grouped into one pull request per ecosystem;
+# each major update arrives in a pull request of its own. Security updates follow the repository's
+# Dependabot security setting and are opened as soon as an advisory is published.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories:
+      - /ui
+      - /tests/ui/composers
+    schedule:
+      interval: weekly
+    groups:
+      npm-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions-minor-and-patch:
+        update-types: [minor, patch]

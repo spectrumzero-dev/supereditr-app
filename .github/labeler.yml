@@ -50,6 +50,7 @@ development:
           - crates/core/examples/**
           - .markdownlint.json
           - rustfmt.toml
+          - deny.toml
 
 # Any changed file outside the rows above ships every platform.
 shared:
@@ -90,3 +91,4 @@ shared:
           - '!crates/core/examples/**'
           - '!.markdownlint.json'
           - '!rustfmt.toml'
+          - '!deny.toml'

@@ -285,7 +285,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         self.shell.emit("overlay", "overlay:status", StatusPayload { id, kind: "notice", message, copy });
         drop(replaced);
         self.shell.position(None, 126.0);
-        // Does nothing outside macOS.
+        // Does nothing on Linux.
         self.host.set_review_app(0);
         self.shell.show(keys);
         // The notice closes with the panel's close key too, where that's a registered shortcut.

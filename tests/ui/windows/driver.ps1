@@ -313,7 +313,8 @@ function Wait-SettingsText($pattern, $secs) {
 # nothing was replaced and leave the clipboard alone, and Ctrl+C copies the fix. Sets $script:Read
 # (capture.log's line for reading the selection), $script:Shown (the panel's text with the fix) and
 # $script:Result (capture.log's line for the replace).
-function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $beforeReview = $null) {
+# -applyKey is the key that applies in 'apply' mode.
+function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $beforeReview = $null, $applyKey = 'alt+enter') {
   $script:Read = ''; $script:Result = ''; $script:Shown = ''
   $img = [regex]::Escape($image)
   $mark = Log-Mark
@@ -343,7 +344,7 @@ function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $b
     $script:Result = 'copy'
   } else {
     if ($beforeApply) { & $beforeApply }
-    Key 'alt+enter'
+    Key $applyKey
     # A focus that didn't come back ends the apply before anything is replaced. A replace done
     # anyway says so between the app's name and the colon (log_lines.rs, Replaced).
     $script:Result = Bare (Wait-Log $mark " replace ${img}( anyway[^:]*)?: |^\d+\.\d+ focus not back" 6)
@@ -692,9 +693,11 @@ function Hook-Case {
     for ($i = 0; $i -lt 8; $i++) { Key 'shift'; Start-Sleep -Milliseconds 500 }
     $line = Wait-Log $mark 'keyboard hook installed again' 15
     Check 'the removed hook is noticed and installed again' ([bool]$line) $(if ($line) { Bare $line } else { (Log-Since $mark | ForEach-Object { Bare $_ }) -join '; ' })
-    # Notepad is known safe, so Alt+Enter, which reaches the panel only through the hook, applies.
-    Review 'after the hook came back' 'Notepad.exe' 'hook' -beforeReview { Select-NotepadAll $w }
-    Check 'after the hook came back: Alt+Enter applies' ((Outcome $script:Result) -eq 'applied') $script:Result
+    # Notepad is known safe, so Enter applies. Plain Enter reaches the panel only through the hook,
+    # unlike Alt+Enter, which is also a registered shortcut while the panel shows; without the hook
+    # it would reach Notepad and replace the selection with a new line.
+    Review 'after the hook came back' 'Notepad.exe' 'hook' -beforeReview { Select-NotepadAll $w } -applyKey 'enter'
+    Check 'after the hook came back: Enter applies' ((Outcome $script:Result) -eq 'applied') $script:Result
     $t = Notepad-Text $w
     Check 'after the hook came back: Notepad holds the fix' ($t -like "*They're going*" -and $t -like '*tomorrow*') $t
   } finally {

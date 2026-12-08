@@ -199,7 +199,10 @@ impl Keyboard {
         if is_modifier(event.vk) || context.paused || context.off {
             return Outcome::pass();
         }
-        let matched = context.chords.iter().position(|&(modifiers, vk)| vk == event.vk && modifiers == event.modifiers);
+        // AltGr types a character, though Windows reports it as Ctrl and Alt: never a shortcut.
+        let matched = (!event.altgr)
+            .then(|| context.chords.iter().position(|&(modifiers, vk)| vk == event.vk && modifiers == event.modifiers))
+            .flatten();
         // A double-press shortcut still works during a review: pressed twice, it starts a new one.
         if matched.is_none()
             && context.taking
@@ -257,6 +260,13 @@ pub fn is_copy_key(event: &Event) -> bool {
     event.down && event.modifiers & CONTROL != 0 && !event.altgr && matches!(event.vk, 0x43 | 0x58 | 0x2D)
 }
 
+/// Whether `event` is a copy key the user pressed into an app, given what the hook did with it: one
+/// it passed on, or one it kept only to send again after a replayed press, which reaches the app
+/// all the same, though tagged as SuperEditr's. One the panel took never reached an app.
+pub fn is_user_copy(event: &Event, outcome: &Outcome) -> bool {
+    event.origin == Origin::User && is_copy_key(event) && (!outcome.swallow || outcome.resend)
+}
+
 /// How often, at most, the hook is checked while the user is active.
 pub const PROBE_EVERY_MS: u32 = 5_000;
 
@@ -267,6 +277,29 @@ pub const PROBE_EVERY_MS: u32 = 5_000;
 pub fn should_probe(now: u32, last_input: u32, last_seen: u32, last_probed: u32) -> bool {
     let input_since_seen = (last_input.wrapping_sub(last_seen) as i32) > 0;
     input_since_seen && now.wrapping_sub(last_probed) >= PROBE_EVERY_MS
+}
+
+/// What the hook's thread starts its probe clock from, at `now` when the hook is installed: the
+/// hook has seen everything up to now (input before it was installed isn't its to see), and no
+/// probe has been sent, so one may go as soon as there is input the hook missed. Both are near
+/// `now`, so `should_probe` compares ticks a short way apart however long Windows has been up.
+pub fn probe_clock_at_install(now: u32) -> (u32, u32) {
+    (now, now.wrapping_sub(PROBE_EVERY_MS))
+}
+
+/// Whether the app in front is one SuperEditr never reads, so the hook takes none of its keys.
+/// `pid` is the app's process, 0 for none; SuperEditr's own windows (Settings, the panel) are never
+/// excluded, whatever was in front before them.
+pub fn excluded_in_front(pid: i32, own_pid: i32, never_read: impl FnOnce() -> bool) -> bool {
+    pid != 0 && pid != own_pid && never_read()
+}
+
+/// Whether a password field has the keyboard after a focus event: `protected` says the focused
+/// control is one, and `in_front` that it is in the window in front. Every app on the desktop sends
+/// focus events, background tabs and notifications too, and those say nothing about where the user
+/// types, so they leave it as it `was`. A new window in front clears it first (`was` false).
+pub fn password_after_focus(was: bool, protected: bool, in_front: bool) -> bool {
+    if in_front { protected } else { was }
 }
 
 /// Why the hook's message loop returned.
@@ -662,6 +695,26 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_key_counts_as_the_users_when_it_reaches_the_app() {
+        let mut hook = Hook::new();
+        let copy = press(0x43, CONTROL);
+        assert!(is_user_copy(&copy, &hook.key(copy)), "passed on");
+        hook.key(release(0x43, CONTROL));
+        hook.key(press(E, CONTROL));
+        let after_held = hook.key(copy);
+        assert!(after_held.resend, "kept, and sent again after the held Ctrl+E");
+        assert!(is_user_copy(&copy, &after_held), "the app still gets it");
+        hook.key(release(0x43, CONTROL));
+        hook.key(release(E, CONTROL));
+        hook.taking = true;
+        let taken = hook.key(copy);
+        assert!(taken.panel.is_some());
+        assert!(!is_user_copy(&copy, &taken), "the panel took it");
+        let ours = Event { origin: Origin::Ours, ..copy };
+        assert!(!is_user_copy(&ours, &Outcome::pass()), "SuperEditr's own");
+    }
+
+    #[test]
     fn a_probe_is_due_only_after_input_the_hook_missed() {
         let every = PROBE_EVERY_MS;
         assert!(should_probe(100_000, 99_000, 90_000, 80_000), "input since the hook last saw a key");
@@ -671,6 +724,49 @@ mod tests {
         assert!(should_probe(100_000, 99_000, 90_000, 100_000 - every));
         // The tick count wrapped between the last key and now.
         assert!(should_probe(500, 400, u32::MAX - 100, u32::MAX - every));
+    }
+
+    #[test]
+    fn a_probe_is_due_after_install_however_long_windows_has_been_up() {
+        // Up for no time, for a day, past 24.8 days (the tick's top bit set), and about to wrap.
+        for installed in [0, 86_400_000, 0x8000_0000 + 10_000, u32::MAX - 1_000] {
+            let (seen, probed) = probe_clock_at_install(installed);
+            assert!(!should_probe(installed, installed.wrapping_sub(50), seen, probed), "{installed}: input before");
+            assert!(!should_probe(installed, installed, seen, probed), "{installed}: no input since");
+            let later = installed.wrapping_add(3_000);
+            let typed = installed.wrapping_add(2_000);
+            assert!(should_probe(later, typed, seen, probed), "{installed}: input the hook never saw");
+        }
+    }
+
+    #[test]
+    fn the_double_press_is_never_matched_by_altgr() {
+        // Ctrl+Alt+E pressed twice, saved on a Mac: AltGr+E types € on many layouts.
+        let mut hook = Hook::new();
+        hook.chords = vec![(CONTROL | ALT, E)];
+        let euro = Event { altgr: true, ..press(E, CONTROL | ALT) };
+        for _ in 0..2 {
+            assert!(passes(&hook.key(euro)), "€ reaches the app");
+            assert!(passes(&hook.key(Event { down: false, ..euro })));
+        }
+        assert!(hook.tap(E, CONTROL | ALT).swallow, "left Ctrl and Alt still press the chord");
+    }
+
+    #[test]
+    fn supereditrs_own_windows_are_never_excluded() {
+        let never_read = || true;
+        assert!(excluded_in_front(40, 7, never_read));
+        assert!(!excluded_in_front(7, 7, never_read), "Settings in front of an excluded app");
+        assert!(!excluded_in_front(0, 7, never_read), "nothing in front");
+        assert!(!excluded_in_front(40, 7, || false));
+    }
+
+    #[test]
+    fn only_the_window_in_front_says_whether_a_password_field_has_the_keyboard() {
+        assert!(password_after_focus(true, false, false), "a background tab's focus keeps the password field's");
+        assert!(!password_after_focus(false, true, false), "nor does a background password field count");
+        assert!(password_after_focus(false, true, true));
+        assert!(!password_after_focus(true, false, true), "the user moved on in the same window");
     }
 
     /// What the hook's thread did, in order.

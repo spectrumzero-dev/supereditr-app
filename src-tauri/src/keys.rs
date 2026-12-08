@@ -192,6 +192,25 @@ fn pressed(accelerator: &str) -> Option<Chord> {
     }
 }
 
+/// The chord a double press presses, as the keyboard hook watches for it, or why Windows can't
+/// have it whatever SuperEditr's other shortcuts are. Settings checks this when a double press is
+/// recorded, and loading settings checks it again, since settings saved on a Mac, or edited by
+/// hand, were never checked for Windows.
+pub fn double_press_chord(double: &crate::double_press::Chord) -> Result<Chord, &'static str> {
+    let Some(vk) = vk(&double.key) else {
+        return Err("SuperEditr can’t use this key combination.");
+    };
+    if double.modifiers & COMMAND != 0 {
+        return Err("Windows keeps shortcuts with the Windows key for itself. Use Ctrl or Alt.");
+    }
+    if double.modifiers & CONTROL != 0 && double.modifiers & ALT != 0 {
+        return Err(
+            "Ctrl+Alt with a letter or digit is AltGr on many keyboards, which types characters such as € or @.",
+        );
+    }
+    Ok(Chord { modifiers: double.modifiers, vk })
+}
+
 /// Why a double press (Ctrl+E E) can't be a Windows shortcut, or None if it's free. The keyboard
 /// hook passes a single press on to the app, so the chord pressed once can be one Windows or an app
 /// uses; but not one of SuperEditr's own, pressed once or twice.
@@ -202,15 +221,10 @@ fn double_press_conflict(
     let Ok(double) = double else {
         return Some("A double press is Ctrl or Alt with a letter or digit, pressed twice, such as Ctrl+E E.".into());
     };
-    let this = Chord { modifiers: double.modifiers, vk: vk(&double.key)? };
-    if this.modifiers & COMMAND != 0 {
-        return Some("Windows keeps shortcuts with the Windows key for itself. Use Ctrl or Alt.".into());
-    }
-    if this.modifiers & CONTROL != 0 && this.modifiers & ALT != 0 {
-        return Some(
-            "Ctrl+Alt with a letter or digit is AltGr on many keyboards, which types characters such as € or @.".into(),
-        );
-    }
+    let this = match double_press_chord(&double) {
+        Ok(this) => this,
+        Err(why) => return Some(why.into()),
+    };
     for (other, what) in others {
         if pressed(other).is_some_and(|o| o == this) {
             return Some(format!("SuperEditr already uses this for {what}."));
@@ -297,6 +311,20 @@ mod tests {
         let others = [("Control+K Control+K".to_string(), "Quick fix".to_string())];
         assert!(windows_conflict("Control+K Control+K", &others).unwrap().contains("Quick fix"));
         assert!(windows_conflict("Control+K", &others).unwrap().contains("Quick fix"), "the hook would hold it");
+    }
+
+    #[test]
+    fn a_double_press_windows_cant_have_is_refused_as_a_chord_too() {
+        use crate::double_press::Chord as Double;
+        let double = |modifiers, key: &str| double_press_chord(&Double { modifiers, key: key.into() });
+        assert_eq!(double(CONTROL, "E"), Ok(Chord { modifiers: CONTROL, vk: 0x45 }));
+        assert_eq!(double(ALT | SHIFT, "7"), Ok(Chord { modifiers: ALT | SHIFT, vk: 0x37 }));
+        assert!(double(CONTROL | ALT, "3").unwrap_err().contains("AltGr"), "saved on a Mac, where it's allowed");
+        assert!(double(COMMAND, "E").unwrap_err().contains("Windows key"));
+        assert!(double(CONTROL, "NoSuchKey").is_err(), "a key with no virtual key is refused, not let through");
+        let others = [];
+        let unmappable = Ok(Double { modifiers: CONTROL, key: "NoSuchKey".into() });
+        assert!(double_press_conflict(unmappable, &others).is_some());
     }
 
     #[test]

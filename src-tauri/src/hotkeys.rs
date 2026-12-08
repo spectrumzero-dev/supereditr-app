@@ -420,13 +420,16 @@ pub fn register_from_config(app: &AppHandle) -> Vec<String> {
         }
         // A double press is watched by the keyboard hook (`platform::keyboard`), not registered.
         match double_press::parse(&accelerator) {
-            Some(Ok(chord)) if chord.modifiers & double_press::COMMAND == 0 => {
-                doubles.push(chord);
-                double_actions.push(action);
-                continue;
-            }
-            Some(Ok(_)) => {
-                problems.push(format!("{accelerator}: Windows keeps the Windows key for itself"));
+            // Checked again here: settings saved on a Mac, or edited by hand, were never checked for
+            // Windows, and Ctrl+Alt (AltGr) pressed twice would keep characters such as € from apps.
+            Some(Ok(chord)) => {
+                match crate::keys::double_press_chord(&chord) {
+                    Ok(_) => {
+                        doubles.push(chord);
+                        double_actions.push(action);
+                    }
+                    Err(why) => problems.push(format!("{accelerator}: {why}")),
+                }
                 continue;
             }
             Some(Err(e)) => {

@@ -78,13 +78,14 @@ const HOOK_SAW_WITHIN: Duration = Duration::from_secs(1);
 /// ends the watch.
 ///
 /// While the keyboard hook is installed, it counts the user's copy keys, telling them from
-/// SuperEditr's own by their tag (`keyboard::user_copies`). The key state, which a thread of the
+/// SuperEditr's own by their tag (`keyboard::user_copies`); a count that changed during the watch
+/// says so, even if the hook was installed or removed meanwhile. The key state, which a thread of the
 /// watch's own polls, can't: a key down just after SuperEditr sent its own is taken for one of them.
 /// That guess fails when Windows is slow to deliver SuperEditr's keys, as it can be while the app in
 /// front isn't responding, so a copy key down that the hook saw is left to the hook's count. One it
 /// didn't see means Windows removed the hook, and counts as the user's.
 pub fn watch_copy_keys() -> InputWatch {
-    let hooked = super::keyboard::user_copies();
+    let copies = super::keyboard::user_copies();
     struct Stop(Arc<AtomicBool>);
     impl Drop for Stop {
         fn drop(&mut self) {
@@ -112,8 +113,7 @@ pub fn watch_copy_keys() -> InputWatch {
     }
     Box::new(move || {
         let _ends_with_this = &stop;
-        let counted = hooked.is_some_and(|from| super::keyboard::user_copies().is_some_and(|now| now != from));
-        pressed.load(Ordering::SeqCst) || counted
+        pressed.load(Ordering::SeqCst) || super::keyboard::user_copies() != copies
     })
 }
 

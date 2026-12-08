@@ -43,10 +43,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GA_ROOT, GetAncestor,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG,
-    MSLLHOOKSTRUCT, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostThreadMessageW,
-    QS_ALLINPUT, STATE_SYSTEM_PROTECTED, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
-    WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WindowFromPoint,
+    MSLLHOOKSTRUCT, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_NOREMOVE, PM_REMOVE, PeekMessageW,
+    PostThreadMessageW, QS_ALLINPUT, STATE_SYSTEM_PROTECTED, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MBUTTONDOWN, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_XBUTTONDOWN, WindowFromPoint,
 };
 
 /// The double-press shortcuts, as modifiers and a virtual key, in the order `on_fire` numbers them.
@@ -89,7 +89,7 @@ static WORK: OnceLock<Sender<Work>> = OnceLock::new();
 const DROP_VARIABLE: &str = "SUPEREDITR_TEST_DROP_HOOK_ON_F24";
 const VK_F24: u16 = 0x87;
 
-/// Posted to the hook's thread: install (wparam 1) or remove (0) the mouse hook.
+/// Posted to the hook's thread: install or remove the mouse hook, as `TAKING` now says.
 const MOUSE: u32 = WM_APP + 0x4B;
 
 enum Work {
@@ -127,20 +127,22 @@ pub fn pause_double_presses(paused: bool) {
 /// Starts or stops passing the review panel's keys to it instead of the app. Returns false when the
 /// hook isn't installed, so the keys can't be taken and the panel takes focus instead.
 pub fn take_review_keys(take: bool) -> bool {
-    TAKING.store(take, Ordering::Relaxed);
-    let thread = HOOK_THREAD.load(Ordering::Relaxed);
+    TAKING.store(take, Ordering::SeqCst);
+    // Before the hook's thread runs, its first install reads TAKING itself.
+    let thread = HOOK_THREAD.load(Ordering::SeqCst);
     if thread != 0 {
         // SAFETY: the message carries no pointers.
-        let _ = unsafe { PostThreadMessageW(thread, MOUSE, WPARAM(usize::from(take)), LPARAM(0)) };
+        let _ = unsafe { PostThreadMessageW(thread, MOUSE, WPARAM(0), LPARAM(0)) };
     }
     ONLINE.load(Ordering::Relaxed)
 }
 
-/// How many copy keys the user has pressed into an app, while the hook is installed: it tells the
-/// user's keys from SuperEditr's own by their tag, which the key state can't. `None` when the hook
-/// isn't installed, so it can't say.
-pub fn user_copies() -> Option<u64> {
-    ONLINE.load(Ordering::Relaxed).then(|| USER_COPIES.load(Ordering::Relaxed))
+/// How many copy keys the user has pressed into an app that the hook saw: it tells the user's keys
+/// from SuperEditr's own by their tag, which the key state can't. The count only grows, and only
+/// while the hook is installed, so a change between two readings is a copy key the user pressed,
+/// even if the hook was installed or removed in between.
+pub fn user_copies() -> u64 {
+    USER_COPIES.load(Ordering::Relaxed)
 }
 
 /// Whether the hook saw a copy key, from anyone, within `within`. The hook sees each key before
@@ -203,8 +205,13 @@ pub fn start(
     let _ = std::thread::Builder::new().name("keyboard guard".into()).spawn(guard);
     let drop_on_f24 = std::env::var_os(DROP_VARIABLE).is_some();
     let _ = std::thread::Builder::new().name("keyboard hook".into()).spawn(move || {
+        // Windows gives a thread its message queue the first time it asks for a message, and
+        // `PostThreadMessageW` to a thread without one fails: ask before telling anyone the thread.
+        let mut message = MSG::default();
+        // SAFETY: `message` is a live local; PM_NOREMOVE leaves any message where it is.
+        let _ = unsafe { PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE) };
         // SAFETY: takes no arguments.
-        HOOK_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
+        HOOK_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
         let mut owner = LiveHook { hook: None, again: false, last_probed: 0, quit: false, drop_on_f24 };
         while key_hook::own_hook(&mut owner) {}
     });
@@ -291,6 +298,9 @@ fn on_key(info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
     let modifiers = modifiers();
     let event = Event { vk, down, origin, modifiers, altgr: modifiers & CONTROL != 0 && input::held(VK_RMENU) };
     let taking = TAKING.load(Ordering::Relaxed);
+    // 0, not SuperEditr's own process as on macOS: here the panel never has the keyboard, so one of
+    // SuperEditr's windows in front (the panel focused after `/`, or Settings) has it itself, and
+    // its keys must reach it. The Playground's review, whose app is SuperEditr, still takes them.
     let elsewhere =
         taking && crate::review_keys::keyboard_is_elsewhere(REVIEW_APP.load(Ordering::Relaxed), foreground_pid(), 0);
     let paused = PAUSED.load(Ordering::Relaxed);
@@ -316,7 +326,7 @@ fn on_key(info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
     if key_hook::is_copy_key(&event) {
         // SAFETY: takes no arguments.
         COPY_KEY_SEEN.store(unsafe { GetTickCount() }.max(1), Ordering::Relaxed);
-        if origin == Origin::User && !outcome.swallow {
+        if key_hook::is_user_copy(&event, &outcome) {
             USER_COPIES.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -419,7 +429,8 @@ impl LiveHook {
                         self.quit = true;
                         return false;
                     }
-                    MOUSE if message.hwnd.is_invalid() => set_mouse_hook(message.wParam.0 != 0),
+                    // The latest word, whichever message it came with.
+                    MOUSE if message.hwnd.is_invalid() => set_mouse_hook(TAKING.load(Ordering::SeqCst)),
                     _ => unsafe {
                         // SAFETY: a message this thread's queue gave it.
                         let _ = TranslateMessage(&message);
@@ -455,8 +466,12 @@ impl HookOwner for LiveHook {
             drop_on_f24: self.drop_on_f24.then_some(hook),
         }));
         self.hook = Some(hook);
+        // SAFETY: takes no arguments.
+        let (seen, probed) = key_hook::probe_clock_at_install(unsafe { GetTickCount() });
+        LAST_SEEN.store(seen, Ordering::Relaxed);
+        self.last_probed = probed;
         ONLINE.store(true, Ordering::Relaxed);
-        set_mouse_hook(TAKING.load(Ordering::Relaxed));
+        set_mouse_hook(TAKING.load(Ordering::SeqCst));
         trace(format_args!("{}", KeyboardHookInstalled { again: std::mem::take(&mut self.again) }));
         true
     }
@@ -536,7 +551,8 @@ fn guard() {
     // callback's signature, and `message` is a live local the loop fills and reads.
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        // SuperEditr's own windows coming to the front count too: Settings in front of an excluded
+        // app or a password field is neither, and its Playground's review takes the panel's keys.
         let _foreground = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
             EVENT_SYSTEM_FOREGROUND,
@@ -544,8 +560,9 @@ fn guard() {
             Some(foreground_changed),
             0,
             0,
-            flags,
+            WINEVENT_OUTOFCONTEXT,
         );
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
         let _focus = SetWinEventHook(EVENT_OBJECT_FOCUS, EVENT_OBJECT_FOCUS, None, Some(focus_changed), 0, 0, flags);
         check_foreground(foreground_pid());
         let mut message = MSG::default();
@@ -557,10 +574,9 @@ fn guard() {
 }
 
 fn check_foreground(pid: i32) {
-    let excluded = pid != 0
-        && pid != own_pid()
-        && window::image_name(pid as u32).is_some_and(|image| NEVER_READ.get().is_some_and(|never| never(&image)));
-    EXCLUDED.store(excluded, Ordering::Relaxed);
+    let never_read =
+        || window::image_name(pid as u32).is_some_and(|image| NEVER_READ.get().is_some_and(|never| never(&image)));
+    EXCLUDED.store(key_hook::excluded_in_front(pid, own_pid(), never_read), Ordering::Relaxed);
 }
 
 unsafe extern "system" fn foreground_changed(
@@ -589,18 +605,41 @@ unsafe extern "system" fn focus_changed(
     _thread: u32,
     _time: u32,
 ) {
+    // SAFETY: takes and returns plain values.
+    let in_front = !window.is_invalid() && unsafe { GetAncestor(window, GA_ROOT) == GetForegroundWindow() };
     // SAFETY: the event's own window, object and child, and live locals for what comes back.
-    let protected = unsafe {
-        let mut accessible: Option<IAccessible> = None;
-        let mut which = VARIANT::default();
-        AccessibleObjectFromEvent(window, object as u32, child as u32, &mut accessible, &mut which).is_ok()
-            && accessible.is_some_and(|accessible| {
-                accessible
-                    .get_accState(&which)
-                    .ok()
-                    .and_then(|state| VariantToInt32(&state).ok())
-                    .is_some_and(|state| state as u32 & STATE_SYSTEM_PROTECTED != 0)
-            })
-    };
-    PASSWORD.store(protected, Ordering::Relaxed);
+    let protected = in_front
+        && unsafe {
+            let mut accessible: Option<IAccessible> = None;
+            let mut which = VARIANT::default();
+            AccessibleObjectFromEvent(window, object as u32, child as u32, &mut accessible, &mut which).is_ok()
+                && accessible.is_some_and(|accessible| {
+                    accessible
+                        .get_accState(&which)
+                        .ok()
+                        .and_then(|state| VariantToInt32(&state).ok())
+                        .is_some_and(|state| state as u32 & STATE_SYSTEM_PROTECTED != 0)
+                })
+        };
+    let was = PASSWORD.load(Ordering::Relaxed);
+    PASSWORD.store(key_hook::password_after_focus(was, protected, in_front), Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_key_the_hook_counted_counts_though_the_hook_came_or_went_meanwhile() {
+        for installed_after in [false, true] {
+            ONLINE.store(!installed_after, Ordering::Relaxed);
+            let user_copied = input::watch_copy_keys();
+            USER_COPIES.fetch_add(1, Ordering::Relaxed);
+            ONLINE.store(installed_after, Ordering::Relaxed);
+            assert!(user_copied(), "hook installed by the end: {installed_after}");
+        }
+        ONLINE.store(false, Ordering::Relaxed);
+        let user_copied = input::watch_copy_keys();
+        assert!(!user_copied(), "no copy key");
+    }
 }

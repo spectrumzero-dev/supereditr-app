@@ -11,6 +11,16 @@ elif [[ -n "${REQUIRE_SHELLCHECK:-}" ]]; then
   echo "shellcheck isn't installed." >&2
   exit 1
 fi
+# Security advisories and yanked versions in Cargo.lock, by deny.toml. CI's Linux job sets
+# REQUIRE_CARGO_DENY; elsewhere a machine without cargo-deny skips the check and says so.
+if command -v cargo-deny > /dev/null; then
+  cargo deny --locked check advisories
+elif [[ -n "${REQUIRE_CARGO_DENY:-}" ]]; then
+  echo "cargo-deny isn't installed." >&2
+  exit 1
+else
+  echo "Skipping the dependency advisory check: cargo-deny isn't installed (cargo install --locked cargo-deny)." >&2
+fi
 # The Windows runner exposes Python as python.exe in Git Bash.
 python=python3
 if [[ "$(uname)" == MINGW* ]]; then

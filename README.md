@@ -104,7 +104,7 @@ Every platform needs Rust (via `rustup`) and Node.js 22+. Each platform's page l
 ./scripts/check.sh
 ```
 
-`check.sh` runs formatting, Clippy, the Rust tests (including provider wire-format tests against a local mock server), a check that the UI's generated IPC types match the Rust ones, the UI type check, tests and build, and the version and Omarchy widget tests. [Testing](docs/testing.md) describes the test layers and where a new test belongs.
+`check.sh` runs formatting, Clippy, the Rust tests (including provider wire-format tests against a local mock server), a check that the UI's generated IPC types match the Rust ones, the UI type check, tests and build, and the version and Omarchy widget tests. When [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) is installed (`cargo install --locked cargo-deny`), it also checks `Cargo.lock` for security advisories and yanked versions, by the rules and the ignored advisories in `deny.toml`; without it, the script skips that check and says so. CI's Linux job always runs it. [Testing](docs/testing.md) describes the test layers and where a new test belongs.
 
 `scripts/count-lines.sh` counts the app's own lines of code, leaving out blank lines, comments, tests, build scripts, config files and dependencies.
 

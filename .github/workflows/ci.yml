@@ -60,13 +60,15 @@ jobs:
         shell: bash
     env:
       REQUIRE_SHELLCHECK: 1
+      # Checks Cargo.lock for security advisories (deny.toml); a new advisory fails this job.
+      REQUIRE_CARGO_DENY: 1
     steps:
       # Installed before checkout, which needs git to fetch the repository rather than a tarball.
       # pacman's download sandbox can't set up its system-call filter in a container; packages are
       # still checked against their signatures.
       - name: Install the build dependencies
         run: |
-          pacman -Syu --noconfirm --needed --disable-sandbox base-devel git rustup nodejs npm shellcheck \
+          pacman -Syu --noconfirm --needed --disable-sandbox base-devel git rustup nodejs npm shellcheck cargo-deny \
             webkit2gtk-4.1 gtk3 libayatana-appindicator at-spi2-core librsvg
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

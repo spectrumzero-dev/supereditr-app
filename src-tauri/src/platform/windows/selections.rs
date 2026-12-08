@@ -5,7 +5,7 @@
 //! only which process it came from, read from a cache UI Automation fills before calling, so the
 //! callback makes no call to another app and can't be held up by one that isn't answering. It
 //! passes the process to the watcher's thread, which keeps those from the app in front, sets aside
-//! SuperEditr's own windows and its own reading and writing (`policy::selection_report_counts`),
+//! SuperEditr's own windows and its own copying and writing (`policy::selection_report_counts`),
 //! and decides when the selection is finished (`selection_reports`), with what the keyboard hook
 //! tells it about keys (`key`) and the mouse button and Shift as they are.
 //!
@@ -39,8 +39,8 @@ enum Message {
 static MESSAGES: OnceLock<Sender<Message>> = OnceLock::new();
 /// Whether automatic suggestions are on, so the keyboard hook sends nothing while they're off.
 static WATCHING: AtomicBool = AtomicBool::new(false);
-/// How many of SuperEditr's own changes to another app's selection or text are under way (a read
-/// and a replacement), and when the last one ended.
+/// How many of SuperEditr's own changes to another app's selection or text are under way (a
+/// shortcut's read, which may copy, and a replacement), and when the last one ended.
 static ACTING: Mutex<(usize, Option<Instant>)> = Mutex::new((0, None));
 /// How long after SuperEditr changes an app's selection or text the app's reports of it may still
 /// arrive. The watcher takes none of them for the user's.
@@ -53,6 +53,13 @@ impl Acting {
     pub(super) fn begin() -> Self {
         crate::platform::lock(&ACTING).0 += 1;
         Self
+    }
+
+    /// For a read of the selection: only a shortcut's read may copy, which an app can report as a
+    /// selection change. An automatic read only asks UI Automation, which changes nothing, so the
+    /// user's own selection changes during and just after it still count.
+    pub(super) fn for_read(allow_clipboard: bool) -> Option<Self> {
+        allow_clipboard.then(Self::begin)
     }
 }
 
@@ -171,7 +178,7 @@ fn run(messages: &Receiver<Message>, sender: &Sender<Message>, on_event: &impl F
         if reports.is_none() && retry.due(Instant::now()) && WATCHING.load(Ordering::Relaxed) {
             reports = start_reports(sender, &mut retry);
         }
-        if let Some(event) = selections.due(Instant::now(), held()) {
+        if let Some(event) = selections.due(Instant::now(), held) {
             on_event(event);
         }
     }
@@ -232,6 +239,23 @@ mod system {
         }
     }
 
+    thread_local! {
+        /// This thread has joined COM's multithreaded apartment. It stays in it until it ends.
+        static JOINED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// Joins the watcher's thread to COM's multithreaded apartment, once: each ask after a refusal
+    /// would otherwise join again, a join COM counts and never sees undone.
+    fn join_com() -> windows::core::Result<()> {
+        if JOINED.get() {
+            return Ok(());
+        }
+        // SAFETY: no pointers; the thread joins the multithreaded apartment.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
+        JOINED.set(true);
+        Ok(())
+    }
+
     /// UI Automation reporting selection changes, until dropped. Made and dropped on the watcher's
     /// thread, which is in the multithreaded apartment, so dropping it never waits on a callback's
     /// thread.
@@ -245,10 +269,10 @@ mod system {
         /// Registers for selection reports, or says which step failed and how.
         pub fn start(messages: Sender<Message>) -> Result<Self, String> {
             let step = |what: &'static str| move |error: windows::core::Error| format!("{what}: {error}");
-            // SAFETY: COM calls on the watcher's own thread, which joins the multithreaded
-            // apartment first (joining it again is harmless); the objects made are reference-counted.
+            join_com().map_err(step("joining COM"))?;
+            // SAFETY: COM calls on the watcher's own thread, which has joined the multithreaded
+            // apartment; the objects made are reference-counted.
             unsafe {
-                CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(step("joining COM"))?;
                 let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
                     .map_err(step("creating the UI Automation client"))?;
                 if let Ok(timeouts) = automation.cast::<IUIAutomation2>() {
@@ -288,5 +312,22 @@ mod system {
                 )
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_read_that_may_copy_sets_selection_reports_aside() {
+        // An automatic read: the user's selection changes meanwhile, and just after, still count.
+        drop(Acting::for_read(false));
+        assert!(!acting());
+        // A shortcut's read, which may copy.
+        let read = Acting::for_read(true);
+        assert!(acting());
+        drop(read);
+        assert!(acting(), "an app's late report of the copy is set aside too");
     }
 }

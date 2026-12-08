@@ -123,10 +123,12 @@ impl Selections {
         Some(if pending.by_hand { now + HELD_CHECK } else { pending.last_change + SETTLE })
     }
 
-    /// The selection under way, if it's finished now with `held` held: review it now.
-    pub fn due(&mut self, now: Instant, held: Held) -> Option<WatchEvent> {
+    /// The selection under way, if it's finished now with what `held` says is held: review it now.
+    /// `held` is asked only for a selection made by hand that is under way.
+    pub fn due(&mut self, now: Instant, held: impl FnOnce() -> Held) -> Option<WatchEvent> {
         let pending = self.pending.as_mut()?;
         let finished = if pending.by_hand {
+            let held = held();
             if held.button {
                 pending.released = None;
                 false
@@ -217,12 +219,12 @@ mod tests {
         let last = start + STEP * 19;
         // A pause in the drag, the button still down: never finished.
         assert_eq!(selections.check_at(last), Some(last + HELD_CHECK), "looks again soon");
-        assert_eq!(selections.due(last + SETTLE * 10, BUTTON), None);
+        assert_eq!(selections.due(last + SETTLE * 10, || BUTTON), None);
         let up = last + SETTLE * 10;
-        assert_eq!(selections.due(up, NOTHING), None, "just let go");
-        assert_eq!(selections.due(up + AFTER_RELEASE - STEP, NOTHING), None);
-        assert_eq!(selections.due(up + AFTER_RELEASE, NOTHING), review());
-        assert_eq!(selections.due(up + SETTLE * 2, NOTHING), None, "reviewed once");
+        assert_eq!(selections.due(up, || NOTHING), None, "just let go");
+        assert_eq!(selections.due(up + AFTER_RELEASE - STEP, || NOTHING), None);
+        assert_eq!(selections.due(up + AFTER_RELEASE, || NOTHING), review());
+        assert_eq!(selections.due(up + SETTLE * 2, || NOTHING), None, "reviewed once");
         assert_eq!(selections.check_at(up), None);
     }
 
@@ -232,11 +234,11 @@ mod tests {
         let start = Instant::now();
         selections.changed(start, BUTTON);
         let up = start + STEP;
-        assert_eq!(selections.due(up, NOTHING), None);
+        assert_eq!(selections.due(up, || NOTHING), None);
         // The app reports its last change after the mouse-up, as a double-click's word.
         assert_eq!(selections.changed(up + STEP, NOTHING), None);
-        assert_eq!(selections.due(up + AFTER_RELEASE, NOTHING), None, "counted from the last change");
-        assert_eq!(selections.due(up + STEP + AFTER_RELEASE, NOTHING), review());
+        assert_eq!(selections.due(up + AFTER_RELEASE, || NOTHING), None, "counted from the last change");
+        assert_eq!(selections.due(up + STEP + AFTER_RELEASE, || NOTHING), review());
     }
 
     #[test]
@@ -246,15 +248,15 @@ mod tests {
         assert_eq!(selections.key(Key::Selects, start), None);
         selections.changed(start + STEP, SHIFT);
         selections.changed(start + STEP * 2, SHIFT);
-        assert_eq!(selections.due(start + STEP * 3, SHIFT), None);
+        assert_eq!(selections.due(start + STEP * 3, || SHIFT), None);
         let up = start + STEP * 4;
-        assert_eq!(selections.due(up, NOTHING), None);
-        assert_eq!(selections.due(up + AFTER_RELEASE, NOTHING), review());
+        assert_eq!(selections.due(up, || NOTHING), None);
+        assert_eq!(selections.due(up + AFTER_RELEASE, || NOTHING), review());
 
         let mut held = Selections::default();
         held.changed(start, SHIFT);
-        assert_eq!(held.due(start + SHIFT_HELD - STEP, SHIFT), None);
-        assert_eq!(held.due(start + SHIFT_HELD, SHIFT), review(), "Shift held, nothing changing");
+        assert_eq!(held.due(start + SHIFT_HELD - STEP, || SHIFT), None);
+        assert_eq!(held.due(start + SHIFT_HELD, || SHIFT), review(), "Shift held, nothing changing");
     }
 
     #[test]
@@ -264,10 +266,10 @@ mod tests {
         let start = Instant::now();
         assert_eq!(selections.changed(start, NOTHING), Some(WatchEvent::Wait));
         assert_eq!(selections.check_at(start), Some(start + SETTLE));
-        assert_eq!(selections.due(start + SETTLE - STEP, NOTHING), None);
+        assert_eq!(selections.due(start + SETTLE - STEP, || NOTHING), None);
         assert_eq!(selections.changed(start + STEP, NOTHING), None, "still changing");
-        assert_eq!(selections.due(start + SETTLE, NOTHING), None);
-        assert_eq!(selections.due(start + STEP + SETTLE, NOTHING), review());
+        assert_eq!(selections.due(start + SETTLE, || NOTHING), None);
+        assert_eq!(selections.due(start + STEP + SETTLE, || NOTHING), review());
     }
 
     #[test]
@@ -276,14 +278,14 @@ mod tests {
         let start = Instant::now();
         selections.changed(start, NOTHING);
         assert_eq!(selections.key(Key::Types, start + STEP), Some(WatchEvent::Interaction));
-        assert_eq!(selections.due(start + SETTLE * 2, NOTHING), None, "cancelled");
+        assert_eq!(selections.due(start + SETTLE * 2, || NOTHING), None, "cancelled");
         // The key's own caret move, even with Shift held for a capital letter.
         assert_eq!(selections.changed(start + STEP * 2, SHIFT), None);
         assert_eq!(selections.check_at(start + STEP * 2), None, "nothing under way");
         // A change well after the key is the user's again.
         let later = start + STEP + WITH_KEY;
         assert_eq!(selections.changed(later, NOTHING), Some(WatchEvent::Wait));
-        assert_eq!(selections.due(later + SETTLE, NOTHING), review());
+        assert_eq!(selections.due(later + SETTLE, || NOTHING), review());
     }
 
     #[test]
@@ -293,8 +295,8 @@ mod tests {
         selections.key(Key::Types, start);
         selections.key(Key::Selects, start + STEP);
         assert_eq!(selections.changed(start + STEP * 2, SHIFT), Some(WatchEvent::Wait));
-        assert_eq!(selections.due(start + STEP * 3 + AFTER_RELEASE, NOTHING), None, "just let go");
-        assert_eq!(selections.due(start + STEP * 3 + AFTER_RELEASE * 2, NOTHING), review());
+        assert_eq!(selections.due(start + STEP * 3 + AFTER_RELEASE, || NOTHING), None, "just let go");
+        assert_eq!(selections.due(start + STEP * 3 + AFTER_RELEASE * 2, || NOTHING), review());
     }
 
     #[test]
@@ -303,8 +305,18 @@ mod tests {
         let start = Instant::now();
         selections.changed(start, BUTTON);
         selections.switched();
-        assert_eq!(selections.due(start + SETTLE, NOTHING), None);
+        assert_eq!(selections.due(start + SETTLE, || NOTHING), None);
         assert_eq!(selections.changed(start + STEP, NOTHING), Some(WatchEvent::Wait), "a new selection");
+    }
+
+    #[test]
+    fn what_is_held_is_read_only_for_a_selection_made_by_hand() {
+        let unread = || -> Held { panic!("read the mouse button and Shift") };
+        let mut selections = Selections::default();
+        let start = Instant::now();
+        assert_eq!(selections.due(start, unread), None, "nothing under way");
+        selections.changed(start, NOTHING);
+        assert_eq!(selections.due(start + SETTLE, unread), review(), "Ctrl+A settles by time alone");
     }
 
     #[test]
@@ -312,7 +324,7 @@ mod tests {
         let mut selections = Selections::default();
         let start = Instant::now();
         selections.changed(start, NOTHING);
-        assert_eq!(selections.due(start + SETTLE, NOTHING), review());
+        assert_eq!(selections.due(start + SETTLE, || NOTHING), review());
         assert_eq!(selections.changed(start + SETTLE * 2, BUTTON), Some(WatchEvent::Wait));
     }
 

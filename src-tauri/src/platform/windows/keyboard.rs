@@ -14,7 +14,7 @@
 //! - **A guard thread** follows the window in front and the focused control, and turns the hook's
 //!   decisions off while an excluded app or a password field is in front, so not one key there is
 //!   looked at for SuperEditr.
-//! - **A mouse hook** runs only while the panel takes keys. A click outside SuperEditr's windows is
+//! - **A mouse hook** runs only while the panel shows. A click outside SuperEditr's windows is
 //!   the user moving on, which the panel can't see by focus, since it never had it.
 //!
 //! Until the hook is installed, `take_review_keys` returns false, and the panel takes keyboard
@@ -79,7 +79,7 @@ static COPY_KEY_SEEN: AtomicU32 = AtomicU32::new(0);
 type Rule = Box<dyn Fn(&str) -> bool + Send + Sync>;
 /// Which apps SuperEditr never reads.
 static NEVER_READ: OnceLock<Rule> = OnceLock::new();
-/// What a click outside SuperEditr's windows does while the panel takes keys.
+/// What a click outside SuperEditr's windows does while the panel shows.
 static ON_CLICK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// What the hook hands off: everything that could take a while.
 static WORK: OnceLock<Sender<Work>> = OnceLock::new();

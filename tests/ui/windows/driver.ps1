@@ -1008,6 +1008,23 @@ function Automatic-Case {
     [Desk]::Click([int]($box.X + $box.Width - 40), [int]($box.Y + $box.Height - 30))
     Check 'Notepad: a click elsewhere hides the suggestion' (Wait-Closed 4)
     Shot 'automatic-notepad-clicked'
+    # A suggestion that replaces a notice which took the panel's keys gives them back to the app.
+    # The click left the caret alone, so the review shortcut opens a notice that takes the keys;
+    # Ctrl+A, which the notice leaves to the app, then selects, and the suggestion replaces it.
+    Key 'ctrl+shift+f2'
+    $ms = Wait-Panel 6 $w
+    Check 'Notepad: the review shortcut with nothing selected opens a notice' ($ms -ge 0) "after $ms ms"
+    $mark = Log-Mark
+    Select-NotepadAll $w
+    $line = Wait-Log $mark " automatic ${img}: after selection change, shown" 8
+    Check 'Notepad: a selection made with the notice open shows a suggestion in its place' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    $text = Wait-PanelText '\d+ changes?' 15
+    Check 'Notepad: the suggestion that replaced the notice shows a fix' ($text -match '\d+ changes?') $text
+    Key 'x'
+    Check 'Notepad: a letter typed after the notice hides the suggestion' (Wait-Closed 3)
+    $t = Notepad-Text $w
+    Check 'Notepad: the letter reached Notepad, over the selection' ($t -eq 'x') $t
+    Shot 'automatic-notepad-after-notice'
     Close-App notepad
 
     # Chrome: a page's text box, selected by the page.

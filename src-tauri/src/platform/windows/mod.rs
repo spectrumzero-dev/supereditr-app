@@ -328,7 +328,7 @@ pub fn capture(
     _select_sentence: bool,
 ) -> Result<Capture, PlatformError> {
     let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let _acting = selections::Acting::begin();
+    let _acting = selections::Acting::for_read(allow_clipboard);
     *super::lock(&TARGET) = window::foreground().filter(|w| w.pid as i32 != own_pid());
     capture::capture(&services(), allow_clipboard)
 }

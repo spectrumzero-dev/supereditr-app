@@ -457,10 +457,11 @@ fn in_place<R: Raw>(
         if !in_front() {
             return refused(PlatformError::FocusNotReturned, "another window came to the front");
         }
-        if ask(patience, &mut calls, |limit| services.fields.select(field.token, write.start, write.end, limit))
-            .is_err()
+        if let Err(error) =
+            ask(patience, &mut calls, |limit| services.fields.select(field.token, write.start, write.end, limit))
         {
             trace(format_args!("replace: {calls}"));
+            trace(format_args!("replace: {app}: selecting write {} of {}: {error:?}", i + 1, writes.len()));
             if i > 0 {
                 return InPlace::Stopped(stopped("the words to fix couldn’t be selected"));
             }

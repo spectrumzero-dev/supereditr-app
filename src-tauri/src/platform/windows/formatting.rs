@@ -165,6 +165,14 @@ fn text_of(element: &Element) -> String {
     }
 }
 
+/// Whether `element` is a block or holds one.
+fn holds_blocks(element: &Element) -> bool {
+    match &element.content {
+        Content::Text(_) => false,
+        Content::Children(children) => tag(element).1 || children.iter().any(holds_blocks),
+    }
+}
+
 /// Whether `element` is a code block: its leaves are drawn in a monospace font, but for blank ones
 /// between them, and one at least is. An empty paragraph's line break isn't code.
 fn all_code(element: &Element) -> bool {
@@ -222,6 +230,11 @@ fn pieces(elements: &[Element], around: Style, in_item: bool, leaves: &mut usize
                 if tag == "div" && all_code(element) {
                     tag = "pre";
                     inside.code = true;
+                } else if tag == "div" && children.iter().all(|child| !holds_blocks(child)) {
+                    // Chromium names a <p> a group, as it does a <div>. One that holds only text is a
+                    // paragraph, and pastes as one into every editor: a <div> doesn't, and an empty
+                    // one is dropped.
+                    tag = "p";
                 }
                 if marker {
                     tag = "::marker";
@@ -466,12 +479,16 @@ mod tests {
         let fixed = selected.replacen("teh bold", "the bold", 1).replace("Secend", "Second").replace("you you", "you");
         let html = rich::html(selected, &read.root, &fixed).unwrap();
         assert!(html.contains("<h3>Weekly notes</h3>"), "{html}");
-        assert!(html.contains("with <code>make teh</code> too.</div><div><br></div><ul><li>"), "{html}");
-        assert!(html.contains("<li><div>Pears</div><ul><li><div>Ripe ones</div></li></ul></li>"), "{html}");
-        assert!(html.contains("<ol><li><div>First step</div></li><li><div>Second step</div></li></ol>"), "{html}");
+        assert!(html.contains("with <code>make teh</code> too.</p><p><br></p><ul><li>"), "{html}");
+        assert!(html.contains("<li><p>Pears</p><ul><li><p>Ripe ones</p></li></ul></li>"), "{html}");
+        assert!(html.contains("<ol><li><p>First step</p></li><li><p>Second step</p></li></ol>"), "{html}");
         assert!(html.contains("<blockquote>"), "{html}");
         assert!(html.contains("<pre><code>let teh = 1;</code></pre>"), "{html}");
-        assert!(html.contains("Line one<br>Line two after a break."), "{html}");
+        assert!(
+            html.contains("<blockquote><p>Quoted line with realy good news for teh team.</p></blockquote>"),
+            "{html}"
+        );
+        assert!(html.contains("<p>Line one<br>Line two after a break.</p><p>See you soon.</p>"), "{html}");
         // Empty paragraphs in a row are read either way: each one a line break, or each one a line.
         let two = vec![
             paragraph(vec![leaf("Their going")]),

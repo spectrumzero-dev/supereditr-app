@@ -747,8 +747,10 @@ pub mod system {
                 found = Some(hit);
             }
             let found = found.ok_or_else(|| failed("not found"))?;
-            if offsets(&document, &found) != Some((start, end)) {
-                return Err(failed("the search found other words"));
+            let at = offsets(&document, &found);
+            if at != Some((start, end)) {
+                // Offsets only: capture.log holds no text.
+                return Err(failed(&format!("the search found {at:?}, not {start}..{end}")));
             }
             unsafe { found.Select() }.map_err(|_| failed("Select"))
         }

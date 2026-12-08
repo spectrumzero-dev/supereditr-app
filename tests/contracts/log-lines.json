@@ -332,6 +332,14 @@
       ]
     },
     {
+      "id": "automatic-not-responding",
+      "writer": "Automatic",
+      "text": "automatic: after selection change, skipped: the selection couldn't be read (Google Chrome isn’t responding, so SuperEditr couldn’t read the selection.)",
+      "matched_by": [
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "skipped: the selection couldn.t be read .Google Chrome isn.t responding" }
+      ]
+    },
+    {
       "id": "automatic-password-field",
       "writer": "Automatic",
       "text": "automatic: after selection change, skipped: the selection couldn't be read (SuperEditr doesn’t read password fields.)",
@@ -481,6 +489,14 @@
       "text": "shortcut 0x1: Some(Review)",
       "matched_by": [
         { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": " shortcut 0x1| replace " }
+      ]
+    },
+    {
+      "id": "keyboard-hook-installed",
+      "writer": "KeyboardHookInstalled",
+      "text": "keyboard hook installed",
+      "matched_by": [
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "keyboard hook installed" }
       ]
     },
     {

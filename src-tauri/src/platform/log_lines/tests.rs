@@ -172,6 +172,13 @@ fn written(id: &str) -> String {
             outcome: &outcome_in_source("shown"),
         }
         .to_string(),
+        "automatic-not-responding" => Automatic {
+            app: None,
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("skipped: the selection couldn't be read ({error})")
+                .replace("{error}", &not_responding("Google Chrome").to_string()),
+        }
+        .to_string(),
         "automatic-password-field" => Automatic {
             app: None,
             gesture: &super::super::SelectionGesture::Reported,
@@ -206,6 +213,7 @@ fn written(id: &str) -> String {
         "webview-stopped" => WebviewStopped { window: "overlay", process: RENDERER }.to_string(),
         "webview-made-again" => WebviewMadeAgain { window: "overlay", took: ms(850) }.to_string(),
         "hotkey-pressed" => HotkeyPressed { id: 1, action: &Some(Action::Review) }.to_string(),
+        "keyboard-hook-installed" => KeyboardHookInstalled { again: false }.to_string(),
         "keyboard-hook-installed-again" => KeyboardHookInstalled { again: true }.to_string(),
         "selection-reports-started" => {
             SelectionReportsStarted { took: Duration::from_millis(143), refusals: 0 }.to_string()

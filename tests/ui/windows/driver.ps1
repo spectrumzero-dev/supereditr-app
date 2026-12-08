@@ -286,6 +286,17 @@ function Key($chord) { [Desk]::Press($chord); Start-Sleep -Milliseconds 150 }
 
 function App-Start { Start-Process $App | Out-Null }
 function App-Quit { Close-App supereditr }
+# Starts SuperEditr again, after App-Quit, and waits until it takes shortcuts: 5 s at least, then
+# until its keyboard hook is installed, for 30 s more at most. On a busy test machine the hook was
+# once installed about 20 s after the start, and a double press made before it never reached
+# SuperEditr.
+function App-Restart {
+  $mark = Log-Mark
+  App-Start
+  Start-Sleep 5
+  $line = Wait-Log $mark 'keyboard hook installed' 30
+  if (-not $line) { Note "SuperEditr's keyboard hook wasn't installed within 35 s of starting" }
+}
 function Settings-Window { [Desk]::Exact('supereditr', 'SuperEditr Settings') }
 # Presses a button in Settings by its name, waiting for the page to show it.
 function Settings-Press($pattern, $secs = 10) {
@@ -451,15 +462,40 @@ function Notepad-Open($text) {
   # Notepad reopens earlier tabs and their unsaved text unless its saved session is gone.
   Remove-Item "$env:LOCALAPPDATA\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\TabState\*", "$env:LOCALAPPDATA\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\WindowState\*" -Force -ErrorAction SilentlyContinue
   [IO.File]::WriteAllText("$Root\smoke-sample.txt", $text, (New-Object Text.UTF8Encoding $false))
+  # Notepad's first start after the machine was rolled back took over 15 s once. Twice in 16 full
+  # runs a start showed no window for 40 s, while Notepad opened at once in every case before and
+  # after it: Notepad not starting, not SuperEditr. Notepad is started once more then, saying what
+  # there was, and the case stops if that shows nothing either.
+  $sw = [Diagnostics.Stopwatch]::StartNew()
   Start-Process notepad -ArgumentList "$Root\smoke-sample.txt"
-  # Notepad's first start after the machine was rolled back took over 15 s once.
-  $w = Wait-Window notepad 'smoke-sample' 40
+  $w = Wait-Window notepad 'smoke-sample' 25
+  if ($w -eq [IntPtr]::Zero) {
+    Note "Notepad's window didn't show in 25 s; starting it again. $(Describe-Notepad)"
+    Shot 'notepad-missing'
+    Close-App notepad
+    Start-Process notepad -ArgumentList "$Root\smoke-sample.txt"
+    $w = Wait-Window notepad 'smoke-sample' 40
+    $how = if ($w -eq [IntPtr]::Zero) { "still no window. $(Describe-Notepad)" } else { 'its window showed' }
+    Note "Notepad started again: $how"
+  }
+  if ($sw.Elapsed.TotalSeconds -gt 5) { Note "Notepad's window took $([int]$sw.Elapsed.TotalSeconds) s to show" }
   Start-Sleep 1
   Bring-Front $w 'Notepad'
   # Its document answers UI Automation once it has loaded: until then a review's read times out.
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while ((Notepad-Text $w) -ne $text -and $sw.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 250 }
   $w
+}
+
+# Every Notepad process, with its parent, start, whether it answers and its main window, and every
+# visible Notepad window's title: what there was when Notepad's window didn't show.
+function Describe-Notepad {
+  $procs = @(Get-CimInstance Win32_Process -Filter "Name='Notepad.exe'" | ForEach-Object {
+    $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+    "$($_.ProcessId)<$($_.ParentProcessId) started $($_.CreationDate.ToString('HH:mm:ss.fff')) $($_.ExecutablePath) responding=$($p.Responding) main='$($p.MainWindowTitle)'"
+  })
+  $windows = @([Desk]::Windows('notepad', '') | ForEach-Object { "'$([Desk]::Title($_))' ($([Desk]::Class($_)))" })
+  "processes: $(if ($procs.Count) { $procs -join '; ' } else { 'none' }); visible windows: $(if ($windows.Count) { $windows -join '; ' } else { 'none' }); front: $(Describe-Foreground)"
 }
 
 function Notepad-Document($w) {
@@ -625,15 +661,13 @@ function Settings-Edit($script) {
   $j = $before | ConvertFrom-Json
   & $script $j
   [IO.File]::WriteAllText($Settings, ($j | ConvertTo-Json -Depth 50), (New-Object Text.UTF8Encoding $false))
-  App-Start
-  Start-Sleep 5
+  App-Restart
   $before
 }
 function Settings-Restore($before) {
   App-Quit
   [IO.File]::WriteAllText($Settings, $before, (New-Object Text.UTF8Encoding $false))
-  App-Start
-  Start-Sleep 5
+  App-Restart
 }
 
 # A double press is the string Settings records for Ctrl+E pressed twice (accelerators.json).
@@ -680,9 +714,8 @@ function Hook-Case {
   Begin-Case hook 'Windows removes the keyboard hook: SuperEditr notices, installs it again, and reviews still work'
   App-Quit
   $env:SUPEREDITR_TEST_DROP_HOOK_ON_F24 = '1'
-  App-Start
+  App-Restart
   Remove-Item Env:SUPEREDITR_TEST_DROP_HOOK_ON_F24
-  Start-Sleep 5
   # A case that stops early must not leave the dropping hook running under the cases after it.
   try {
     $w = Notepad-Open $Sample
@@ -703,8 +736,7 @@ function Hook-Case {
   } finally {
     Close-App notepad
     App-Quit
-    App-Start
-    Start-Sleep 5
+    App-Restart
   }
   End-Case
 }
@@ -887,8 +919,8 @@ function Automatic-Shown($mark, $img) {
 # The last automatic line since MARK, for a check's detail.
 function Automatic-Last($mark) { Bare (Log-Since $mark | Where-Object { $_ -match ' automatic' } | Select-Object -Last 1) }
 # Checks that SuperEditr, started again after MARK by Settings-Edit, has registered for selection
-# reports: Settings-Edit's fixed wait doesn't cover a slow start, and a selection made before this
-# line is one SuperEditr never hears of. WHAT names the step.
+# reports: Settings-Edit waits for the keyboard hook, which comes first, and a selection made before
+# this line is one SuperEditr never hears of. WHAT names the step.
 function Automatic-Watching($mark, $what) {
   $line = Wait-Log $mark 'automatic: UI Automation reports selections' 20
   Check "${what}: SuperEditr watches selections again after starting" ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
@@ -958,6 +990,18 @@ function Automatic-Case {
     $mark = Log-Mark
     Select-BrowserField $chrome 'Chrome password' 'password' | Out-Null
     $line = Wait-Log $mark 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 5
+    # On a busy test machine Chrome once took over 3 s to answer UI Automation for this field, so
+    # SuperEditr couldn't tell it was a password field and read nothing: what this step checks
+    # didn't happen. The field is then left and selected once more.
+    if (-not $line -and (Log-Since $mark | Where-Object { $_ -match 'skipped: the selection couldn.t be read .Google Chrome isn.t responding' })) {
+      Note "Chrome didn't answer UI Automation for the password field in time; selecting it again"
+      $left = Cdp "(() => { const f = document.getElementById('password'); f.setSelectionRange(0, 0); f.blur(); return document.activeElement !== f; })()"
+      if ($left -isnot [bool] -or -not $left) { throw "Fixture precondition failed for Chrome password. The page did not leave the field ($left)." }
+      Start-Sleep 1
+      $again = Log-Mark
+      Select-BrowserField $chrome 'Chrome password' 'password' | Out-Null
+      $line = Wait-Log $again 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 5
+    }
     $shown = Automatic-Shown $mark $img
     Check 'Chrome: a password field shows nothing' ($shown -eq '') $shown
     Check 'Chrome: the log says the password field was not read' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })

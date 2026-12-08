@@ -529,6 +529,73 @@ func selectAll() -> Bool {
     return false
 }
 
+/// Selects the `occurrence`th (from 1) `word` in the frontmost app's focused field through
+/// Accessibility, which leaves focus where it is, and waits until the field reports that range.
+/// Returns whether it does.
+func selectOccurrence(_ occurrence: Int, of word: String) -> Bool {
+    waitFor(3) { () -> Bool? in
+        guard let element = focusedElement(), let value = attribute(element, kAXValueAttribute) as? String else { return nil }
+        // Accessibility counts in UTF-16 units.
+        let units = Array(value.utf16), target = Array(word.utf16)
+        var found: [Int] = []
+        if units.count >= target.count {
+            for start in 0...(units.count - target.count) where Array(units[start..<start + target.count]) == target {
+                found.append(start)
+            }
+        }
+        guard found.count >= occurrence else { return nil }
+        var wanted = CFRange(location: found[occurrence - 1], length: target.count)
+        guard let range = AXValueCreate(.cfRange, &wanted) else { return nil }
+        AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, range)
+        pump(0.2)
+        var now = CFRange()
+        guard let reported = attribute(element, kAXSelectedTextRangeAttribute),
+              AXValueGetValue(reported as! AXValue, .cfRange, &now),
+              now.location == wanted.location, now.length == wanted.length,
+              attribute(element, kAXSelectedTextAttribute) as? String == word else { return nil }
+        return true
+    } ?? false
+}
+
+/// The second-occurrence check: with the first `word` selected, ⌘E E opens a review; the selection
+/// then moves to the second `word`, which reads the same, and ⌥↩ must write nothing. The panel
+/// saying the text changed is SuperEditr's answer to ⌥↩; the field and the clipboard are looked at
+/// after it. `name` says where, for the check names.
+func checkMovedSelection(_ name: String, word: String, fix: String, screenshotTo path: String) {
+    check(selectOccurrence(1, of: word), "\(name): the first “\(word)” is selected")
+    let before = focusedElement().flatMap { attribute($0, kAXValueAttribute) as? String } ?? ""
+    press(keyE, .maskCommand)
+    pump(0.1)
+    press(keyE, .maskCommand)
+    guard waitFor(5, { overlay() }) != nil else {
+        check(false, "\(name): ⌘E E reviews the first “\(word)”", "no overlay within 5 s")
+        return
+    }
+    // The fix must be in the panel before ⌥↩, or there is nothing to refuse.
+    let offered = waitFor(5) { panelText().range(of: #"\b\d+ changes?\b"#, options: .regularExpression) != nil ? true : nil }
+    check(offered != nil, "\(name): the review of “\(word)” has a fix", "panel text: \(panelText())")
+    check(selectOccurrence(2, of: word), "\(name): the selection moves to the second “\(word)” with the panel open")
+    let untouched = "On the clipboard before ⌥↩."
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(untouched, forType: .string)
+    press(keyReturn, .maskAlternate)
+    let refused = waitFor(5) { () -> String? in
+        let text = panelText()
+        return text.contains("changed since it was checked") ? text : nil
+    }
+    screenshot(window: overlay(), to: path)
+    check(refused != nil, "\(name): ⌥↩ over a moved selection says the text changed", "panel text: \(panelText())")
+    let after = focusedElement().flatMap { attribute($0, kAXValueAttribute) as? String } ?? ""
+    check(refused != nil && after == before, "\(name): nothing is written over the moved selection",
+          "before \(String(reflecting: before)), after \(String(reflecting: after))")
+    let copied = NSPasteboard.general.string(forType: .string) ?? ""
+    check(refused != nil && copied == fix, "\(name): the fix is put on the clipboard to paste by hand", "the clipboard holds \(String(reflecting: copied))")
+    if overlay() != nil {
+        press(keyEscape)
+        _ = waitFor(3) { overlay() == nil ? true : nil }
+    }
+}
+
 // MARK: Settings window
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -1583,6 +1650,16 @@ if let slowPort = slowModel.start() {
     check(false, "the test's slow AI starts")
 }
 
+section("6a-4")
+// 6a-4. A fix is written only over the selection that was reviewed. Accessibility reads the selected
+// text alone, so the same word selected again further on reads the same; the range tells them
+// apart, and ⌥↩ there writes nothing and puts the fix on the clipboard instead.
+let twiceDraft = work + "/twice.txt"
+try! "We meet tommorow, or tommorow at noon.".write(toFile: twiceDraft, atomically: true, encoding: .utf8)
+check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: twiceDraft), "TextEdit opens the draft with a word twice")
+checkMovedSelection("TextEdit", word: "tommorow", fix: "tomorrow", screenshotTo: outDir + "/moved-selection-textedit.png")
+quitOpened("com.apple.TextEdit")
+
 section("6b")
 // 6b. A selection holding a secret isn't reviewed: ⌘E E says why instead of opening a review. The
 // token is assembled from pieces so the source holds no secret-shaped string.
@@ -2132,6 +2209,29 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
                 _ = waitFor(3) { overlay() == nil ? true : nil }
             }
         }
+    }
+    quitOpened(chrome)
+
+    section("6c-2b")
+    // 6c-2b. The second-occurrence check of 6a-4 in a web page's text box, whose selection SuperEditr
+    // reads through Chrome's Accessibility tree.
+    let twicePage = work + "/twice.html"
+    try! """
+    <!doctype html><meta charset="utf-8"><title>Twice</title>
+    <textarea autofocus rows="3" cols="60">We meet tommorow, or tommorow at noon.</textarea>
+    """.write(toFile: twicePage, atomically: true, encoding: .utf8)
+    let twiceOpened = openFront(chromeApp, bundleID: chrome, file: twicePage, newInstance: true, launchArguments: chromeArguments("chrome-twice"))
+    check(twiceOpened, "Chrome opens the page with a word twice")
+    if twiceOpened {
+        // Asks for Chrome's Accessibility tree first, as 6c does, so the test can select by range.
+        if let ours = launchedSinceStart(chrome).last {
+            let element = AXUIElementCreateApplication(ours.processIdentifier)
+            for flag in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+                AXUIElementSetAttributeValue(element, flag as CFString, kCFBooleanTrue)
+            }
+        }
+        pump(3)
+        checkMovedSelection("Chrome's text box", word: "tommorow", fix: "tomorrow", screenshotTo: outDir + "/moved-selection-chrome.png")
     }
     quitOpened(chrome)
 }

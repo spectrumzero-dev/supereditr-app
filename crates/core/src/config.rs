@@ -37,6 +37,13 @@ const DEFAULT_EXCLUSIONS: &[&str] = &[
     "com.apple.Passwords",
     "org.keepassxc.keepassxc",
     "com.agilebits.onepassword7",
+    "com.dashlane.dashlanephonefinal",
+    "me.proton.pass.electron",
+    "me.proton.pass.catalyst",
+    "in.sinew.Enpass-Desktop",
+    "com.markmcguill.strongbox",
+    "co.zeit.hyper",
+    "org.tabby",
 ];
 
 /// The terminals among the default exclusions.
@@ -50,6 +57,8 @@ const TERMINALS: &[&str] = &[
     "net.kovidgoyal.kitty",
     "org.alacritty",
     "com.github.wez.wezterm",
+    "co.zeit.hyper",
+    "org.tabby",
 ];
 
 /// On Linux, apps are known by their Wayland app ID (Hyprland's window class).
@@ -99,6 +108,9 @@ const DEFAULT_EXCLUSIONS: &[&str] = &[
     "wezterm-gui.exe",
     "alacritty.exe",
     "mintty.exe",
+    "ProtonPass.exe",
+    "Hyper.exe",
+    "Tabby.exe",
 ];
 
 #[cfg(windows)]
@@ -112,6 +124,8 @@ const TERMINALS: &[&str] = &[
     "wezterm-gui.exe",
     "alacritty.exe",
     "mintty.exe",
+    "Hyper.exe",
+    "Tabby.exe",
 ];
 
 /// True for a terminal SuperEditr excludes by default.
@@ -495,6 +509,8 @@ mod tests {
         let mut loaded = Config::load(&path);
         assert!(loaded.is_excluded("com.cmuxterm.app"), "a new default is added");
         assert!(loaded.is_excluded("com.apple.Passwords"), "Apple's Passwords app is excluded");
+        assert!(loaded.is_excluded("com.markmcguill.strongbox"), "a password manager added later");
+        assert!(loaded.is_excluded("org.tabby"), "a terminal added later");
         assert!(!loaded.is_excluded("com.googlecode.iterm2"), "a removed first-release default stays removed");
         // Removing a new default is remembered too.
         loaded.excluded_apps.retain(|a| a != "com.cmuxterm.app");
@@ -571,7 +587,9 @@ mod tests {
         assert!(config.is_excluded("keepassxc.EXE"), "Windows file names ignore case");
         assert!(!config.is_excluded("notepad.exe"));
         assert!(is_terminal("CMD.EXE"));
+        assert!(is_terminal("tabby.exe"));
         assert!(!is_terminal("1Password.exe"));
+        assert!(!is_terminal("ProtonPass.exe"));
         assert_eq!(config.hotkeys.review, "Control+Shift+F2");
         assert_eq!(config.hotkeys.quick_fix, "", "quick fix starts unbound");
         assert!(!config.auto_popup, "no automatic suggestions on Windows");

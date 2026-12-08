@@ -67,6 +67,14 @@ pub const PASSWORD_MANAGERS: &[App] = &[
     app(Some("com.apple.keychainaccess"), None, None),
     app(Some("com.apple.Passwords"), None, None),
     app(None, Some("org.gnome.seahorse.Application"), None),
+    // Dashlane from the Mac App Store.
+    app(Some("com.dashlane.dashlanephonefinal"), None, None),
+    // Proton Pass's desktop app, then Proton Pass for Safari from the Mac App Store.
+    app(Some("me.proton.pass.electron"), None, Some("ProtonPass.exe")),
+    app(Some("me.proton.pass.catalyst"), None, None),
+    app(Some("in.sinew.Enpass-Desktop"), None, None),
+    // By prefix, this also covers Strongbox Pro, Zero, the Mac-only builds and the Setapp build.
+    app(Some("com.markmcguill.strongbox"), None, None),
 ];
 
 /// Chromium browsers. Apps built on Chromium (Electron, WebView2) are found another way on each
@@ -158,6 +166,11 @@ mod tests {
         assert!(is_password_manager(Os::Linux, "nordpass"));
         assert!(is_password_manager(Os::Windows, "keepassxc.EXE"), "Windows file names ignore case");
         assert!(is_password_manager(Os::Windows, "NordPass.exe"));
+        assert!(is_password_manager(Os::MacOs, "me.proton.pass.electron"));
+        assert!(is_password_manager(Os::Windows, "protonpass.exe"));
+        assert!(is_password_manager(Os::MacOs, "com.markmcguill.strongbox.mac.pro"), "Strongbox's other builds");
+        assert!(is_password_manager(Os::MacOs, "com.markmcguill.strongbox-setapp"));
+        assert!(!is_password_manager(Os::MacOs, "me.proton.mail"), "another Proton app");
         assert!(!is_password_manager(Os::Linux, "1Password.exe"), "another system's ID");
         assert!(!is_password_manager(Os::Windows, "1Password"), "another system's ID");
         assert!(!is_password_manager(Os::Linux, "org.gnome.TextEditor"));

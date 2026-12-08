@@ -383,7 +383,7 @@ function FirstRun-Case {
     $j.excluded_apps = @($j.excluded_apps | Where-Object { $_ -ne 'WindowsTerminal.exe' })
   } else {
     $defaults = @('1Password.exe', 'Bitwarden.exe', 'KeePassXC.exe', 'KeePass.exe', 'NordPass.exe', 'WindowsTerminal.exe', 'OpenConsole.exe',
-      'conhost.exe', 'pwsh.exe', 'powershell.exe', 'cmd.exe', 'wezterm-gui.exe', 'alacritty.exe', 'mintty.exe')
+      'conhost.exe', 'pwsh.exe', 'powershell.exe', 'cmd.exe', 'wezterm-gui.exe', 'alacritty.exe', 'mintty.exe', 'ProtonPass.exe', 'Hyper.exe', 'Tabby.exe')
     $j | Add-Member -Force NoteProperty excluded_apps @($defaults | Where-Object { $_ -ne 'WindowsTerminal.exe' })
     $j | Add-Member -Force NoteProperty offered_exclusions $defaults
   }

@@ -188,6 +188,12 @@ fn attempt<R: Raw>(
     if capture.source != Source::Uia || !capture.editable || capture.class != Some(Class::KnownSafe) {
         return copy_only(PlatformError::CopyOnly);
     }
+    // A paste of plain text into a web editor makes plain paragraphs: a list, a quote or a link
+    // whose place in the text isn't known would be lost.
+    if web_field(field) && field.formatting_unread {
+        trace(format_args!("paste {}: nothing written: the formatting couldn’t be read", capture.bundle_id));
+        return copy_only(PlatformError::FormattingUnread);
+    }
     if mode.is_quick_fix() && services.desktop.foreground() != Some(window) {
         return ReplaceOutcome::FocusMoved;
     }
@@ -1123,6 +1129,41 @@ mod tests {
         let their = units("Rhyan 👋🏽 said ");
         assert_eq!(world.selections(), [(have, have + 4), (their, their + 5)]);
         clipboard_is_back(&world);
+    }
+
+    #[test]
+    fn a_proofread_of_edges_formatted_document_with_an_empty_paragraph_is_applied_in_place() {
+        let (selected, elements) = edge_steps_document();
+        let world = World::new("msedge.exe")
+            .with_field(web_field_reading(selected, &elements))
+            .with_private_clipboard_format(PRIVATE, b"QuillPoint private data");
+        let capture = world.capture(true).unwrap();
+        let fixed = selected
+            .replacen("teh bold", "the bold", 1)
+            .replace("Secend", "Second")
+            .replace("realy good news for teh", "really good news for the")
+            .replace("you you", "you");
+        let outcome = world.proofread(&capture, &fixed);
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.document(), fixed);
+        assert_eq!(world.keys_sent(), ["Ctrl+V"; 4], "one paste per write, the quote's two changes in one");
+        // The code's "teh" is left as it is.
+        assert!(world.document().contains("make teh too.") && world.document().contains("let teh = 1;"));
+        clipboard_is_back(&world);
+    }
+
+    #[test]
+    fn formatting_that_cant_be_read_isnt_pasted_over_with_plain_text() {
+        let (selected, elements) = edge_steps_document();
+        // The elements hold one more item than the selected text: where each list is isn't known.
+        let text = selected.replace("\n• Plums", "");
+        let world = World::new("msedge.exe").with_field(web_field_reading(&text, &elements));
+        let capture = world.capture(true).unwrap();
+        let outcome = world.proofread(&capture, &text.replace("Secend", "Second"));
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::FormattingUnread)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty(), "nothing pasted");
+        assert_eq!(world.document(), text);
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
     }
 
     #[test]

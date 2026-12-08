@@ -204,6 +204,9 @@ pub struct Field {
     /// Where each stretch of `text` is held: characters of the text of one leaf element, numbered
     /// in order. A proofread applied in place finds the words it changes by them.
     pub runs: Vec<rich::Run>,
+    /// The field's elements hold formatting (a list, a heading, a link, code...) but don't read as
+    /// `text`, so it isn't known where that formatting is: a paste of plain text would lose it.
+    pub formatting_unread: bool,
 }
 
 /// Units of text kept on each side of a selection, to tell two identical sentences apart.
@@ -623,11 +626,11 @@ pub mod system {
             };
             let (control_type, class, framework, name) = element(&focused);
             // A web field's formatting, which a fix keeps: read only where the selection has text.
-            let formatting = match framework.eq_ignore_ascii_case("Chrome") && !text.is_empty() {
+            let (read, formatting_unread) = match framework.eq_ignore_ascii_case("Chrome") && !text.is_empty() {
                 true => self.formatting(&pattern, &editor, &range, &String::from_utf16_lossy(&text)),
-                false => None,
+                false => (None, false),
             };
-            let (rich, runs) = formatting.map_or((None, Vec::new()), |read| (Some(read.root), read.runs));
+            let (rich, runs) = read.map_or((None, Vec::new()), |read| (Some(read.root), read.runs));
             let field = Field {
                 token,
                 pid: unsafe { focused.CurrentProcessId() }.unwrap_or(0) as u32,
@@ -653,6 +656,7 @@ pub mod system {
                     .filter(|r| !r.is_empty()),
                 rich,
                 runs,
+                formatting_unread,
             };
             self.stored = Some(Stored { token, focused, editor, range });
             Ok(field)
@@ -762,24 +766,29 @@ pub mod system {
         }
 
         /// The formatting of `selection`, `selected`, in `editor`'s web field, from the elements
-        /// that overlap it. None when they can't all be read in time, or don't read as `selected`.
+        /// that overlap it: None when they can't all be read in time, or don't read as `selected`,
+        /// and whether they hold formatting all the same.
         fn formatting(
             &self,
             pattern: &IUIAutomationTextPattern,
             editor: &IUIAutomationElement,
             selection: &IUIAutomationTextRange,
             selected: &str,
-        ) -> Option<supereditr_core::rich::Rich> {
+        ) -> (Option<supereditr_core::rich::Rich>, bool) {
             let started = Instant::now();
             let mut budget = Budget { until: started + FORMATTING_TIME, elements: FORMATTING_ELEMENTS };
             let elements = self.walk(pattern, editor, selection, &mut budget);
-            let read = elements.as_deref().and_then(|elements| formatting::rich(selected, elements));
+            let (read, unread) =
+                elements.as_deref().map_or((None, false), |elements| formatting::read(selected, elements));
             super::super::trace(format_args!(
                 "formatting: {} in {:?}",
                 match (&elements, &read) {
                     (None, _) => "not read: the field has too many elements to read in time".to_string(),
-                    (Some(elements), None) =>
-                        format!("not used: {} elements don't read as the selection", elements.len()),
+                    (Some(elements), None) => format!(
+                        "not used: {} elements don't read as the selection{}",
+                        elements.len(),
+                        if unread { ", and they hold formatting" } else { "" }
+                    ),
                     (Some(_), Some(read)) => format!(
                         "read, {}",
                         if read.root.formatted(&read.text) { "formatted" } else { "plain paragraphs" }
@@ -787,7 +796,7 @@ pub mod system {
                 },
                 started.elapsed()
             ));
-            read
+            (read, unread)
         }
 
         /// The children of `parent` that overlap `selection`, each with its own.

@@ -165,12 +165,20 @@ fn text_of(element: &Element) -> String {
     }
 }
 
-/// Whether every leaf in `element` is drawn as code: a code block, drawn in a monospace font.
+/// Whether `element` is a code block: its leaves are drawn in a monospace font, but for blank ones
+/// between them, and one at least is. An empty paragraph's line break isn't code.
 fn all_code(element: &Element) -> bool {
-    match &element.content {
-        Content::Text(leaf) => leaf.style.code || leaf.text.trim().is_empty(),
-        Content::Children(children) => !children.is_empty() && children.iter().all(all_code),
+    fn leaves(element: &Element, code: &mut bool) -> bool {
+        match &element.content {
+            Content::Text(leaf) => {
+                *code |= leaf.style.code;
+                leaf.style.code || leaf.text.trim().is_empty()
+            }
+            Content::Children(children) => !children.is_empty() && children.iter().all(|child| leaves(child, code)),
+        }
     }
+    let mut code = false;
+    leaves(element, &mut code) && code
 }
 
 /// `elements` as pieces. `around` is the formatting the elements around them give; a leaf is
@@ -240,17 +248,72 @@ fn pieces(elements: &[Element], around: Style, in_item: bool, leaves: &mut usize
 /// hold: the end of the last paragraph. Each leaf is numbered, in order, as the object its runs are
 /// in.
 pub fn rich(selected: &str, elements: &[Element]) -> Option<Rich> {
-    let mut leaves = 0;
-    let read = rich::assemble(&pieces(elements, Style::default(), false, &mut leaves));
-    let same = read.text == selected || selected.trim_end_matches(['\r', '\n']) == read.text;
-    (same && !read.text.is_empty()).then_some(read)
+    let read = rich_of(elements);
+    let same = |read: &Rich| read.text == selected || selected.trim_end_matches(['\r', '\n']) == read.text;
+    let read = if same(&read) { read } else { Some(empty_lines_shared(read)).filter(same)? };
+    (!read.text.is_empty()).then_some(read)
 }
 
-/// The text and formatting `elements` read as, whatever the selection: for building a pretend
-/// field.
-#[cfg(test)]
+/// The text and formatting `elements` read as, put together as on the other systems, where an
+/// empty paragraph is a line of its own.
 pub fn rich_of(elements: &[Element]) -> Rich {
     rich::assemble(&pieces(elements, Style::default(), false, &mut 0))
+}
+
+/// The selection's formatting, as [`rich`] reads it, and, when the elements don't read as
+/// `selected`, whether they hold formatting all the same (headings, lists, quotes, code, links,
+/// bold, italics, line breaks), which a paste of plain paragraphs would lose.
+pub fn read(selected: &str, elements: &[Element]) -> (Option<Rich>, bool) {
+    let read = rich(selected, elements);
+    let unread = read.is_none() && {
+        let anyway = rich_of(elements);
+        anyway.root.formatted(&anyway.text)
+    };
+    (read, unread)
+}
+
+/// `read` as Chromium's UI Automation text holds it. An empty paragraph there is only its line
+/// break, which is also the break between the blocks around it: "too.", an empty paragraph and a
+/// list read as "too.\n• Apples", where [`rich::assemble`] makes "too.\n\n• Apples". So one line
+/// break goes from each place that holds empty paragraphs between two blocks, and the empty
+/// paragraphs stay in the tree, so a fix written as HTML keeps them.
+pub fn empty_lines_shared(mut read: Rich) -> Rich {
+    fn empty_blocks(node: &rich::Node, out: &mut Vec<usize>) {
+        if matches!(node.kind, rich::Kind::Paragraph | rich::Kind::Block)
+            && node.start == node.end
+            && node.children.is_empty()
+        {
+            out.push(node.start);
+        }
+        node.children.iter().for_each(|child| empty_blocks(child, out));
+    }
+    fn shift(node: &mut rich::Node, at: usize) {
+        node.start -= usize::from(node.start > at);
+        node.end -= usize::from(node.end > at);
+        node.children.iter_mut().for_each(|child| shift(child, at));
+    }
+    let mut empty = Vec::new();
+    empty_blocks(&read.root, &mut empty);
+    empty.sort_unstable();
+    empty.dedup();
+    let mut chars: Vec<char> = read.text.chars().collect();
+    // Empty paragraphs in a row sit one character apart, each after its own line break: the line
+    // break after the last of them is the one that goes.
+    let last_of_each = empty.iter().enumerate().filter(|(i, at)| empty.get(i + 1) != Some(&(**at + 1)));
+    let gone: Vec<usize> = last_of_each
+        .map(|(_, at)| *at)
+        .filter(|&at| at > 0 && chars.get(at - 1) == Some(&'\n') && chars.get(at) == Some(&'\n'))
+        .collect();
+    for &at in gone.iter().rev() {
+        chars.remove(at);
+        shift(&mut read.root, at);
+        for run in &mut read.runs {
+            run.start -= usize::from(run.start > at);
+            run.end -= usize::from(run.end > at);
+        }
+    }
+    read.text = chars.into_iter().collect();
+    read
 }
 
 #[cfg(test)]
@@ -388,6 +451,45 @@ mod tests {
         let read = rich(text, &elements).unwrap();
         assert_eq!(read.root.code(), vec![(4, 12), (18, 30)]);
         assert!(all_kinds(&read).contains(&Kind::CodeBlock));
+    }
+
+    #[test]
+    fn an_empty_paragraph_reads_as_edge_reads_it_and_stays_in_the_html() {
+        let (selected, elements) = super::super::testing::edge_steps_document();
+        // Put together line by line, the empty paragraph is a line of its own; Edge's text holds
+        // only its line break.
+        assert!(rich_of(&elements).text.contains("too.\n\n• Apples"));
+        let read = rich(selected, &elements).expect("the tree reads as Edge's text");
+        assert_eq!(read.text, selected);
+        assert!(read.root.formatted(selected));
+        assert_eq!(read.root.code().len(), 2, "the inline code and the code block");
+        let fixed = selected.replacen("teh bold", "the bold", 1).replace("Secend", "Second").replace("you you", "you");
+        let html = rich::html(selected, &read.root, &fixed).unwrap();
+        assert!(html.contains("<h3>Weekly notes</h3>"), "{html}");
+        assert!(html.contains("with <code>make teh</code> too.</div><div><br></div><ul><li>"), "{html}");
+        assert!(html.contains("<li><div>Pears</div><ul><li><div>Ripe ones</div></li></ul></li>"), "{html}");
+        assert!(html.contains("<ol><li><div>First step</div></li><li><div>Second step</div></li></ol>"), "{html}");
+        assert!(html.contains("<blockquote>"), "{html}");
+        assert!(html.contains("<pre><code>let teh = 1;</code></pre>"), "{html}");
+        assert!(html.contains("Line one<br>Line two after a break."), "{html}");
+        // Empty paragraphs in a row are read either way: each one a line break, or each one a line.
+        let two = vec![
+            paragraph(vec![leaf("Their going")]),
+            paragraph(vec![leaf("\n")]),
+            paragraph(vec![leaf("\n")]),
+            paragraph(vec![leaf("See you.")]),
+        ];
+        assert!(rich("Their going\n\nSee you.", &two).is_some());
+        assert!(rich("Their going\n\n\nSee you.", &two).is_some());
+    }
+
+    #[test]
+    fn elements_that_dont_read_as_the_selection_say_whether_they_hold_formatting() {
+        let (selected, elements) = super::super::testing::edge_steps_document();
+        assert!(matches!(read(selected, &elements), (Some(_), false)));
+        assert!(matches!(read(&selected.replace("Plums", "Plum"), &elements), (None, true)));
+        let plain = vec![paragraph(vec![leaf("Their going")]), paragraph(vec![leaf("See you.")])];
+        assert!(matches!(read("Their going\nSee you soon.", &plain), (None, false)));
     }
 
     #[test]

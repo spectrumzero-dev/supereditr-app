@@ -41,17 +41,29 @@ pub fn field(text: &str) -> Field {
         element_bounds: None,
         rich: None,
         runs: Vec::new(),
+        formatting_unread: false,
     }
 }
 
 /// A field in a web page holding `elements`, all of it selected, with the formatting the elements
-/// give it.
+/// give it. Its text is what Chromium's would be: an empty paragraph's line break is also the break
+/// between the blocks around it.
 pub fn formatted_field(elements: &[super::formatting::Element]) -> Field {
-    let read = super::formatting::rich_of(elements);
-    let mut field = field(&read.text);
+    use super::formatting::{empty_lines_shared, rich_of};
+    web_field_reading(&empty_lines_shared(rich_of(elements)).text, elements)
+}
+
+/// A field in a web page whose text is `text`, all of it selected, with `elements` read for its
+/// formatting as the app reads a browser's: used only when they read as `text`.
+pub fn web_field_reading(text: &str, elements: &[super::formatting::Element]) -> Field {
+    let (read, unread) = super::formatting::read(text, elements);
+    let mut field = field(text);
     field.framework = "Chrome".into();
-    field.rich = Some(read.root);
-    field.runs = read.runs;
+    if let Some(read) = read {
+        field.rich = Some(read.root);
+        field.runs = read.runs;
+    }
+    field.formatting_unread = unread;
     field
 }
 
@@ -99,6 +111,81 @@ pub fn formatted_paragraph_and_list() -> Vec<super::formatting::Element> {
         ),
         web_element(LIST, "list", vec![item("Apples"), item("Pears")]),
     ]
+}
+
+/// The smoke test's steps document (tests/ui/composers) in an editable div, as Edge's UI Automation
+/// reports it with all of it selected: the selection's text, and the elements. Each paragraph is a
+/// group; the empty paragraph holds a line break, which in the text is also the one line break
+/// between the paragraph before it and the list.
+pub fn edge_steps_document() -> (&'static str, Vec<super::formatting::Element>) {
+    use super::formatting::{Content, Element, HYPERLINK, LIST, LIST_ITEM, Leaf, Style, TEXT};
+    const GROUP: i32 = 50026;
+    let text = |text: &str| web_text(text, false);
+    let styled = |text: &str, style: Style| Element {
+        control_type: TEXT,
+        content: Content::Text(Leaf { text: text.into(), offset: 0, style }),
+        ..Element::default()
+    };
+    let named = |control_type: i32, localized: &str, children: Vec<Element>| Element {
+        control_type,
+        localized: localized.into(),
+        content: Content::Children(children),
+        ..Element::default()
+    };
+    let group = |children: Vec<Element>| named(GROUP, "group", children);
+    let item = |marker: &str, children: Vec<Element>| {
+        named(LIST_ITEM, "list item", std::iter::once(text(marker)).chain(children).collect())
+    };
+    let code = Style { code: true, ..Style::default() };
+    let elements = vec![
+        Element {
+            heading: Some(3),
+            ..named(TEXT, "heading", vec![styled("Weekly notes", Style { bold: true, ..Style::default() })])
+        },
+        group(vec![
+            text("We fixed teh "),
+            named(TEXT, "strong", vec![styled("bold", Style { bold: true, ..Style::default() })]),
+            text(" and "),
+            named(TEXT, "emphasis", vec![styled("italic", Style { italic: true, ..Style::default() })]),
+            text(" text and the "),
+            Element { href: Some("https://example.com/notes".into()), ..named(HYPERLINK, "link", vec![text("notes")]) },
+            text(" with "),
+            named(TEXT, "code", vec![styled("make teh", code)]),
+            text(" too."),
+        ]),
+        group(vec![text("\n")]),
+        named(
+            LIST,
+            "list",
+            vec![
+                item("• ", vec![group(vec![text("Apples")])]),
+                item(
+                    "• ",
+                    vec![
+                        group(vec![text("Pears")]),
+                        named(LIST, "list", vec![item("◦ ", vec![group(vec![text("Ripe ones")])])]),
+                    ],
+                ),
+                item("• ", vec![group(vec![text("Plums")])]),
+            ],
+        ),
+        named(
+            LIST,
+            "list",
+            vec![
+                item("1. ", vec![group(vec![text("First step")])]),
+                item("2. ", vec![group(vec![text("Secend step")])]),
+            ],
+        ),
+        named(GROUP, "blockquote", vec![group(vec![text("Quoted line with realy good news for teh team.")])]),
+        group(vec![named(TEXT, "code", vec![styled("let teh = 1;", code)])]),
+        group(vec![text("Line one"), text("\n"), text("Line two after a break.")]),
+        group(vec![text("See you you soon.")]),
+    ];
+    let selected = "Weekly notes\nWe fixed teh bold and italic text and the notes with make teh too.\n• Apples\n• Pears\n\
+                    ◦ Ripe ones\n• Plums\n1. First step\n2. Secend step\nQuoted line with realy good news for teh team.\n\
+                    let teh = 1;\nLine one\nLine two after a break.\nSee you you soon.";
+    (selected, elements)
 }
 
 type Stored = (u64, u64, (usize, usize));

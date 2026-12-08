@@ -1,15 +1,18 @@
 # Labels pull requests by the platforms they change, for the grouped release notes.
-# pull_request_target lets it label pull requests from forks; it reads only the changed file names and never checks out their code.
+# It runs on pull_request because GitHub blocks pull_request_target in public repositories by
+# default. A fork's pull_request run gets a read-only token, so fork pull requests are skipped and
+# labelled by hand.
 
 name: Label
 
 on:
-  pull_request_target:
+  pull_request:
 
 permissions: {}
 
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read

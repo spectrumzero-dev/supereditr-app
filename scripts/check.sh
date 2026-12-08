@@ -60,6 +60,8 @@ npm --prefix ui run check
 npm --prefix ui test
 npm --prefix ui run build
 node --test tests/omarchy/model.test.mjs tests/versions.test.mjs
-# The Windows smoke tests' lock, where PowerShell is installed (on Windows; elsewhere it skips).
+# The Windows smoke tests' lock, and the smoke script's use of it against a pretend Proxmox host and
+# test machine, where PowerShell is installed (on Windows; elsewhere they skip).
 tests/ui/windows/lock-test.sh
+tests/ui/windows/smoke-lock-test.sh
 echo "All checks passed."

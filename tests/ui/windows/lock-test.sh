@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Tests the Windows smoke tests' lock (tests/ui/windows/lock.sh and lock.ps1) against a lock file in
 # a temporary folder on this computer, with PowerShell standing in for the test machine's: taking it,
-# waiting for it and giving up with the holder's name, taking over a stale one, refreshing and
-# releasing it, and runs racing to take it. Runs where PowerShell is installed (Windows PowerShell or
-# pwsh), so on Windows by scripts/check.sh, and says it skipped otherwise.
+# waiting for it and giving up with the holder's name, taking over a stale one, refreshing it (and
+# finding it taken, gone, or the machine silent), releasing it, taking it again after a rollback, a
+# lock file that can't be created, and runs racing to take it. Runs where PowerShell is installed
+# (Windows PowerShell or pwsh), so on Windows by scripts/check.sh, and says it skipped otherwise.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PS="$(command -v powershell || command -v pwsh)" || { echo "lock-test: no PowerShell here, skipped"; exit 0; }
@@ -14,9 +15,13 @@ check() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$
 contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: '$2' doesn't contain '$3'"; failed=1; fi; }
 say() { printf '%s\n' "$*" >&2; }
 # The test machine: this computer's PowerShell, given the command the script would send over SSH.
-# UNREACHABLE=1 makes it answer like SSH that couldn't connect.
+# UNREACHABLE=1 makes it answer like SSH that couldn't connect, and so does each of the next N
+# connections after `down N` (a machine still starting).
 vm() {
   [[ "${UNREACHABLE:-0}" == 1 ]] && return 255
+  local left
+  left="$(cat "$TMP/down" 2> /dev/null || echo 0)"
+  ((left > 0)) && { echo $((left - 1)) > "$TMP/down"; return 255; }
   "$PS" -NoProfile -NonInteractive -EncodedCommand "${1##* }" | tr -d '\r'
 }
 # shellcheck source=tests/ui/windows/lock.sh
@@ -56,7 +61,7 @@ check "after the wait" "$((SECONDS - start >= 3))" 1
 LOCK_PATH="$(lockfile handover)"
 hold_then_release() { lock_ps take > /dev/null; sleep 3; lock_ps release > /dev/null; }
 run Kyndal hold_then_release &
-sleep 1.5
+for _ in $(seq 200); do [[ -f "$TMP/handover.lock" ]] && break; sleep 0.1; done
 out="$(LOCK_WAIT=20 lock_wait 2>&1)"
 rc=$?
 wait
@@ -79,6 +84,57 @@ out="$(run Rhyan held_refresh 2>&1)"
 check "the old holder's refresh fails" "$?" 1
 contains "and says who took it" "$out" "This run lost the test machine's lock to $LOCK_HOLDER"
 
+# A lock gone from the test machine (a run that took it over has ended, or someone rolled the machine
+# back) is no longer this run's: the refresh fails, so the run stops without rolling back.
+LOCK_PATH="$(lockfile gone)"
+lock_ps take > /dev/null
+rm -f "$TMP/gone.lock"
+LOCK_HELD=1
+lock_refresh 2> "$TMP/said"
+check "a refresh that finds the lock gone fails" "$?" 1
+contains "and says so" "$(cat "$TMP/said")" "This run's lock is gone from the test machine"
+check "and the run no longer holds it" "$LOCK_HELD" 0
+check "and nothing put it back" "$([[ -f "$TMP/gone.lock" ]] && echo there)" ""
+
+# A test machine that doesn't answer a refresh: the run keeps going while nobody could have taken the
+# lock over yet, and stops once someone could have.
+LOCK_PATH="$(lockfile quiet)"
+lock_ps take > /dev/null
+LOCK_HELD=1 LOCK_MARKED=$SECONDS
+UNREACHABLE=1 lock_refresh 2> /dev/null
+check "an unanswered refresh soon after marking keeps the lock" "$?" 0
+LOCK_HELD=1 LOCK_MARKED=$((SECONDS - 700))
+out="$(UNREACHABLE=1 lock_refresh 2>&1)"
+check "an unanswered refresh after nearly LOCK_STALE fails" "$?" 1
+contains "and says why" "$out" "Couldn't mark the test machine's lock held for 11 min"
+LOCK_HELD=1
+lock_release
+
+# After a rollback: a machine still starting is waited for, not taken for another run.
+LOCK_PATH="$(lockfile retake)"
+echo 3 > "$TMP/down"
+out="$(lock_retake 2>&1; echo "rc $?")"
+check "retaking the lock waits while the machine starts" "${out##*rc }" 0
+check "and takes it" "$(lock_ps refresh)" refreshed
+check "and says nothing of another run" "${out%rc *}" ""
+lock_ps release > /dev/null
+run Brynlee lock_ps take > /dev/null
+out="$(lock_retake 2>&1; echo "rc $?|$LOCK_OTHER")"
+check "retaking a lock another run took fails" "${out%%|*}" "rc 1"
+contains "and names that run" "$out" "|Brynlee, who took it"
+out="$(UNREACHABLE=1 LOCK_WAIT=2 lock_retake 2>&1; echo "rc $?")"
+check "retaking from a machine that never answers fails" "${out##*rc }" 2
+contains "and says so" "$out" "Couldn't reach the test machine to take its lock again"
+
+# A test machine that can't create the lock file at all fails at once, with the reason, instead of
+# waiting as if another run held it.
+LOCK_PATH="$(lockfile no-such-folder/x)"
+start=$SECONDS
+out="$(LOCK_WAIT=60 lock_wait 2>&1)"
+check "a lock file that can't be created fails the wait" "$?" 1
+check "at once" "$((SECONDS - start < 30))" 1
+contains "and says why" "$out" "couldn't create its lock file"
+
 # A lock file whose writer stopped before writing to it.
 LOCK_PATH="$(lockfile empty)"
 : > "$TMP/empty.lock"
@@ -93,20 +149,20 @@ contains "and says so" "$out" "Couldn't reach the test machine"
 # Eight runs at once: exactly one takes a free lock, and exactly one takes over a stale one.
 race() {
   local i
-  for i in 1 2 3 4 5 6 7 8; do run "racer $i" lock_ps take > "$TMP/race.$i" & done
+  for i in 1 2 3 4 5 6 7 8; do run "racer $i" lock_ps take > "$TMP/racer.$i" & done
   wait
-  cat "$TMP"/race.* | cut -f1 | sort | uniq -c | awk '{ printf "%s %s;", $2, $1 }'
-  rm -f "$TMP"/race.*
+  cat "$TMP"/racer.* | cut -f1 | sort | uniq -c | awk '{ printf "%s %s;", $2, $1 }'
+  rm -f "$TMP"/racer.*
 }
 LOCK_PATH="$(lockfile race)"
 out="$(race)"
 contains "eight runs racing for a free lock: one takes it" "$out" "taken 1;"
-check "and the others find it held or busy" "$(grep -c taken <<< "${out//;/$'\n'}")" 1
+check "and the others find it held or busy" "$(grep -cvE '^((taken|held|retry) [0-9]+)?$' <<< "${out//;/$'\n'}")" 0
 LOCK_PATH="$(lockfile race-stale)"
 run Rhyan take_at 5000 > /dev/null
 out="$(race)"
 contains "eight runs racing for a stale lock: one takes it over" "$out" "took-over 1;"
-check "and none takes it fresh" "$(grep -c 'taken' <<< "${out//;/$'\n'}")" 0
+check "and the others find it held or busy" "$(grep -cvE '^((took-over|held|retry) [0-9]+)?$' <<< "${out//;/$'\n'}")" 0
 
 # shellcheck disable=SC2015
 [[ "$failed" == 0 ]] && echo "lock-test: all passed" || { echo "lock-test: failed"; exit 1; }

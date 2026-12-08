@@ -3,7 +3,8 @@
 # sets its inputs:
 #
 #   $Action  take     takes the lock: "taken", "took-over HOLDER SINCE SEEN" (the holder's lock was
-#                     older than $Stale) or "held HOLDER SINCE SEEN"
+#                     older than $Stale), "held HOLDER SINCE SEEN" or "error REASON" (it couldn't
+#                     create the file)
 #            refresh  marks the lock held now: "refreshed", "lost HOLDER SINCE SEEN" or "missing"
 #            release  removes the lock if it is ours: "released", "not-mine HOLDER SINCE SEEN" or
 #                     "missing"
@@ -44,13 +45,22 @@ function Write-Lock($Stream, [long]$Since) {
 }
 
 if ($Action -eq 'take') {
+  # CreateNew fails when the file exists, the usual reason, but also when it can't create it at all
+  # (no such folder, no permission). Only those fail again and again while the file stays absent:
+  # "error" and the reason, so the run stops at once instead of waiting on a lock nobody holds.
   $stream = $null
-  try { $stream = New-Object IO.FileStream($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch { }
+  $why = ''
+  for ($i = 0; $i -lt 20; $i++) {
+    try { $stream = New-Object IO.FileStream($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) } catch { $why = $_.Exception.Message -replace '\s+', ' ' }
+    if ($stream -or (Test-Path -LiteralPath $Path)) { break }
+    Start-Sleep -Milliseconds 100
+  }
   if ($stream) {
     try { Write-Lock $stream $Now } finally { $stream.Close() }
     Say 'taken'
     exit 0
   }
+  if (-not (Test-Path -LiteralPath $Path)) { Say 'error' $why; exit 0 }
   $stream = Open-Lock ([IO.FileShare]::None)
   if ($stream -isnot [IO.FileStream]) { Say 'retry'; exit 0 }
   try {

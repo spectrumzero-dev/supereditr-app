@@ -38,7 +38,9 @@
 #
 # When the test machine is a Proxmox virtual machine, these make each run start from a known state
 # and leave nothing behind. Both refuse to start while anyone has the machine's console open, since
-# the tests drive its desktop:
+# the tests drive its desktop. Both also wait, for 45 minutes at most, while the Proxmox host is
+# backing up any guest: a backup reads its storage steadily, and runs during one were slow enough
+# for browsers and SuperEditr to miss the tests' time limits. Past that they go on and say so.
 #
 #   --proxmox USER@HOST  the Proxmox host
 #   --vmid ID            the virtual machine
@@ -137,9 +139,27 @@ console_open() {
   px "pvesh get /nodes/localhost/tasks --vmid $VMID --source active --output-format json" |
     python3 -I -c 'import json, sys; print(sum(t.get("type") in ("vncproxy", "vncshell", "spiceproxy", "termproxy") for t in json.load(sys.stdin)))'
 }
-# Nobody at the console, and no backup holding the machine.
+backups_running() {
+  px "pvesh get /nodes/localhost/tasks --typefilter vzdump --source active --output-format json" |
+    python3 -I -c 'import json, sys; print(len(json.load(sys.stdin)))'
+}
+# Waits while the host backs up any guest, for 45 minutes at most.
+wait_for_backups() {
+  local running waited=0
+  running="$(backups_running)" || { say "Couldn't ask the Proxmox host about backups"; return; }
+  [[ "$running" == 0 ]] && return
+  say "The Proxmox host is running a backup, which slows this machine's disk; waiting for it to end"
+  while [[ "$running" != 0 && "$waited" -lt 2700 ]]; do
+    sleep 30; waited=$((waited + 30))
+    running="$(backups_running)" || running=0
+  done
+  if [[ "$running" == 0 ]]; then say "The backup ended after $((waited / 60)) min"
+  else say "A backup is still running after $((waited / 60)) min; going on, so slow checks may fail"; fi
+}
+# Nobody at the console, no backup running on the host, and none holding the machine.
 check_free() {
   local open lock
+  wait_for_backups
   open="$(console_open)" || { say "Couldn't ask the Proxmox host about consoles"; exit 1; }
   [[ "$open" == 0 ]] || { say "Someone has the console of VM $VMID open; not driving its desktop"; exit 1; }
   lock="$(px "qm config $VMID" | sed -n 's/^lock: //p')"

@@ -35,9 +35,13 @@ The live UI tests run in the maintainers' full builds and can also be run agains
 
 ## What a Windows smoke run does before its tests
 
+On a Proxmox host, a run first waits, for 45 minutes at most, while the host backs up any guest. A backup reads the host's storage steadily for half an hour or more, and runs during one failed browser and panel checks on time limits that pass otherwise.
+
 A run from a snapshot sets the test machine's clock forward, which makes every update and maintenance job scheduled since the snapshot overdue at once. `admin.ps1 quiet` holds those off first: Windows and app updaters, maintenance, Defender's scheduled scans and signature updates (real-time protection stays on), OneDrive and its tasks, and the desktop user's notifications. The run then waits until the machine has settled (its CPUs under 20 % busy for 15 s, for three minutes at most) and prints the busiest processes while it waits, so a run that started on a busy machine says so.
 
 A notification on screen takes the foreground when the window in front closes, and then no other window can take it back. The driver puts such a notification away when it finds one holding the foreground. When a case still can't bring its window to the front, it fails one check that names the window that has the foreground, and the next case runs.
+
+A browser with a fresh profile builds its accessibility tree when a client first asks, and its first answers can take seconds. Before its cases the driver asks for the focused field until an answer takes under 250 ms, up to nine times, and notes the answers.
 
 ## Changing what a smoke test reads
 

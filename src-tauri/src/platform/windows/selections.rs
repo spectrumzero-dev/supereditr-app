@@ -39,8 +39,10 @@ enum Message {
 static MESSAGES: OnceLock<Sender<Message>> = OnceLock::new();
 /// Whether automatic suggestions are on, so the keyboard hook sends nothing while they're off.
 static WATCHING: AtomicBool = AtomicBool::new(false);
-/// How many of SuperEditr's own changes to another app's selection or text are under way (a
-/// shortcut's read, which may copy, and a replacement), and when the last one ended.
+/// How many of SuperEditr's own changes to another app's selection or text are under way (a copy
+/// to read the selection, and a replacement), and when the last one ended. A read through UI
+/// Automation changes nothing, so it isn't one: a selection the user makes straight after a
+/// shortcut read that way, with the notice it opened still showing, counts.
 static ACTING: Mutex<(usize, Option<Instant>)> = Mutex::new((0, None));
 /// How long after SuperEditr changes an app's selection or text the app's reports of it may still
 /// arrive. The watcher takes none of them for the user's.
@@ -53,13 +55,6 @@ impl Acting {
     pub(super) fn begin() -> Self {
         crate::platform::lock(&ACTING).0 += 1;
         Self
-    }
-
-    /// For a read of the selection: only a shortcut's read may copy, which an app can report as a
-    /// selection change. An automatic read only asks UI Automation, which changes nothing, so the
-    /// user's own selection changes during and just after it still count.
-    pub(super) fn for_read(allow_clipboard: bool) -> Option<Self> {
-        allow_clipboard.then(Self::begin)
     }
 }
 
@@ -320,14 +315,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_read_that_may_copy_sets_selection_reports_aside() {
-        // An automatic read: the user's selection changes meanwhile, and just after, still count.
-        drop(Acting::for_read(false));
-        assert!(!acting());
-        // A shortcut's read, which may copy.
-        let read = Acting::for_read(true);
+    fn a_change_and_a_moment_after_it_set_selection_reports_aside() {
+        let copy = Acting::begin();
         assert!(acting());
-        drop(read);
+        drop(copy);
         assert!(acting(), "an app's late report of the copy is set aside too");
     }
 }

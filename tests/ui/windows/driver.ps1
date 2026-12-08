@@ -1010,7 +1010,10 @@ function Automatic-Case {
     Shot 'automatic-notepad-clicked'
     # A suggestion that replaces a notice which took the panel's keys gives them back to the app.
     # The click left the caret alone, so the review shortcut opens a notice that takes the keys;
-    # Ctrl+A, which the notice leaves to the app, then selects, and the suggestion replaces it.
+    # Ctrl+A, which the notice leaves to the app, then selects, and the suggestion replaces it. A
+    # click would close the notice instead, so only a key makes this replacement. Ctrl+A comes
+    # straight after the notice: the shortcut's read went through UI Automation and changed nothing
+    # in Notepad, so Notepad's report of this selection isn't set aside as one of SuperEditr's own.
     Key 'ctrl+shift+f2'
     $ms = Wait-Panel 6 $w
     Check 'Notepad: the review shortcut with nothing selected opens a notice' ($ms -ge 0) "after $ms ms"

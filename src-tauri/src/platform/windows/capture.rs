@@ -70,10 +70,18 @@ pub trait Desktop: Send + Sync {
     /// Starts watching for the user pressing a copy key themselves (Ctrl+C, Ctrl+X, Ctrl+Insert),
     /// not counting the keys SuperEditr sends. The watch ends when what it returns is dropped.
     fn watch_copy_keys(&self) -> InputWatch;
+    /// SuperEditr is about to copy from the app, which the app may report as a selection change:
+    /// the selection watcher sets the app's reports aside until what this returns is dropped, and
+    /// a moment after (`selections::Acting`). A read through UI Automation changes nothing, so it
+    /// sets none aside.
+    fn acting(&self) -> Acting;
 }
 
 /// Whether the user has pressed a copy key since the watch started.
 pub type InputWatch = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// One of SuperEditr's own changes to the app, while it lasts.
+pub type Acting = Box<dyn Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -363,6 +371,7 @@ fn guarded_copy<R: Raw>(
     image: &str,
     terminal: bool,
 ) -> Result<Capture, PlatformError> {
+    let _acting = services.desktop.acting();
     let name = apps::display_name(image);
     let snapshot = services.clipboard.snapshot(&Limits::default()).map_err(|why| {
         PlatformError::Other(format!("SuperEditr can’t read the selection in {name}: {why}. Copy it, then review it."))
@@ -654,6 +663,25 @@ mod tests {
         assert_eq!((capture.text.as_str(), capture.source), ("Their going", Source::Uia));
         assert!(world.reads() > 3, "refused at least twice, then blank, then read: {}", world.reads());
         assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn only_a_copy_sets_the_apps_selection_reports_aside() {
+        // A shortcut read through UI Automation changes nothing in the app, found something selected
+        // or not: a selection the user makes straight after it, with the notice still showing, is
+        // theirs and counts.
+        let world = World::new("notepad.exe").with_field(field("Their going"));
+        world.capture(true).unwrap();
+        let nothing = World::new("notepad.exe").with_field(field(""));
+        assert!(matches!(nothing.capture(true), Err(PlatformError::NoSelection)));
+        assert_eq!((world.actings(), nothing.actings()), ((0, 0), (0, 0)));
+        // A copy is SuperEditr's own change: every copy key goes inside one.
+        let mut panel = field("");
+        panel.class = "xterm-helper-textarea".into();
+        let world = World::new("Code.exe").with_field(panel).copying("npm run build");
+        assert_eq!(world.capture(true).unwrap().source, Source::Copy);
+        assert_eq!(world.keys_sent(), ["Ctrl+Insert"]);
+        assert_eq!(world.actings(), (1, 0));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # SuperEditr on Linux (Omarchy)
 
-The [README](../README.md) describes SuperEditr with the Mac's keys and settings. This page covers what is particular to Linux: its requirements, installing it, its shortcuts and setup, how it differs from macOS, building it from source, and the Omarchy bar widget.
+The [README](../README.md) describes SuperEditr with the Mac's keys and settings. This page covers what is particular to Linux: its requirements, installing it, its shortcuts and setup, suggestions when you select text, how it differs from macOS, building it from source, and the Omarchy bar widget.
 
 ## Requirements
 
@@ -27,6 +27,16 @@ Run the same commands again to install a new version. Then open SuperEditr and r
 
 Settings → Set up Omarchy lists what it will change before it does: it adds `--force-renderer-accessibility` to the Chromium, Electron and VS Code flag files in `~/.config`, so web pages and Electron apps expose their text, and turns on opening at login. `supereditr uninstall-omarchy` takes out exactly what it added.
 
+## Suggestions when you select text
+
+SuperEditr can show a suggestion when you select text, without the shortcut. It starts off on Linux: turn it on in Settings → General (Suggest as soon as I select text) or with the choice on Get Started. Settings saved by an earlier version keep their choice.
+
+While it's on, SuperEditr asks apps on the AT-SPI accessibility bus to report selection and caret changes, and stops asking when it's turned off. Only the app in front counts. About half a second after a selection stops changing, SuperEditr reads it through AT-SPI and shows a suggestion if it fits the same rules as on macOS: between the minimum and maximum lengths in Settings, in a field you can edit, with letters in it, not a single link or address and not something that looks like a secret.
+
+- It never copies. A field AT-SPI can't read, such as a web page in Chromium without its accessibility flag, a terminal or an editor that hides its text, shows nothing; the shortcut still works there.
+- Apps in Settings → Privacy (Apps where SuperEditr never reads text), password managers and password fields show nothing.
+- The suggestion leaves the keys with your app. Typing, moving the caret, clicking somewhere that clears the selection, changing fields or switching windows hides it. Press Super+Alt+E to give it the keys, then Alt+Enter replaces your text and Esc closes it.
+
 ## How it differs from macOS
 
 The shortcuts and setup above differ from the Mac's too. Beyond them:
@@ -34,6 +44,7 @@ The shortcuts and setup above differ from the Mac's too. Beyond them:
 - SuperEditr reads text through the AT-SPI accessibility bus. In a terminal enabled for review, the shortcut asks the terminal to copy its current selection and restores your clipboard afterwards. If the program handles mouse selections itself, hold Shift while selecting to use the terminal’s selection, or paste the text into Settings → Try it now. Press Ctrl+C in the panel to copy the fix.
 - API keys are saved in the Secret Service keyring (GNOME Keyring on Omarchy), not in SuperEditr's settings. Omarchy's default keyring has no password, so any program you run can read them; Settings → Desktop setup says so, and Seahorse (Passwords and Keys) can set one.
 - There are no in-app updates: the package manager installs new versions, and SuperEditr never contacts the update server.
+- Suggestions when you select text start off, appear about half a second after the selection stops changing (Linux reports no mouse button release to SuperEditr), and come only from fields AT-SPI can read. Alt+Enter reaches a suggestion only after the shortcut has given it the keys.
 - The diagnostic log is `~/.local/state/supereditr/capture.log`.
 
 ## Build from source

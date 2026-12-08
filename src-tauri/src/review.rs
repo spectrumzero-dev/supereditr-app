@@ -871,7 +871,7 @@ fn platform_panel_focused() -> bool {
 }
 
 /// Reacts to activity in other apps: dismiss transient overlays, start automatic reviews.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub fn on_watch_event(app: &AppHandle, event: WatchEvent) {
     match event {
         WatchEvent::Interaction => controller(app, |c| c.on_interaction()),
@@ -948,7 +948,19 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         }
         let captured = match captured {
             Ok(captured) => captured,
-            Err(error) => return self.trace_auto(gesture, None, &AutoOutcome::ReadFailed(error)),
+            Err(error) => {
+                // The selection an automatic suggestion was showing for is gone (on Linux, a click
+                // or an arrow key that clears it is reported only as a selection change).
+                if matches!(error, PlatformError::NoSelection) {
+                    let automatic = state.review.lock().unwrap().automatic_review();
+                    if let Some(id) = automatic
+                        && state.watch_generation.load(Ordering::Relaxed) == generation
+                    {
+                        self.dismiss(Some(id));
+                    }
+                }
+                return self.trace_auto(gesture, None, &AutoOutcome::ReadFailed(error));
+            }
         };
         let app_id = Some(captured.bundle_id.as_str());
         let config = state.config();

@@ -8,7 +8,9 @@
 //! A review reads the selection through AT-SPI, or with a guarded copy on a shortcut press
 //! (`capture`), and writes a correction back only by pasting it into a field AT-SPI confirmed
 //! (`replace`). The panel takes keyboard focus for a review started with the shortcut, and gives it
-//! back to the app when it closes.
+//! back to the app when it closes. With automatic suggestions on, AT-SPI's reports of selections
+//! start a review without the shortcut (`watch`); that panel leaves focus with the app until the
+//! shortcut gives it the keys.
 
 mod apps;
 mod atspi;
@@ -20,6 +22,7 @@ mod replace;
 pub mod setup;
 #[cfg(test)]
 mod testing;
+mod watch;
 pub mod watchdog;
 
 pub use super::diagnostic_log::{log_path, set_trace, trace};
@@ -31,7 +34,9 @@ use desktop::hyprland::HyprlandDesktop;
 use desktop::shortcuts::HyprlandShortcuts;
 use desktop::{Action, Binding, Desktop, FallbackDesktop, SetupCheck, ShortcutBackend, WindowRef};
 use serde::Serialize;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// Where a capture's text came from. Only an AT-SPI capture can be editable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +197,68 @@ static TARGET: Mutex<Option<WindowRef>> = Mutex::new(None);
 /// Held while a capture or replacement runs: each one is a clipboard transaction, and two at once
 /// would each take the other's copy for their own.
 static CHAIN: Mutex<()> = Mutex::new(());
+/// The process whose window is in front, as the desktop last reported it; 0 before it has.
+static FRONT: AtomicI32 = AtomicI32::new(0);
+/// How many of SuperEditr's own changes to another app's selection or text are under way (a
+/// shortcut's read, which may select or copy, and a replacement), and when the last one ended.
+static ACTING: Mutex<(usize, Option<Instant>)> = Mutex::new((0, None));
+/// How long after SuperEditr changes an app's selection or text the app's reports of it may still
+/// arrive. The selection watcher takes none of them for the user's.
+const ECHO: Duration = Duration::from_millis(400);
+
+/// One of SuperEditr's own changes to another app, while it lasts.
+struct Acting;
+
+impl Acting {
+    fn begin() -> Self {
+        super::lock(&ACTING).0 += 1;
+        Self
+    }
+}
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        let mut acting = super::lock(&ACTING);
+        acting.0 = acting.0.saturating_sub(1);
+        acting.1 = Some(Instant::now());
+    }
+}
+
+/// Whether SuperEditr is changing another app's selection or text, or did a moment ago.
+fn acting() -> bool {
+    let (running, ended) = *super::lock(&ACTING);
+    running > 0 || ended.is_some_and(|at| at.elapsed() < ECHO)
+}
+
+/// The process whose window is in front. Asked of the desktop until it has reported one.
+fn front_pid() -> Option<i32> {
+    match FRONT.load(Ordering::Relaxed) {
+        0 => {
+            let pid = desktop().front_window().ok()?.pid;
+            let _ = FRONT.compare_exchange(0, pid, Ordering::Relaxed, Ordering::Relaxed);
+            Some(pid)
+        }
+        pid => Some(pid),
+    }
+}
+
+/// Starts the selection watcher: from now on, while [`watch_selections`] has it on, AT-SPI's
+/// reports from the app in front become `on_event`'s events (see `watch`).
+pub fn start_selection_watcher(on_event: impl Fn(super::WatchEvent) + Send + Sync + 'static) {
+    let (sender, messages) = tokio::sync::mpsc::unbounded_channel();
+    ATSPI.send_reports_to(sender);
+    tauri::async_runtime::spawn(async move {
+        watch::run(&ATSPI, messages, front_pid, acting, on_event).await;
+    });
+}
+
+/// Turns the selection watcher's reports on or off: on while automatic suggestions are, so apps
+/// don't report every caret move to SuperEditr when nothing would come of it.
+pub fn watch_selections(on: bool) {
+    if ATSPI.set_watching(on) {
+        tauri::async_runtime::spawn(async { ATSPI.sync_reports().await });
+    }
+}
 
 /// At launch: turns accessibility on for the session, so Qt, Firefox, Chromium and Electron apps
 /// opened from now on expose their text (it's off on a fresh Omarchy, and nothing makes it stick
@@ -288,6 +355,7 @@ pub fn start_app_switch_watcher(on_switch: impl Fn(i32) + Send + Sync + 'static)
     std::mem::forget(desktop().watch_front_window(Box::new(move |window| {
         // Before `on_switch` closes the panel: focus stays with the window the user moved to, even
         // one of the same app, such as a second terminal on another workspace.
+        FRONT.store(window.pid, Ordering::Relaxed);
         let mut target = super::lock(&TARGET);
         if moved_away_from(target.as_ref(), &window, own_pid()) {
             *target = None;
@@ -388,6 +456,8 @@ pub fn capture(
     select_sentence: bool,
 ) -> Result<Capture, PlatformError> {
     let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // A shortcut may select the sentence before the caret, or copy. An automatic read only reads.
+    let _acting = allow_clipboard.then(Acting::begin);
     let desktop = desktop();
     *super::lock(&TARGET) = desktop.front_window().ok().filter(|window| window.pid != own_pid());
     let clipboard = clipboard::Wayland;
@@ -409,6 +479,7 @@ pub fn focused_app_identity() -> Option<(i32, String, String)> {
 /// replaces the whole selection. Runs on a worker thread.
 pub fn replace(capture: &Capture, text: &str, proofread: bool, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
     let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _acting = Acting::begin();
     let desktop = desktop();
     let clipboard = clipboard::Wayland;
     tauri::async_runtime::block_on(replace::replace(
@@ -446,7 +517,10 @@ pub fn app_identity(pid: i32) -> (String, String) {
     }
 }
 
-pub fn selection_app_switched() {}
+/// Another app or workspace came to the front: the selection watcher forgets a selection under way.
+pub fn selection_app_switched() {
+    ATSPI.switched();
+}
 
 /// A mode of the program that runs instead of the app, named by its first argument:
 /// `uninstall-omarchy` (`setup::uninstall_command`). Returns its exit code.
@@ -721,6 +795,21 @@ mod tests {
         assert!(!moved_away_from(Some(&reviewed), &window("0x1", 100), 1));
         assert!(!moved_away_from(Some(&reviewed), &window("0x9", 1), 1));
         assert!(!moved_away_from(None, &window("0x2", 100), 1));
+    }
+
+    #[test]
+    fn supereditrs_own_changes_and_their_echo_arent_the_users() {
+        // The only test that touches `ACTING`, so none runs alongside it.
+        assert!(!acting());
+        let first = Acting::begin();
+        let second = Acting::begin();
+        assert!(acting());
+        drop(first);
+        assert!(acting(), "the other is still under way");
+        drop(second);
+        assert!(acting(), "its reports may still be arriving");
+        super::super::lock(&ACTING).1 = Some(Instant::now() - ECHO);
+        assert!(!acting());
     }
 
     #[test]

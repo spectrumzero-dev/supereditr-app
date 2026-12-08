@@ -372,10 +372,32 @@ pub fn earlier_matches(whole: &[u16], wanted: &[u16], start: usize) -> Option<us
     None
 }
 
+/// Moves an endpoint to `target`, a UTF-16 offset into the field's text, with `by(n)`, which moves
+/// it `n` characters and says how many it moved, reading where it is with `at`. Chromium's
+/// characters aren't its text's: a step can pass a list's bullet, or stop short of a line break,
+/// so each try moves by how far the endpoint still is, until it's there. False when a try moves
+/// it nowhere, or it isn't there after [`MAX_STEPS`] tries.
+pub fn step_to(target: usize, mut at: impl FnMut() -> Option<usize>, mut by: impl FnMut(i32) -> Option<i32>) -> bool {
+    for _ in 0..MAX_STEPS {
+        let Some(now) = at() else { return false };
+        if now == target {
+            return true;
+        }
+        let Ok(distance) = i32::try_from(target as i64 - now as i64) else { return false };
+        if by(distance).is_none_or(|moved| moved == 0) {
+            return false;
+        }
+    }
+    at() == Some(target)
+}
+
+/// How many tries [`step_to`] makes.
+const MAX_STEPS: usize = 8;
+
 /// The worker's state on Windows.
 pub mod system {
     use super::super::formatting::{self, Content, Element, Leaf, Style};
-    use super::{CONTEXT, CallError, Field, Fields, PxRect, ReadError, Recheck, Worker, earlier_matches};
+    use super::{CONTEXT, CallError, Field, Fields, PxRect, ReadError, Recheck, Worker, earlier_matches, step_to};
     use std::time::{Duration, Instant};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -731,22 +753,59 @@ pub mod system {
             let document = unsafe { pattern.DocumentRange() }.map_err(|_| ReadError::NoText)?;
             let whole = text_of(&document).ok_or(ReadError::NoText)?;
             let wanted = whole.get(start..end).filter(|w| !w.is_empty()).ok_or_else(|| failed("no such text"))?;
-            // UI Automation selects only ranges it made, so the field's own search finds the words,
-            // passing the same words earlier in the document.
-            let earlier = earlier_matches(&whole, wanted, start).filter(|n| *n < MAX_SEARCHES);
-            let earlier = earlier.ok_or_else(|| failed("the words to fix can't be searched for"))?;
-            let text = BSTR::from_wide(wanted);
-            let scope = unsafe { document.Clone() }.map_err(|_| failed("Clone"))?;
-            let mut found = None;
-            for _ in 0..=earlier {
-                let hit = unsafe { scope.FindText(&text, false, false) }.map_err(|_| failed("not found"))?;
-                unsafe {
-                    scope.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &hit, TextPatternRangeEndpoint_End)
+            // UI Automation selects only ranges it made. The field's own search finds the words,
+            // passing the same words earlier in the document, but Chromium's lands past them by
+            // a character or more for each block or list item before them. Where it doesn't land on
+            // them, the range is stepped there a character at a time instead.
+            let found = earlier_matches(&whole, wanted, start)
+                .filter(|n| *n < MAX_SEARCHES)
+                .and_then(|earlier| {
+                    let text = BSTR::from_wide(wanted);
+                    let scope = unsafe { document.Clone() }.ok()?;
+                    let mut found = None;
+                    for _ in 0..=earlier {
+                        let hit = unsafe { scope.FindText(&text, false, false) }.ok()?;
+                        unsafe {
+                            scope.MoveEndpointByRange(
+                                TextPatternRangeEndpoint_Start,
+                                &hit,
+                                TextPatternRangeEndpoint_End,
+                            )
+                        }
+                        .ok()?;
+                        found = Some(hit);
+                    }
+                    found
+                })
+                .filter(|found| offsets(&document, found) == Some((start, end)));
+            let found = match found {
+                Some(found) => found,
+                None => {
+                    let range = unsafe { document.Clone() }.map_err(|_| failed("Clone"))?;
+                    // The range starts empty at the start of the document; its end goes first, so
+                    // its start never passes it.
+                    unsafe {
+                        range.MoveEndpointByRange(TextPatternRangeEndpoint_End, &range, TextPatternRangeEndpoint_Start)
+                    }
+                    .map_err(|_| failed("MoveEndpointByRange"))?;
+                    for (endpoint, target, side) in
+                        [(TextPatternRangeEndpoint_End, end, 1), (TextPatternRangeEndpoint_Start, start, 0)]
+                    {
+                        let at = || offsets(&document, &range).map(|at| if side == 0 { at.0 } else { at.1 });
+                        let by = |n: i32| unsafe { range.MoveEndpointByUnit(endpoint, TextUnit_Character, n) }.ok();
+                        // An endpoint reached from outside the words can rest in the element before
+                        // them, such as a list's bullet, where a selection can't start: one step
+                        // into the words and back rests it in them.
+                        let inward = if side == 0 { 1 } else { -1 };
+                        let placed = step_to(target, at, by) && by(inward).is_some() && step_to(target, at, by);
+                        if !placed {
+                            let at = offsets(&document, &range);
+                            return Err(failed(&format!("stepping reached {at:?}, not {start}..{end}")));
+                        }
+                    }
+                    range
                 }
-                .map_err(|_| failed("MoveEndpointByRange"))?;
-                found = Some(hit);
-            }
-            let found = found.ok_or_else(|| failed("not found"))?;
+            };
             let at = offsets(&document, &found);
             if at != Some((start, end)) {
                 // Offsets only: capture.log holds no text.
@@ -1003,6 +1062,56 @@ mod tests {
         // Past emoji, in UTF-16 units.
         let whole = units("👋🏽 teh, teh");
         assert_eq!(earlier_matches(&whole, &teh, "👋🏽 teh, ".encode_utf16().count()), Some(1));
+    }
+
+    /// A field whose characters, as its own steps count them, skip some units of its text: a
+    /// list's bullet "• " is one step, as Chromium's are. Positions are units of the text.
+    struct Steps {
+        stops: Vec<usize>,
+        at: usize,
+    }
+
+    impl Steps {
+        fn new(text: &str, one_step: &[&str]) -> Steps {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let mut stops = vec![0];
+            let mut i = 0;
+            while i < units.len() {
+                let skip = one_step
+                    .iter()
+                    .map(|s| s.encode_utf16().collect::<Vec<u16>>())
+                    .find(|s| units[i..].starts_with(s))
+                    .map_or(1, |s| s.len());
+                i += skip;
+                stops.push(i);
+            }
+            Steps { stops, at: 0 }
+        }
+
+        fn by(&mut self, n: i32) -> Option<i32> {
+            let index = self.stops.iter().position(|s| *s >= self.at)?;
+            let to = (index as i64 + i64::from(n)).clamp(0, self.stops.len() as i64 - 1) as usize;
+            self.at = self.stops[to];
+            Some(to as i32 - index as i32)
+        }
+    }
+
+    #[test]
+    fn an_endpoint_is_stepped_to_its_place_when_the_fields_characters_arent_its_texts() {
+        let text = "Notes\n• Apples\n• Pears\nSee you you soon.";
+        let field = std::cell::RefCell::new(Steps::new(text, &["• "]));
+        let step = |target: usize| step_to(target, || Some(field.borrow().at), |n| field.borrow_mut().by(n));
+        // The second " you": a step a character for each unit passes both bullets' spaces.
+        let second_you = text.encode_utf16().count() - " you soon.".encode_utf16().count();
+        assert!(step(second_you), "at {}", field.borrow().at);
+        assert_eq!(field.borrow().at, second_you);
+        // Back again, past the bullets.
+        assert!(step(3));
+        assert_eq!(field.borrow().at, 3);
+        // A place inside a bullet, where no step stops, isn't reached.
+        assert!(!step("Notes\n•".encode_utf16().count()));
+        // A field that won't move.
+        assert!(!step_to(5, || Some(0), |_| Some(0)));
     }
 
     #[test]

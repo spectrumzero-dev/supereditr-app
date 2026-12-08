@@ -408,6 +408,14 @@
       "matched_by": [
         { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": " shortcut 0x1| replace " }
       ]
+    },
+    {
+      "id": "keyboard-hook-installed-again",
+      "writer": "KeyboardHookInstalled",
+      "text": "keyboard hook installed again: Windows had removed it",
+      "matched_by": [
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "keyboard hook installed again" }
+      ]
     }
   ]
 }

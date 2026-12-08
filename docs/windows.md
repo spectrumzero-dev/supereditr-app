@@ -14,8 +14,9 @@ The installer isn't code-signed, so SmartScreen may show "Windows protected your
 
 ## Shortcuts
 
-- The review shortcut is Ctrl+Shift+F2, the same key on common keyboard layouts; quick fix starts unbound. Settings → Shortcuts records others by the key Windows reports, so they follow your keyboard layout. Double presses aren't available, and a review starts only from the shortcut: suggestions don't appear on their own.
-- The panel takes the keyboard for the review and gives it back to your app when it closes. Alt+Enter (or Enter) replaces your text, Tab steps through changes, Ctrl+C copies the fix and Esc closes it.
+- The review shortcut is Ctrl+Shift+F2, the same key on common keyboard layouts; quick fix starts unbound. Settings → Shortcuts records others by the key Windows reports, so they follow your keyboard layout. A review starts only from the shortcut: suggestions don't appear on their own.
+- A shortcut can be a double press: Ctrl or Alt with a letter or digit, pressed twice quickly, such as Ctrl+E E. A single press still reaches your app, a moment late. Settings refuses a double press with the Windows key, which Windows keeps for itself, and one with Ctrl+Alt, which many keyboard layouts use as AltGr to type characters.
+- While a suggestion shows, your app stays in front with the keyboard, and SuperEditr's keyboard hook hands the panel its keys: Alt+Enter (or Enter) replaces your text, Tab steps through changes, Ctrl+C copies the fix and Esc closes it. Keys the panel doesn't use reach your app as usual, and so do Windows' own shortcuts (anything with the Windows key, Alt+Tab and the other Alt shortcuts, Ctrl+Esc). Clicking into your app closes the panel. Typing an instruction (/) moves the keyboard to the panel until it closes.
 
 ## Permissions
 
@@ -26,6 +27,7 @@ Windows needs no permission for SuperEditr to read the text you select.
 The shortcuts and permissions above differ from the Mac's too. Beyond them:
 
 - SuperEditr reads text through UI Automation and writes a fix with a checked paste: just before pasting it checks that the same field and selection are still there, afterwards it checks the text changed as expected, and it puts your clipboard back. When it can't confirm a step, nothing is written, or the panel stays open with the fix to copy. Terminals are copy-only; so are remote-desktop and virtual-machine windows, whose paste goes to another computer, and LibreOffice. Password fields and apps running as administrator are refused. VS Code exposes its editor's text only with `editor.accessibilitySupport` set to `on`.
+- Double presses and the panel's keys come from a low-level keyboard hook, which plays the part of macOS's keyboard tap. It runs on its own thread and hands anything slow to another, since Windows removes a hook that's slow to answer, and it lets every key SuperEditr doesn't use straight through. It's off while an excluded app or a password field is in front. Windows removes a hook without saying so, so after input the hook didn't see SuperEditr sends itself a key that does nothing; when the hook misses it, SuperEditr installs the hook again and notes it in the diagnostic log. If the hook can't be installed, double presses don't work and the panel takes the keyboard for the review, giving it back to your app when it closes.
 - API keys are saved in Windows Credential Manager, not in SuperEditr's settings.
 - Opening at login is a value under your user's Run key, which Task Manager's Startup apps can also turn off.
 - Release builds download an update when they find one and install it when you're not using SuperEditr (no review, panel or SuperEditr window open, and no typing for a minute), when you choose Restart to Update, or when you quit. The installer starts SuperEditr again afterwards.

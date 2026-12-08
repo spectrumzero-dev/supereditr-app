@@ -11,6 +11,8 @@ mod hotkeys;
 #[cfg(test)]
 mod ipc_contract;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod key_hook;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod keys;
 mod last_review;
 mod login_item;
@@ -596,6 +598,16 @@ pub fn run() {
                         review::on_app_switch(&events, pid as i32);
                         app_toggle::on_app_switch(&events, pid as i32);
                     }
+                });
+                // The keyboard hook takes nothing in an app SuperEditr never reads, and a click
+                // elsewhere while the panel takes keys closes it, as a click in another app does.
+                let rules = handle.clone();
+                platform::keyboard::set_never_read(move |image| {
+                    review::never_read(&rules.state::<AppState>().config(), image)
+                });
+                let clicks = handle.clone();
+                platform::keyboard::set_on_click(move || {
+                    review::on_watch_event(&clicks, platform::WatchEvent::Interaction);
                 });
             }
             let problems = hotkeys::register_from_config(&handle);

@@ -151,8 +151,8 @@ const IN_USE: &[(u8, u16, &str, bool)] = &[
 /// Why `accelerator` can't be a Windows shortcut, in words for the user, or None if it's free.
 /// `others` are SuperEditr's other shortcuts and what each does.
 pub fn windows_conflict(accelerator: &str, others: &[(String, String)]) -> Option<String> {
-    if accelerator.split_whitespace().count() > 1 {
-        return Some("Double presses work only on macOS for now.".into());
+    if let Some(double) = crate::double_press::parse(accelerator) {
+        return double_press_conflict(double, others);
     }
     let Some(this) = chord(accelerator) else {
         return Some("SuperEditr can’t use this key combination.".into());
@@ -175,7 +175,44 @@ pub fn windows_conflict(accelerator: &str, others: &[(String, String)]) -> Optio
         return Some(format!("{what}. Choose another."));
     }
     for (other, what) in others {
-        if chord(other).is_some_and(|o| o == this) {
+        // Also a single press of a chord that's another's double press: the hook would hold it.
+        if pressed(other).is_some_and(|o| o == this) {
+            return Some(format!("SuperEditr already uses this for {what}."));
+        }
+    }
+    None
+}
+
+/// The chord an accelerator presses, once or twice.
+fn pressed(accelerator: &str) -> Option<Chord> {
+    match crate::double_press::parse(accelerator) {
+        Some(Ok(double)) => Some(Chord { modifiers: double.modifiers, vk: vk(&double.key)? }),
+        Some(Err(_)) => None,
+        None => chord(accelerator),
+    }
+}
+
+/// Why a double press (Ctrl+E E) can't be a Windows shortcut, or None if it's free. The keyboard
+/// hook passes a single press on to the app, so the chord pressed once can be one Windows or an app
+/// uses; but not one of SuperEditr's own, pressed once or twice.
+fn double_press_conflict(
+    double: Result<crate::double_press::Chord, String>,
+    others: &[(String, String)],
+) -> Option<String> {
+    let Ok(double) = double else {
+        return Some("A double press is Ctrl or Alt with a letter or digit, pressed twice, such as Ctrl+E E.".into());
+    };
+    let this = Chord { modifiers: double.modifiers, vk: vk(&double.key)? };
+    if this.modifiers & COMMAND != 0 {
+        return Some("Windows keeps shortcuts with the Windows key for itself. Use Ctrl or Alt.".into());
+    }
+    if this.modifiers & CONTROL != 0 && this.modifiers & ALT != 0 {
+        return Some(
+            "Ctrl+Alt with a letter or digit is AltGr on many keyboards, which types characters such as € or @.".into(),
+        );
+    }
+    for (other, what) in others {
+        if pressed(other).is_some_and(|o| o == this) {
             return Some(format!("SuperEditr already uses this for {what}."));
         }
     }
@@ -238,7 +275,28 @@ mod tests {
         assert!(check("Control+Shift+Period").unwrap().contains("Copilot"));
         assert!(check("Control+Shift+VkDB").unwrap().contains("VS Code"));
         assert!(check("Control+Shift+F12").unwrap().contains("Word"));
-        assert!(check("Command+E Command+E").unwrap().contains("macOS"));
+    }
+
+    #[test]
+    fn a_double_press_with_ctrl_or_alt_is_free() {
+        assert_eq!(check("Control+E Control+E"), None, "Ctrl+E alone is Word's, but a single press reaches Word");
+        assert_eq!(check("Alt+K Alt+K"), None);
+        assert_eq!(check("Control+Shift+7 Control+Shift+7"), None);
+    }
+
+    #[test]
+    fn double_presses_windows_or_supereditr_use_are_refused() {
+        assert!(check("Command+E Command+E").unwrap().contains("Windows key"));
+        assert!(check("Control+Alt+E Control+Alt+E").unwrap().contains("AltGr"));
+        assert!(check("Shift+E Shift+E").unwrap().contains("Ctrl or Alt"));
+        assert!(check("Control+F2 Control+F2").unwrap().contains("letter or digit"));
+        assert!(check("Control+E Control+R").unwrap().contains("pressed twice"));
+        let others = [("Control+E".to_string(), "Quick fix".to_string())];
+        let refused = windows_conflict("Control+E Control+E", &others).unwrap();
+        assert!(refused.contains("Quick fix"), "the replayed press would fire it");
+        let others = [("Control+K Control+K".to_string(), "Quick fix".to_string())];
+        assert!(windows_conflict("Control+K Control+K", &others).unwrap().contains("Quick fix"));
+        assert!(windows_conflict("Control+K", &others).unwrap().contains("Quick fix"), "the hook would hold it");
     }
 
     #[test]

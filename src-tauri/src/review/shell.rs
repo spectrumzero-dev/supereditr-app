@@ -181,9 +181,9 @@ impl Host for Live<'_> {
     }
 
     fn set_review_app(&self, pid: i32) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         platform::set_review_app(pid);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let _ = pid;
     }
 

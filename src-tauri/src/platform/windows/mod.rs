@@ -2,9 +2,11 @@
 //!
 //! A review reads the selection through UI Automation, or with a guarded copy on a shortcut press
 //! (`capture`), and writes a fix back only by a checked paste into a field UI Automation confirmed
-//! (`replace`). Shortcuts are `RegisterHotKey` chords (`hotkey`). The panel takes keyboard focus for
-//! a review started with the shortcut and gives it back when it closes (`overlay`). Windows needs no
-//! permission to read other apps, so Accessibility always counts as granted.
+//! (`replace`). Shortcuts are `RegisterHotKey` chords (`hotkey`), and double presses are watched by a
+//! low-level keyboard hook (`keyboard`). The same hook passes the panel its keys during a review
+//! started with the shortcut, so the reviewed window keeps the keyboard; until the hook is installed,
+//! the panel takes keyboard focus instead and gives it back when it closes (`overlay`). Windows needs
+//! no permission to read other apps, so Accessibility always counts as granted.
 //!
 //! Positions are physical pixels on the virtual desktop, as UI Automation reports them.
 
@@ -13,6 +15,7 @@ mod capture;
 mod clipboard;
 pub mod hotkey;
 mod input;
+pub mod keyboard;
 mod log;
 pub mod login;
 pub mod overlay;
@@ -244,20 +247,15 @@ pub fn own_bundle() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Double presses need a low-level keyboard hook, which Windows SuperEditr doesn't install yet: the
-/// shortcuts are chords, and the panel takes focus for its keys.
-pub fn set_double_presses(_chords: Vec<crate::double_press::Chord>) {}
+pub use keyboard::{pause_double_presses, set_double_presses, set_review_app, take_review_keys};
 
-pub fn pause_double_presses(_paused: bool) {}
-
+/// Starts the keyboard hook (`keyboard`), which watches for double presses and passes the panel its
+/// keys. Call `keyboard::set_never_read` and `keyboard::set_on_click` first.
 pub fn start_double_press_tap(
-    _on_fire: impl Fn(usize) + Send + Sync + 'static,
-    _on_review_key: impl Fn(crate::review_keys::Key) + Send + Sync + 'static,
+    on_fire: impl Fn(usize) + Send + Sync + 'static,
+    on_review_key: impl Fn(crate::review_keys::Key) + Send + Sync + 'static,
 ) {
-}
-
-pub fn take_review_keys(_take: bool) -> bool {
-    false
+    keyboard::start(on_fire, on_review_key);
 }
 
 /// Gives the keyboard back to the window the review started in.

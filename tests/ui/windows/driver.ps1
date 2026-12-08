@@ -195,12 +195,13 @@ function Wait-FixtureField($window, $label, $seconds, $probe, $sw = [Diagnostics
 
 function Panel { [Desk]::Exact('supereditr', 'SuperEditr') }
 function Panel-Text { Ui-Text (Panel) }
-# Milliseconds until the panel shows with the keyboard, or -1.
-function Wait-Panel($secs) {
+# Milliseconds until the panel shows while FRONT stays the foreground window, or -1. The keyboard
+# hook hands the panel its keys, so the reviewed window keeps the keyboard focus throughout.
+function Wait-Panel($secs, $front = [Desk]::GetForegroundWindow()) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   do {
     $p = Panel
-    if ($p -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -eq $p) { return [int]$sw.Elapsed.TotalMilliseconds }
+    if ($p -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($p) -and [Desk]::GetForegroundWindow() -eq $front) { return [int]$sw.Elapsed.TotalMilliseconds }
     Start-Sleep -Milliseconds 30
   } while ($sw.Elapsed.TotalSeconds -lt $secs)
   -1
@@ -271,9 +272,10 @@ function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $b
   $img = [regex]::Escape($image)
   $mark = Log-Mark
   if ($beforeReview) { & $beforeReview }
+  $front = [Desk]::GetForegroundWindow()
   Key 'ctrl+shift+f2'
-  $ms = Wait-Panel 6
-  Check "${label}: the review shortcut opens the panel with the keyboard" ($ms -ge 0) "after $ms ms"
+  $ms = Wait-Panel 6 $front
+  Check "${label}: the review shortcut opens the panel and the reviewed window stays in front" ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
   $script:Read = Bare (Wait-Log $mark " shortcut ${img}: " 4)
   if ($ms -lt 0) { Shot "$shot-no-panel"; return }
   $text = Wait-PanelText '\d+ changes?' 15
@@ -512,8 +514,8 @@ function Keys-Case {
   $w = Notepad-Open $Sample
   Select-NotepadAll $w
   Key 'ctrl+shift+f2'
-  $ms = Wait-Panel 6
-  Check 'the review shortcut opens the panel with the keyboard' ($ms -ge 0) "after $ms ms"
+  $ms = Wait-Panel 6 $w
+  Check 'the review shortcut opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
   $text = Wait-PanelText '\d+ changes?' 15
   Check 'the panel shows a fix' ($text -match '\d+ changes?') $text
   Placement-Check $w
@@ -565,6 +567,82 @@ function Keys-Case {
   Check 'Esc leaves the text selected in Notepad' ($still -eq $Sample) "selected: '$still'"
   Shot 'keys-closed'
   Close-App notepad
+  End-Case
+}
+
+# Settings-Edit SCRIPT: quits SuperEditr, runs SCRIPT on settings.json's object, saves it and starts
+# SuperEditr again. Returns the file's text from before, for Settings-Restore.
+function Settings-Edit($script) {
+  App-Quit
+  $before = Get-Content -Raw $Settings -Encoding UTF8
+  $j = $before | ConvertFrom-Json
+  & $script $j
+  [IO.File]::WriteAllText($Settings, ($j | ConvertTo-Json -Depth 50), (New-Object Text.UTF8Encoding $false))
+  App-Start
+  Start-Sleep 5
+  $before
+}
+function Settings-Restore($before) {
+  App-Quit
+  [IO.File]::WriteAllText($Settings, $before, (New-Object Text.UTF8Encoding $false))
+  App-Start
+  Start-Sleep 5
+}
+
+# A double press is the string Settings records for Ctrl+E pressed twice (accelerators.json).
+function Double-Case {
+  Begin-Case double-press 'a double press (Ctrl+E E) as the review shortcut opens the panel, and Notepad keeps the keyboard'
+  $before = Settings-Edit {
+    param($j)
+    $keys = if ($j.PSObject.Properties['windows_hotkeys']) { $j.windows_hotkeys } else { New-Object PSObject }
+    $keys | Add-Member -Force NoteProperty review 'Control+E Control+E'
+    $j | Add-Member -Force NoteProperty windows_hotkeys $keys
+  }
+  $w = Notepad-Open $Sample
+  # A single press is handed on to the app (key_hook.rs's tests): Notepad's Ctrl+E searches the web,
+  # so the driver doesn't press it once.
+  Select-NotepadAll $w
+  $mark = Log-Mark
+  Key 'ctrl+e'
+  Key 'ctrl+e'
+  $ms = Wait-Panel 6 $w
+  Check 'Ctrl+E pressed twice opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
+  Note "capture.log: $(Bare (Wait-Log $mark ' shortcut ' 4))"
+  $text = Wait-PanelText '\d+ changes?' 15
+  Check 'the panel shows a fix' ($text -match '\d+ changes?') $text
+  Shot 'double-press-review'
+  Key 'esc'
+  Check 'Esc closes the panel' (Wait-Closed 3)
+  $t = Notepad-Text $w
+  Check 'nothing reached Notepad' ($t -eq $Sample) $t
+  Close-App notepad
+  Settings-Restore $before
+  End-Case
+}
+
+# SUPEREDITR_TEST_HOOK_STALL makes the keyboard hook stall on F24 until Windows removes it. The hook
+# notices other input it missed, checks by sending itself a key, and installs itself again.
+function Hook-Case {
+  Begin-Case hook 'Windows removes the keyboard hook: SuperEditr notices, installs it again, and reviews still work'
+  App-Quit
+  $env:SUPEREDITR_TEST_HOOK_STALL = '1'
+  App-Start
+  Remove-Item Env:SUPEREDITR_TEST_HOOK_STALL
+  Start-Sleep 5
+  $w = Notepad-Open $Sample
+  $mark = Log-Mark
+  Key 'f24'
+  Start-Sleep 4
+  # Input the removed hook doesn't see, as a person's typing would be.
+  for ($i = 0; $i -lt 8; $i++) { Key 'shift'; Start-Sleep -Milliseconds 500 }
+  $line = Wait-Log $mark 'keyboard hook installed again' 15
+  Check 'the removed hook is noticed and installed again' ([bool]$line) $(if ($line) { Bare $line } else { (Log-Since $mark | ForEach-Object { Bare $_ }) -join '; ' })
+  Select-NotepadAll $w
+  Review 'after the hook came back' 'Notepad.exe' 'hook' 'copy'
+  Close-App notepad
+  App-Quit
+  App-Start
+  Start-Sleep 5
   End-Case
 }
 
@@ -1047,6 +1125,8 @@ try {
     FirstRun-Case
     if (Wants notepad) { Notepad-Case }
     if (Wants keys) { Keys-Case }
+    if (Wants double-press) { Double-Case }
+    if (Wants hook) { Hook-Case }
     if (Wants edge) { Browser-Case 'Edge' $Edge 'msedge' 'msedge.exe' 9223 }
     if (Wants chrome) { Browser-Case 'Chrome' $Chrome 'chrome' 'chrome.exe' 9222 }
     if (Wants terminal) { Terminal-Case }

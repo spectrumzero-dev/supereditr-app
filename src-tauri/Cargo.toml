@@ -60,7 +60,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 # The Run value for open at login.
-windows-registry = "0.6"
+windows-registry = "0.101"
 # WebView2's own interfaces, for starting a window's page again when its processes stop. The version
 # Tauri's WebView2 runtime uses.
 webview2-com = "0.39"

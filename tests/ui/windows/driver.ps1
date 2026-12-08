@@ -164,7 +164,9 @@ function Clear-Notification($window) {
   if ([Desk]::Owner($f) -ne 'ShellExperienceHost') { return $false }
   $what = Flat (Ui-Text $f) 160
   $close = Ui-All $f | Where-Object { try { $_.Current.ControlType -eq $ButtonType -and $_.Current.Name -match '^(Move this notification to Notification Center|Dismiss|Close)' } catch { $false } } | Select-Object -First 1
-  $how = if ($close -and (Ui-Invoke $close)) { "pressed '$($close.Current.Name)'" } else { 'found no button to put it away' }
+  # Read before the press: once the notification is gone, asking the button for its name throws.
+  $closeName = if ($close) { try { $close.Current.Name } catch { '' } } else { '' }
+  $how = if ($close -and (Ui-Invoke $close)) { "pressed '$closeName'" } else { 'found no button to put it away' }
   Start-Sleep -Milliseconds 300
   if (-not [Desk]::Front($window)) {
     # The shell's host keeps the foreground even with the notification gone; stopped, it starts
@@ -730,46 +732,50 @@ function Browser-Open($name, $exe, $process, $port) {
 }
 function Browser-Case($name, $exe, $process, $image, $port) {
   Begin-Case $name "the composers page in $name, read through UI Automation and pasted; a password field refused"
-  $w = Browser-Open $name $exe $process $port
-  Shot "$name-page"
-  # Edge reviews every field; Chrome, on the same engine, the text box and the editable div with code.
-  $fields = if ($name -eq 'Chrome') { @('plain', 'code') } else { @('plain', 'rich', 'code', 'markdown', 'tiptap', 'lexical') }
-  foreach ($id in $fields) {
-    $clip = "Kyndal's own copy before $id."
-    Clip-Set $clip
-    Review "$name $id" $image "$name-$id" -beforeReview {
-      Select-BrowserFieldQuickly $w $name $id | Out-Null
+  # A case that stops early must not leave its browser open under the cases after it.
+  try {
+    $w = Browser-Open $name $exe $process $port
+    Shot "$name-page"
+    # Edge reviews every field; Chrome, on the same engine, the text box and the editable div with code.
+    $fields = if ($name -eq 'Chrome') { @('plain', 'code') } else { @('plain', 'rich', 'code', 'markdown', 'tiptap', 'lexical') }
+    foreach ($id in $fields) {
+      $clip = "Kyndal's own copy before $id."
+      Clip-Set $clip
+      Review "$name $id" $image "$name-$id" -beforeReview {
+        Select-BrowserFieldQuickly $w $name $id | Out-Null
+      }
+      Check "$name ${id}: read through UI Automation, known safe" ($script:Read -match 'via UI Automation.*KnownSafe') $script:Read
+      Check "$name ${id}: Alt+Enter applies, verified" ($script:Result -match ': applied') $script:Result
+      $value = Cdp-Value $id
+      if ($id -in 'plain', 'rich') {
+        Check "$name ${id}: the field holds the fix" ($value -like "*They're going*" -and $value -notlike '*Their going*') $value
+      } else {
+        Check "$name ${id}: both fixes land" ($value -like "*They're going to love*" -and $value -like '*really run*') $value
+        $state = Cdp "document.getElementById('$id-state').textContent"
+        Note "${id}: the page describes the field as $state"
+        # A plain-text paste into ProseMirror or Lexical takes the inline code at the selection's start,
+        # which turned the whole fix into code; the fix also goes on the clipboard as HTML to prevent it.
+        $code = if ("$state" -match 'code=([^;]*)') { $Matches[1] } else { '' }
+        Check "$name ${id}: the fix isn't turned into code" ("$state" -match 'code=' -and $code -notmatch 'love this|See you soon') "code: '$code'"
+      }
+      Check "$name ${id}: the clipboard is put back" ((Clip-Text) -eq $clip) (Clip-Text)
+      Shot "$name-$id-applied"
     }
-    Check "$name ${id}: read through UI Automation, known safe" ($script:Read -match 'via UI Automation.*KnownSafe') $script:Read
-    Check "$name ${id}: Alt+Enter applies, verified" ($script:Result -match ': applied') $script:Result
-    $value = Cdp-Value $id
-    if ($id -in 'plain', 'rich') {
-      Check "$name ${id}: the field holds the fix" ($value -like "*They're going*" -and $value -notlike '*Their going*') $value
-    } else {
-      Check "$name ${id}: both fixes land" ($value -like "*They're going to love*" -and $value -like '*really run*') $value
-      $state = Cdp "document.getElementById('$id-state').textContent"
-      Note "${id}: the page describes the field as $state"
-      # A plain-text paste into ProseMirror or Lexical takes the inline code at the selection's start,
-      # which turned the whole fix into code; the fix also goes on the clipboard as HTML to prevent it.
-      $code = if ("$state" -match 'code=([^;]*)') { $Matches[1] } else { '' }
-      Check "$name ${id}: the fix isn't turned into code" ("$state" -match 'code=' -and $code -notmatch 'love this|See you soon') "code: '$code'"
-    }
-    Check "$name ${id}: the clipboard is put back" ((Clip-Text) -eq $clip) (Clip-Text)
-    Shot "$name-$id-applied"
+    # Refused: a password field. Nothing is read, so the panel says why and the clipboard stays.
+    Clip-Set 'Rhyan copied this.'
+    $mark = Log-Mark
+    Select-BrowserField $w "$name password" 'password' | Out-Null
+    Key 'ctrl+shift+f2'
+    $text = Wait-PanelText 'password' 5
+    $line = Bare (Wait-Log $mark " shortcut $([regex]::Escape($image)): " 3)
+    Shot "$name-password"
+    Check "$name password: the review is refused" ($text -match 'password' -and $text -notmatch '\d+ changes?' -and $line -match 'password') "panel: $text; log: $line"
+    Key 'esc'
+    Wait-Closed 3 | Out-Null
+    Check "$name password: the clipboard is untouched" ((Clip-Text) -eq 'Rhyan copied this.') (Clip-Text)
+  } finally {
+    Close-App $process
   }
-  # Refused: a password field. Nothing is read, so the panel says why and the clipboard stays.
-  Clip-Set 'Rhyan copied this.'
-  $mark = Log-Mark
-  Select-BrowserField $w "$name password" 'password' | Out-Null
-  Key 'ctrl+shift+f2'
-  $text = Wait-PanelText 'password' 5
-  $line = Bare (Wait-Log $mark " shortcut $([regex]::Escape($image)): " 3)
-  Shot "$name-password"
-  Check "$name password: the review is refused" ($text -match 'password' -and $text -notmatch '\d+ changes?' -and $line -match 'password') "panel: $text; log: $line"
-  Key 'esc'
-  Wait-Closed 3 | Out-Null
-  Check "$name password: the clipboard is untouched" ((Clip-Text) -eq 'Rhyan copied this.') (Clip-Text)
-  Close-App $process
   End-Case
 }
 

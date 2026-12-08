@@ -151,7 +151,7 @@ wait_for_backups() {
   say "The Proxmox host is running a backup, which slows this machine's disk; waiting for it to end"
   while [[ "$running" != 0 && "$waited" -lt 2700 ]]; do
     sleep 30; waited=$((waited + 30))
-    running="$(backups_running)" || running=0
+    running="$(backups_running)" || { say "Couldn't ask the Proxmox host about backups after $((waited / 60)) min; going on"; return; }
   done
   if [[ "$running" == 0 ]]; then say "The backup ended after $((waited / 60)) min"
   else say "A backup is still running after $((waited / 60)) min; going on, so slow checks may fail"; fi

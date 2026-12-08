@@ -12,8 +12,9 @@
 //! each placement is checked afterwards (`keep_placed`).
 //!
 //! On Windows the panel is a window that never activates on a click (`WS_EX_NOACTIVATE`), shown,
-//! placed and hidden with Win32 calls in physical pixels (`platform::overlay`). A review started
-//! with the shortcut gives it keyboard focus, and closing it gives focus back to the app.
+//! placed and hidden with Win32 calls in physical pixels (`platform::overlay`). As on macOS, a
+//! keyboard hook passes the panel its keys during a review, and the app keeps the foreground; the
+//! panel takes focus while the user types an instruction, or when the hook isn't installed.
 
 use crate::platform::{self, Rect};
 use std::sync::atomic::{AtomicI32, Ordering};

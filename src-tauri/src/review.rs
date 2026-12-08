@@ -122,7 +122,7 @@ const EXCLUSIONS_UNAVAILABLE: &str = "Repair the app exclusions in Settings befo
 
 /// Whether SuperEditr never reads text in this app: it's excluded, or it's a password manager,
 /// which is never read whatever the excluded apps say.
-fn never_read(config: &Config, bundle_id: &str) -> bool {
+pub(crate) fn never_read(config: &Config, bundle_id: &str) -> bool {
     config.is_excluded(bundle_id) || is_password_manager(Os::CURRENT, bundle_id)
 }
 
@@ -285,7 +285,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         self.shell.emit("overlay", "overlay:status", StatusPayload { id, kind: "notice", message, copy });
         drop(replaced);
         self.shell.position(None, 126.0);
-        // Does nothing outside macOS.
+        // Does nothing on Linux.
         self.host.set_review_app(0);
         self.shell.show(keys);
         // The notice closes with the panel's close key too, where that's a registered shortcut.
@@ -870,8 +870,9 @@ fn platform_panel_focused() -> bool {
     false
 }
 
-/// Reacts to activity in other apps: dismiss transient overlays, start automatic reviews.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+/// Reacts to activity in other apps: dismiss transient overlays, start automatic reviews. On Windows,
+/// the keyboard hook reports a click outside SuperEditr's windows while the panel takes keys.
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 pub fn on_watch_event(app: &AppHandle, event: WatchEvent) {
     match event {
         WatchEvent::Interaction => controller(app, |c| c.on_interaction()),

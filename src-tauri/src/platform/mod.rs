@@ -29,7 +29,8 @@
 //! A module also has functions of its own that the app calls only inside a `cfg` for that system:
 //! the selection watcher on macOS and Linux (`start_selection_watcher`, and on Linux
 //! `watch_selections`), macOS's window glide, Linux's desktop setup and panel placement
-//! (`place_overlay`, `focus_overlay`), and Windows's `hotkey`, `overlay`, `webview` and `login`.
+//! (`place_overlay`, `focus_overlay`), Windows's `hotkey`, `keyboard`, `overlay`, `webview` and
+//! `login`, and `set_review_app`, which macOS and Windows provide for their keyboard hooks.
 //! The `const` items after the module selection check the signatures of some of the shared
 //! functions at compile time.
 

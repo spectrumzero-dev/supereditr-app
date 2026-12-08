@@ -6,12 +6,12 @@
 //! replayed, so ⌘E keeps doing what the app expects (centering text in Google Docs, for example).
 //!
 //! This module is the platform-neutral part: parsing and the decision for each key press. The macOS
-//! event tap lives in `platform::macos`.
+//! event tap lives in `platform::macos`, and the Windows keyboard hook in `platform::windows::keyboard`.
 
 use std::time::{Duration, Instant};
 
 /// How long the first press waits for the second.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub const WINDOW: Duration = Duration::from_millis(300);
 
 pub const COMMAND: u8 = 1;
@@ -65,7 +65,7 @@ fn parse_chord(text: &str) -> Result<Chord, String> {
 
 /// What to do with one key press.
 #[derive(Debug, PartialEq, Eq, Default)]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub struct Step {
     /// Replay this held chord to the app first (index into the registered chords).
     pub replay: Option<usize>,
@@ -78,21 +78,21 @@ pub struct Step {
     pub hold: Option<u64>,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 struct Held {
     chord: usize,
     at: Instant,
     generation: u64,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[derive(Default)]
 pub struct Detector {
     held: Option<Held>,
     generation: u64,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 impl Detector {
     /// `matched` is the index of the registered chord this press is, if any.
     pub fn press(&mut self, matched: Option<usize>, autorepeat: bool, now: Instant) -> Step {
@@ -131,14 +131,14 @@ impl Detector {
 /// asks the system for Accessibility trust and posts events, and either can be slow. Only timers
 /// and `retire` take `replaying`, and the callback only ever takes `detector`, which nobody holds
 /// for longer than one `Detector` call.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[derive(Default)]
 pub struct Shared {
     detector: std::sync::Mutex<Detector>,
     replaying: std::sync::Mutex<()>,
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 impl Shared {
     /// For the tap's callback: decides what to do with one key press.
     pub fn press(&self, matched: Option<usize>, autorepeat: bool, now: Instant) -> Step {
@@ -166,7 +166,7 @@ impl Shared {
 
 /// A panic in a replay must not leave the tap's locks poisoned, which would stop every later key
 /// press and teardown. The detector's state is valid between calls, so the guard is used as is.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }

@@ -1,7 +1,8 @@
-//! Keys SuperEditr sends: Ctrl+C for a guarded copy, Ctrl+V for a paste.
+//! Keys SuperEditr sends: Ctrl+C for a guarded copy, Ctrl+V for a paste, a replayed double-press
+//! chord, and the keyboard hook's probe.
 //!
-//! Every event carries `TAG` in `dwExtraInfo`, so a later keyboard hook can tell SuperEditr's own
-//! input from the user's. The user's Ctrl and Shift are usually still down when the shortcut's
+//! Every event carries `TAG` in `dwExtraInfo` (the probe, `PROBE_TAG`), so the keyboard hook
+//! (`keyboard`) can tell SuperEditr's own input from the user's. The user's Ctrl and Shift are usually still down when the shortcut's
 //! `WM_HOTKEY` arrives, and Ctrl+V sent then would be Ctrl+Shift+V, so held modifiers are released
 //! first. Releasing a held Windows key on its own would open Start, so a key that does nothing is
 //! sent in between, as PowerToys does.
@@ -22,8 +23,14 @@ pub const TAG: usize = 0x5345_5345;
 /// A virtual key no layout assigns (0xE8 is unassigned), sent so a released Windows key doesn't
 /// open Start, and so Windows counts SuperEditr as the last to send input.
 const NOTHING: VIRTUAL_KEY = VIRTUAL_KEY(0xE8);
+/// "SEPR", marking the keyboard hook's probe, which the hook keeps from every app.
+pub const PROBE_TAG: usize = 0x5345_5052;
 
 fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    tagged(vk, up, TAG)
+}
+
+fn tagged(vk: VIRTUAL_KEY, up: bool, tag: usize) -> INPUT {
     let mut flags = KEYBD_EVENT_FLAGS(0);
     if up {
         flags |= KEYEVENTF_KEYUP;
@@ -33,7 +40,7 @@ fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
     }
     INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: TAG } },
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: tag } },
     }
 }
 
@@ -63,11 +70,22 @@ fn copy_keys_down() -> bool {
     held(VK_CONTROL) && [VIRTUAL_KEY(u16::from(b'C')), VIRTUAL_KEY(u16::from(b'X')), VK_INSERT].into_iter().any(held)
 }
 
-/// Starts watching, on a thread of its own, for the user pressing a copy key themselves (Ctrl+C,
-/// Ctrl+X or Ctrl+Insert); keys down just after SuperEditr sent its own don't count. The function
-/// returned says whether they did, and says yes when the watch couldn't start. Dropping it ends the
-/// watch.
+/// How recently the keyboard hook must have seen a copy key for one down now to be the one it saw.
+const HOOK_SAW_WITHIN: Duration = Duration::from_secs(1);
+
+/// Starts watching for the user pressing a copy key themselves (Ctrl+C, Ctrl+X or Ctrl+Insert). The
+/// function returned says whether they did, and says yes when the watch couldn't start. Dropping it
+/// ends the watch.
+///
+/// While the keyboard hook is installed, it counts the user's copy keys, telling them from
+/// SuperEditr's own by their tag (`keyboard::user_copies`); a count that changed during the watch
+/// says so, even if the hook was installed or removed meanwhile. The key state, which a thread of the
+/// watch's own polls, can't: a key down just after SuperEditr sent its own is taken for one of them.
+/// That guess fails when Windows is slow to deliver SuperEditr's keys, as it can be while the app in
+/// front isn't responding, so a copy key down that the hook saw is left to the hook's count. One it
+/// didn't see means Windows removed the hook, and counts as the user's.
 pub fn watch_copy_keys() -> InputWatch {
+    let copies = super::keyboard::user_copies();
     struct Stop(Arc<AtomicBool>);
     impl Drop for Stop {
         fn drop(&mut self) {
@@ -80,10 +98,10 @@ pub fn watch_copy_keys() -> InputWatch {
     let watching = std::thread::Builder::new().name("copy keys".into()).spawn(move || {
         let started = Instant::now();
         while !stopped.load(Ordering::SeqCst) && started.elapsed() < KEY_WATCH_LIMIT {
-            // The key state can't say who pressed a key: a user's own Ctrl+C within OWN_KEYS_MS of
-            // SuperEditr's keys is taken for SuperEditr's; only a keyboard hook could tell them apart.
+            // Without the hook, a user's own Ctrl+C within OWN_KEYS_MS of SuperEditr's keys is taken
+            // for SuperEditr's.
             let ours = since_start().saturating_sub(LAST_SENT.load(Ordering::SeqCst)) < OWN_KEYS_MS;
-            if !ours && copy_keys_down() {
+            if !ours && copy_keys_down() && !super::keyboard::saw_copy_key(HOOK_SAW_WITHIN) {
                 seen.store(true, Ordering::SeqCst);
                 return;
             }
@@ -95,7 +113,7 @@ pub fn watch_copy_keys() -> InputWatch {
     }
     Box::new(move || {
         let _ends_with_this = &stop;
-        pressed.load(Ordering::SeqCst)
+        pressed.load(Ordering::SeqCst) || super::keyboard::user_copies() != copies
     })
 }
 
@@ -139,4 +157,36 @@ pub fn ctrl(letter: u8) -> bool {
 /// user's shortcut: a process may take the foreground when it sent the last input.
 pub fn nudge() -> bool {
     send(&[key(NOTHING, false), key(NOTHING, true)])
+}
+
+/// Presses and releases keys in order, as (virtual key, release) pairs: a replayed chord.
+pub fn send_keys(keys: &[(u16, bool)]) -> bool {
+    let inputs: Vec<INPUT> = keys.iter().map(|&(vk, up)| key(VIRTUAL_KEY(vk), up)).collect();
+    send(&inputs)
+}
+
+/// Sends again a key press the keyboard hook kept, with its scan code and extended flag, so the app
+/// reads it as the key the user pressed.
+pub fn press_again(vk: u16, scan: u16, extended: bool) -> bool {
+    let mut input = key(VIRTUAL_KEY(vk), false);
+    // SAFETY: `key` made a keyboard input, so `ki` is the union's live field.
+    unsafe {
+        input.Anonymous.ki.wScan = scan;
+        let flags = &mut input.Anonymous.ki.dwFlags;
+        *flags = if extended {
+            *flags | KEYEVENTF_EXTENDEDKEY
+        } else {
+            KEYBD_EVENT_FLAGS(flags.0 & !KEYEVENTF_EXTENDEDKEY.0)
+        };
+    }
+    send(&[input])
+}
+
+/// The keyboard hook's probe: a key no layout assigns, tagged so the hook keeps it from every app.
+/// Returns whether Windows took it. Not counted as SuperEditr's own keys for a copy-key watch.
+pub fn probe() -> bool {
+    let inputs = [tagged(NOTHING, false, PROBE_TAG), tagged(NOTHING, true, PROBE_TAG)];
+    // SAFETY: as in `send`.
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    sent as usize == inputs.len()
 }

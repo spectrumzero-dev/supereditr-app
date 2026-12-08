@@ -11,7 +11,8 @@
 //! hands them to SuperEditr (`platform::set_shortcuts`), and the panel takes focus for its own keys.
 //!
 //! On Windows, shortcuts are registered with `RegisterHotKey` by `platform::hotkey`, by the virtual
-//! key the recorder saved (see `keys`), which the global-shortcut plugin can't do. Windows switches
+//! key the recorder saved (see `keys`), which the global-shortcut plugin can't do. Double presses
+//! are watched by the keyboard hook in `platform::keyboard`. Windows switches
 //! windows with Alt+Esc itself, so there the panel takes plain Esc while it shows, whether or not it
 //! has the keyboard, and hands it to the panel's page like a key typed there: an instruction being
 //! typed is cancelled first, and otherwise the panel or notice closes. A registered hotkey never
@@ -411,13 +412,31 @@ pub fn register_from_config(app: &AppHandle) -> Vec<String> {
     }
     let mut problems = Vec::new();
     let mut actions = HashMap::new();
+    let mut doubles = Vec::new();
+    let mut double_actions = Vec::new();
     for (id, (accelerator, action)) in (1..).zip(wanted) {
         if accelerator.trim().is_empty() {
             continue;
         }
-        if double_press::parse(&accelerator).is_some() {
-            problems.push(format!("{accelerator}: double presses work only on macOS for now"));
-            continue;
+        // A double press is watched by the keyboard hook (`platform::keyboard`), not registered.
+        match double_press::parse(&accelerator) {
+            // Checked again here: settings saved on a Mac, or edited by hand, were never checked for
+            // Windows, and Ctrl+Alt (AltGr) pressed twice would keep characters such as € from apps.
+            Some(Ok(chord)) => {
+                match crate::keys::double_press_chord(&chord) {
+                    Ok(_) => {
+                        doubles.push(chord);
+                        double_actions.push(action);
+                    }
+                    Err(why) => problems.push(format!("{accelerator}: {why}")),
+                }
+                continue;
+            }
+            Some(Err(e)) => {
+                problems.push(format!("{accelerator}: {e}"));
+                continue;
+            }
+            None => {}
         }
         let Some(chord) = crate::keys::chord(&accelerator) else {
             problems.push(format!("{accelerator}: not a shortcut Windows can register"));
@@ -432,7 +451,8 @@ pub fn register_from_config(app: &AppHandle) -> Vec<String> {
         }
     }
     registry.actions.lock().unwrap().extend(actions);
-    platform::set_double_presses(Vec::new());
+    *registry.double_actions.lock().unwrap() = double_actions;
+    platform::set_double_presses(doubles);
     problems
 }
 

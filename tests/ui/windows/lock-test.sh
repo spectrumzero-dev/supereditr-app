@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Tests the Windows smoke tests' lock (tests/ui/windows/lock.sh and lock.ps1) against a lock file in
+# a temporary folder on this computer, with PowerShell standing in for the test machine's: taking it,
+# waiting for it and giving up with the holder's name, taking over a stale one, refreshing and
+# releasing it, and runs racing to take it. Runs where PowerShell is installed (Windows PowerShell or
+# pwsh), so on Windows by scripts/check.sh, and says it skipped otherwise.
+set -uo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PS="$(command -v powershell || command -v pwsh)" || { echo "lock-test: no PowerShell here, skipped"; exit 0; }
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+failed=0
+check() { if [[ "$2" == "$3" ]]; then echo "ok   $1"; else echo "FAIL $1: got '$2', wanted '$3'"; failed=1; fi; }
+contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: '$2' doesn't contain '$3'"; failed=1; fi; }
+say() { printf '%s\n' "$*" >&2; }
+# The test machine: this computer's PowerShell, given the command the script would send over SSH.
+# UNREACHABLE=1 makes it answer like SSH that couldn't connect.
+vm() {
+  [[ "${UNREACHABLE:-0}" == 1 ]] && return 255
+  "$PS" -NoProfile -NonInteractive -EncodedCommand "${1##* }" | tr -d '\r'
+}
+# shellcheck source=tests/ui/windows/lock.sh
+source "$HERE/lock.sh"
+LOCK_POLL=1
+lockfile() { local p="$TMP/$1.lock"; command -v cygpath > /dev/null && p="$(cygpath -w "$p")"; printf '%s' "$p"; }
+# run HOLDER COMMAND...: runs the commands as another run, in a subshell with its own token.
+run() {
+  local holder="$1"
+  shift
+  (LOCK_TOKEN="$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')" LOCK_HOLDER="$holder" LOCK_HELD=0; "$@")
+}
+
+LOCK_PATH="$(lockfile basic)"
+check "a free lock is taken" "$(lock_ps take)" taken
+check "taking it again keeps it" "$(lock_ps take)" taken
+contains "another run finds it held and named" "$(run Rhyan lock_ps take)" "held	$LOCK_HOLDER	"
+check "the holder refreshes it" "$(lock_ps refresh)" refreshed
+contains "another run's refresh finds it lost" "$(run Rhyan lock_ps refresh)" "lost	$LOCK_HOLDER	"
+contains "another run can't release it" "$(run Rhyan lock_ps release)" "not-mine	$LOCK_HOLDER	"
+check "another run's release leaves it" "$([[ -f "$TMP/basic.lock" ]] && echo there)" there
+check "the holder releases it" "$(lock_ps release)" released
+check "releasing removes the file" "$([[ -f "$TMP/basic.lock" ]] && echo there)" ""
+check "a missing lock's release" "$(lock_ps release)" missing
+
+# Waiting gives up after SMOKE_WIN_LOCK_WAIT, with the holder's name.
+LOCK_PATH="$(lockfile wait)"
+run "Brynlee at QuillPoint" lock_ps take > /dev/null
+start=$SECONDS
+out="$(LOCK_WAIT=3 lock_wait 2>&1)"
+rc=$?
+check "waiting on a held lock fails" "$rc" 1
+contains "and names the holder" "$out" "still in use by Brynlee at QuillPoint, who took it 0 min ago"
+check "after the wait" "$((SECONDS - start >= 3))" 1
+
+# A waiter gets the lock once its holder releases it.
+LOCK_PATH="$(lockfile handover)"
+hold_then_release() { lock_ps take > /dev/null; sleep 3; lock_ps release > /dev/null; }
+run Kyndal hold_then_release &
+sleep 1.5
+out="$(LOCK_WAIT=20 lock_wait 2>&1)"
+rc=$?
+wait
+check "a waiter takes the lock once it's released" "$rc" 0
+contains "and said whom it waited for" "$out" "Waiting for the test machine: in use by Kyndal"
+check "and holds it" "$(lock_ps refresh)" refreshed
+
+# A lock its holder stopped marking is taken over, and that is said.
+LOCK_PATH="$(lockfile stale)"
+# take_at AGE: takes the lock as if AGE seconds ago.
+take_at() { AGE=$1; lock_now() { echo $(($(date +%s) - AGE)); }; lock_ps take; }
+run Rhyan take_at 1000 > /dev/null
+check "a stale lock isn't taken over early" "$(LOCK_STALE=2000 lock_ps take | cut -f1)" held
+out="$(LOCK_STALE=900 lock_wait 2>&1)"
+check "a stale lock is taken over" "$?" 0
+contains "and says whose it was" "$out" "Took the test machine's lock over from Rhyan, who took it 16 min ago and was last heard from 100"
+check "the new holder holds it" "$(lock_ps refresh)" refreshed
+held_refresh() { LOCK_HELD=1; lock_refresh; }
+out="$(run Rhyan held_refresh 2>&1)"
+check "the old holder's refresh fails" "$?" 1
+contains "and says who took it" "$out" "This run lost the test machine's lock to $LOCK_HOLDER"
+
+# A lock file whose writer stopped before writing to it.
+LOCK_PATH="$(lockfile empty)"
+: > "$TMP/empty.lock"
+contains "an empty lock is taken over" "$(lock_ps take)" "took-over	a run that stopped before writing its name"
+
+# A test machine that doesn't answer.
+LOCK_PATH="$(lockfile unreachable)"
+out="$(UNREACHABLE=1 LOCK_WAIT=2 lock_wait 2>&1)"
+check "an unreachable test machine fails the wait" "$?" 1
+contains "and says so" "$out" "Couldn't reach the test machine"
+
+# Eight runs at once: exactly one takes a free lock, and exactly one takes over a stale one.
+race() {
+  local i
+  for i in 1 2 3 4 5 6 7 8; do run "racer $i" lock_ps take > "$TMP/race.$i" & done
+  wait
+  cat "$TMP"/race.* | cut -f1 | sort | uniq -c | awk '{ printf "%s %s;", $2, $1 }'
+  rm -f "$TMP"/race.*
+}
+LOCK_PATH="$(lockfile race)"
+out="$(race)"
+contains "eight runs racing for a free lock: one takes it" "$out" "taken 1;"
+check "and the others find it held or busy" "$(grep -c taken <<< "${out//;/$'\n'}")" 1
+LOCK_PATH="$(lockfile race-stale)"
+run Rhyan take_at 5000 > /dev/null
+out="$(race)"
+contains "eight runs racing for a stale lock: one takes it over" "$out" "took-over 1;"
+check "and none takes it fresh" "$(grep -c 'taken' <<< "${out//;/$'\n'}")" 0
+
+# shellcheck disable=SC2015
+[[ "$failed" == 0 ]] && echo "lock-test: all passed" || { echo "lock-test: failed"; exit 1; }

@@ -899,6 +899,11 @@ function Automatic-Case {
     # Opened, and its accessibility tree built, before suggestions are on: the warm-up's selections
     # would each show one.
     $chrome = Browser-Open 'Chrome' $Chrome 'chrome' 9222
+    # The warm-up leaves the text box focused with all its text selected. Selecting that again
+    # changes nothing, and Chrome reports no change that isn't one, so the Chrome step below would
+    # make no selection at all. Put the caret back at the start and leave the field.
+    $cleared = Cdp "(() => { const f = document.getElementById('plain'); f.setSelectionRange(0, 0); f.blur(); return document.activeElement !== f && f.selectionStart === f.selectionEnd; })()"
+    if ($cleared -isnot [bool] -or -not $cleared) { throw "Fixture precondition failed for Chrome plain. The page did not clear its selection ($cleared)." }
     $before = Settings-Edit { param($j) $j | Add-Member -Force NoteProperty auto_popup $true }
 
     # Notepad: select all, and press nothing more.

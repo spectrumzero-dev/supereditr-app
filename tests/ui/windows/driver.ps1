@@ -1073,10 +1073,10 @@ function Lock-Case {
   Check 'after unlocking, Notepad holds its own text' ($t -eq $Sample) $t
   Check 'after unlocking, the clipboard is the user''s' ((Clip-Text) -eq 'Rhyan copied this before locking.') (Clip-Text)
   Shot 'lock-unlocked'
-  # Everything works as before.
+  # Everything works as before. Notepad redraws when the session comes back, and once didn't answer
+  # UI Automation in time right after; it is selected as in the other cases, once it answers.
   Bring-Front $w 'Notepad'
-  Key 'ctrl+a'
-  Review 'after unlocking' 'Notepad.exe' 'lock-review'
+  Review 'after unlocking' 'Notepad.exe' 'lock-review' -beforeReview { Select-NotepadAll $w }
   Check 'after unlocking: a review applies' ((Outcome $script:Result) -eq 'applied') $script:Result
   Close-App notepad
   End-Case

@@ -14,7 +14,7 @@ http = "1"
 futures-util.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-similar = "2.7"
+similar = "3.2"
 whatlang = "0.18"
 harper-core = { version = "2.13", default-features = false, features = ["concurrent"] }
 unicode-segmentation = "1"

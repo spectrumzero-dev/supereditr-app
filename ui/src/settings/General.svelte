@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import type { Config } from "../lib/types";
   import { api } from "./ipc";
-  import { isMac, words } from "../lib/platform";
+  import { isLinux, isMac, words } from "../lib/platform";
 
   interface Props {
     config: Config;
@@ -41,8 +41,9 @@
 
   <div class="group-title">Suggestions</div>
   <div class="group">
-    <!-- Automatic suggestions need a system-wide view of selections, which only macOS gives. -->
-    {#if isMac()}
+    <!-- Automatic suggestions need a view of selections in other apps: macOS's Accessibility, or
+         AT-SPI's selection reports on Linux. Windows has neither yet. -->
+    {#if isMac() || isLinux()}
     <div class="row">
       <div>
         <label class="label" for="auto-popup">Suggest as soon as I select text</label>

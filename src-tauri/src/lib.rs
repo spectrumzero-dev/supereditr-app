@@ -578,6 +578,11 @@ pub fn run() {
                 let shortcut_app = handle.clone();
                 platform::start(move |action| hotkeys::on_linux_shortcut(&shortcut_app, action));
                 platform::watchdog::start(&handle);
+                // Automatic suggestions follow AT-SPI's selection reports, which apps send only
+                // while they're on (`state::AppState::config_changed` keeps that up to date).
+                let watcher_app = handle.clone();
+                platform::start_selection_watcher(move |event| review::on_watch_event(&watcher_app, event));
+                platform::watch_selections(handle.state::<AppState>().config().auto_popup);
                 let switch_app = handle.clone();
                 platform::start_app_switch_watcher(move |pid| {
                     review::on_app_switch(&switch_app, pid);

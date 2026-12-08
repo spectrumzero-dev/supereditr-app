@@ -722,6 +722,98 @@ reload_case() {
   end_case
 }
 
+# settings_change JQ: quits SuperEditr, changes its settings with jq, and starts it again.
+settings_change() {
+  vm "app_quit; jq $(printf %q "$1") \"\$SETTINGS\" > \"\$SETTINGS.new\" && mv \"\$SETTINGS.new\" \"\$SETTINGS\" || exit 1
+    app_start; for _ in \$(seq 40); do [ \"\$(d_binds)\" -ge 2 ] && break; sleep 0.2; done; sleep 3"
+}
+
+# stays_hidden MARK APP_ID: whether, 2.5 seconds after a selection (more than its settle and a
+# read), no suggestion is showing and the log says none was shown in the app. Prints the last
+# automatic line since MARK, if any.
+stays_hidden() {
+  local panel line
+  sleep 2.5
+  panel="$(vm d_panel)"
+  line="$(vm "log_since $1 | grep -E 'automatic' | tail -1")"
+  echo "${line#* }"
+  has "$panel" '"shown":false' && lacks "$line" "automatic $2: after selection change, shown"
+}
+
+automatic_case() {
+  begin_case automatic "automatic suggestions: a selection alone shows one, only where SuperEditr may read"
+  check "turn automatic suggestions on" "$(ok settings_change '.auto_popup = true')"
+  local e mark shown line text panel why
+
+  # gnome-text-editor: select, and press nothing.
+  e="$(start_editor "" smoke-automatic.txt | tail -1)"
+  mark="$(vm log_mark)"
+  vm "select_all $e" > /dev/null
+  shown="$(vm 'wait_shown 6')"
+  check "gnome-text-editor: a selection shows a suggestion, no shortcut pressed" "$(ok isnt "$shown" none)" "after $shown ms"
+  line="$(vm "wait_log $mark 'automatic org.gnome.TextEditor: after selection change, ' 6")"
+  check "gnome-text-editor: the log says it was shown" "$(ok has "$line" "automatic org.gnome.TextEditor: after selection change, shown")" "${line#* }"
+  text="$(vm "wait_panel_text '[0-9]+ changes?' 15")"
+  check "gnome-text-editor: the suggestion shows a fix" "$(ok has "$text" "[0-9]+ changes?")" "${text:0:120}"
+  panel="$(vm d_panel)"
+  check "gnome-text-editor: the suggestion leaves the keys with the app" "$(ok has "$panel" '"focused":false')" "$panel"
+  vm "shot 70-automatic-editor"
+  # A key the user types in the app moves its caret, which hides the suggestion.
+  key right
+  check "typing in the app hides the suggestion" "$(ok vm 'wait_closed 3')"
+  vm "select_all $e" > /dev/null
+  shown="$(vm 'wait_shown 6')"
+  check "selecting again shows it again" "$(ok isnt "$shown" none)" "after $shown ms"
+  key meta_l-alt-e
+  shown="$(vm 'wait_panel 3')"
+  check "the review shortcut gives the suggestion the keys" "$(ok isnt "$shown" none)" "after $shown ms"
+  key esc
+  check "then Esc closes it" "$(ok vm 'wait_closed 3')"
+  vm editor_quit
+
+  # Chromium, with its accessibility flag: read through AT-SPI.
+  start_chromium 9222 chrome --force-renderer-accessibility
+  vm "d_focus \$(d_addr '^chromium(-browser)? \\| SuperEditr smoke fields'); sleep 0.5" > /dev/null
+  mark="$(vm log_mark)"
+  vm "cdp_select plain" > /dev/null
+  shown="$(vm 'wait_shown 6')"
+  check "Chromium: a selection in a text field shows a suggestion, no shortcut pressed" "$(ok isnt "$shown" none)" "after $shown ms"
+  line="$(vm "wait_log $mark 'automatic chromium: after selection change, ' 6")"
+  check "Chromium: the log says it was shown" "$(ok has "$line" "automatic chromium: after selection change, shown")" "${line#* }"
+  vm "shot 71-automatic-chromium"
+  vm "cdp \"document.getElementById('plain').setSelectionRange(0, 0)\"" > /dev/null
+  check "Chromium: clearing the selection hides the suggestion" "$(ok vm 'wait_closed 3')"
+
+  # A password field shows nothing.
+  mark="$(vm log_mark)"
+  vm "cdp_select password" > /dev/null
+  why="$(stays_hidden "$mark" chromium)"
+  check "Chromium: a password field shows nothing" "$(($? == 0))" "${why:-no automatic line}"
+
+  # An excluded app shows nothing.
+  check "exclude Chromium" "$(ok settings_change '.excluded_apps += ["chromium"]')"
+  vm "d_focus \$(d_addr '^chromium(-browser)? \\| SuperEditr smoke fields'); sleep 0.5" > /dev/null
+  mark="$(vm log_mark)"
+  vm "cdp_select rich" > /dev/null
+  line="$(vm "wait_log $mark 'skipped: the app is excluded' 5")"
+  check "an excluded app: the selection is skipped" "$(ok has "$line" "skipped: the app is excluded")" "${line#* }"
+  why="$(stays_hidden "$mark" chromium)"
+  check "an excluded app shows nothing" "$(($? == 0))" "${why:-no automatic line}"
+  check "include Chromium again" "$(ok settings_change '.excluded_apps -= ["chromium"]')"
+
+  # Chromium without its accessibility flag: AT-SPI can't read it, and nothing is ever copied.
+  start_chromium 9223 chrome-plain "" /usr/lib/chromium/chromium
+  vm "d_focus \$(d_addr '^chromium(-browser)? \\| SuperEditr smoke fields'); sleep 0.5" > /dev/null
+  mark="$(vm log_mark)"
+  vm "CDP_PORT=9223 cdp_select plain" > /dev/null
+  why="$(stays_hidden "$mark" chromium-browser)"
+  check "a field AT-SPI can't read shows nothing" "$(($? == 0))" "${why:-no automatic line}"
+
+  vm 'pkill -x chromium' || true
+  check "turn automatic suggestions off again" "$(ok settings_change '.auto_popup = false')"
+  end_case
+}
+
 # Hard cases ---------------------------------------------------------------------------------
 
 source "$ROOT/tests/ui/linux/hard-cases.sh"
@@ -755,6 +847,7 @@ wants editor && editor_cases
 wants placement && placement_case
 wants try-it && try_it_case
 wants reload && reload_case
+wants automatic && automatic_case
 if [[ "$HARD" == 1 ]]; then hard_cases; fi
 
 mkdir -p "$OUT/shots"

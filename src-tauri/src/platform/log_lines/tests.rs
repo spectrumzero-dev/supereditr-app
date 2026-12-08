@@ -148,6 +148,18 @@ fn written(id: &str) -> String {
             outcome: &outcome_in_source("skipped: the field isn't editable"),
         }
         .to_string(),
+        "automatic-shown-gtk" => Automatic {
+            app: Some("org.gnome.TextEditor"),
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("shown"),
+        }
+        .to_string(),
+        "automatic-shown-chromium" => Automatic {
+            app: Some("chromium"),
+            gesture: &super::super::SelectionGesture::Reported,
+            outcome: &outcome_in_source("shown"),
+        }
+        .to_string(),
         "pasted-in-place" => PastedInPlace { app: "chromium", changes: 2, writes: 2, ms: 310 }.to_string(),
         "pasted-in-place-in-steps" => PastedInPlace { app: "chromium", changes: 5, writes: 4, ms: 640 }.to_string(),
         "pasted-whole-too-many-writes" => {

@@ -9,6 +9,7 @@
 //! Every call has a time limit, so a frozen app can't hold up a review. Offsets are in characters
 //! (Unicode scalar values), as AT-SPI counts them; macOS counts UTF-16 units.
 
+use super::watch::{Message, Report};
 use crate::platform::Rect;
 use async_trait::async_trait;
 use atspi::proxy::accessible::AccessibleProxy;
@@ -20,6 +21,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use supereditr_core::rich::{self, Object, Piece};
 use zbus::proxy::CacheProperties;
@@ -199,6 +201,30 @@ pub struct Atspi {
     /// Woken when an app reports a change to text, a selection or a caret, while SuperEditr asks
     /// for those reports ([`Fields::report_changes`]).
     text_events: tokio::sync::Notify,
+    /// The selection watcher wants reports of selections and carets: automatic suggestions are on.
+    watching: AtomicBool,
+    /// A replacement wants reports of text, selections and carets ([`Fields::report_changes`]).
+    replacing: AtomicBool,
+    /// The reports apps are asked for now. Held while asking, so two changes can't cross.
+    reported: tokio::sync::Mutex<Reported>,
+    /// Where reports go for the selection watcher, once it runs.
+    watcher: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Message>>>,
+}
+
+/// Which reports SuperEditr has asked apps for. Apps send none that nobody asks for.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Reported {
+    text: bool,
+    selection: bool,
+    caret: bool,
+}
+
+impl Reported {
+    /// What the selection watcher (`watching`) and a replacement waiting for a change
+    /// (`replacing`) need: the watcher, selections and carets; a replacement, all three.
+    fn wanted(watching: bool, replacing: bool) -> Self {
+        Self { text: replacing, selection: watching || replacing, caret: watching || replacing }
+    }
 }
 
 impl Atspi {
@@ -224,14 +250,22 @@ impl Atspi {
         let connection = self.connection().await?;
         connection.register_event::<StateChangedEvent>().await?;
         let mut events = std::pin::pin!(connection.event_stream());
+        // Automatic suggestions may have been turned on before the bus was reached.
+        self.sync_reports().await;
         while let Some(event) = events.next().await {
             let changed = match event {
                 Ok(Event::Object(ObjectEvents::StateChanged(changed))) => changed,
-                Ok(Event::Object(
-                    ObjectEvents::TextChanged(_)
-                    | ObjectEvents::TextSelectionChanged(_)
-                    | ObjectEvents::TextCaretMoved(_),
-                )) => {
+                Ok(Event::Object(ObjectEvents::TextSelectionChanged(changed))) => {
+                    self.text_events.notify_one();
+                    self.report(Report::Selection, changed.item.name_as_str());
+                    continue;
+                }
+                Ok(Event::Object(ObjectEvents::TextCaretMoved(moved))) => {
+                    self.text_events.notify_one();
+                    self.report(Report::Caret, moved.item.name_as_str());
+                    continue;
+                }
+                Ok(Event::Object(ObjectEvents::TextChanged(_))) => {
                     self.text_events.notify_one();
                     continue;
                 }
@@ -243,8 +277,79 @@ impl Atspi {
             let (Some(bus), path) = (changed.item.name_as_str(), changed.item.path_as_str()) else { continue };
             let id = FieldId { bus: bus.to_string(), path: path.to_string() };
             self.last_focus.lock().unwrap().insert(id.bus.clone(), id);
+            self.report(Report::Focus, Some(bus));
         }
         Ok(())
+    }
+
+    /// Hands a report from the app on bus name `bus` to the selection watcher, while it watches.
+    fn report(&self, report: Report, bus: Option<&str>) {
+        let Some(bus) = bus else { return };
+        if !self.watching.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(watcher) = self.watcher.lock().unwrap().as_ref() {
+            let _ = watcher.send(Message::Report(report, bus.to_string()));
+        }
+    }
+
+    /// Sends the selection watcher's reports to `watcher` from now on.
+    pub fn send_reports_to(&self, watcher: tokio::sync::mpsc::UnboundedSender<Message>) {
+        *self.watcher.lock().unwrap() = Some(watcher);
+    }
+
+    /// Tells the selection watcher that another app or workspace came to the front.
+    pub fn switched(&self) {
+        if let Some(watcher) = self.watcher.lock().unwrap().as_ref() {
+            let _ = watcher.send(Message::Switched);
+        }
+    }
+
+    /// Asks apps for the selection watcher's reports while `on`. Returns whether that changed, and
+    /// so whether [`Atspi::sync_reports`] has something to do. Before the bus is reached there is
+    /// nothing to ask yet: [`Atspi::follow_focus`] asks once it is.
+    pub fn set_watching(&self, on: bool) -> bool {
+        self.watching.swap(on, Ordering::Relaxed) != on && self.connection.initialized()
+    }
+
+    /// Asks apps for the reports the watcher and a replacement need now, and stops those neither
+    /// needs. A report that couldn't be changed is tried again next time.
+    pub async fn sync_reports(&self) {
+        use atspi::events::object::{TextCaretMovedEvent, TextChangedEvent, TextSelectionChangedEvent};
+        let Ok(connection) = self.connection().await else { return };
+        let mut reported = self.reported.lock().await;
+        let wanted = Reported::wanted(self.watching.load(Ordering::Relaxed), self.replacing.load(Ordering::Relaxed));
+        let calls = async {
+            if reported.text != wanted.text {
+                match wanted.text {
+                    true => connection.register_event::<TextChangedEvent>().await?,
+                    false => connection.deregister_event::<TextChangedEvent>().await?,
+                }
+                reported.text = wanted.text;
+            }
+            if reported.selection != wanted.selection {
+                match wanted.selection {
+                    true => connection.register_event::<TextSelectionChangedEvent>().await?,
+                    false => connection.deregister_event::<TextSelectionChangedEvent>().await?,
+                }
+                reported.selection = wanted.selection;
+            }
+            if reported.caret != wanted.caret {
+                match wanted.caret {
+                    true => connection.register_event::<TextCaretMovedEvent>().await?,
+                    false => connection.deregister_event::<TextCaretMovedEvent>().await?,
+                }
+                reported.caret = wanted.caret;
+            }
+            Ok::<(), atspi::AtspiError>(())
+        };
+        // Without the reports, a replacement's wait checks again every few milliseconds, as it
+        // would anyway; automatic suggestions wait for the next change of settings or start.
+        match tokio::time::timeout(CALL_LIMIT, calls).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => super::trace(format_args!("AT-SPI reports {wanted:?}: {error}")),
+            Err(_) => super::trace(format_args!("AT-SPI reports {wanted:?}: timed out")),
+        }
     }
 
     async fn accessible(&self, bus: &str, path: &str) -> Result<AccessibleProxy<'static>, ReadError> {
@@ -412,7 +517,8 @@ impl Atspi {
         }
     }
 
-    async fn pid_of(&self, bus: &str) -> Result<i32, ReadError> {
+    /// The process on the accessibility bus as `bus`.
+    pub(super) async fn pid_of(&self, bus: &str) -> Result<i32, ReadError> {
         if let Some(pid) = self.pids.lock().unwrap().get(bus) {
             return Ok(*pid);
         }
@@ -646,25 +752,9 @@ impl Fields for Atspi {
     }
 
     async fn report_changes(&self, on: bool) {
-        use atspi::events::object::{TextCaretMovedEvent, TextChangedEvent, TextSelectionChangedEvent};
-        let Ok(connection) = self.connection().await else { return };
-        let calls = async {
-            if on {
-                connection.register_event::<TextChangedEvent>().await?;
-                connection.register_event::<TextSelectionChangedEvent>().await?;
-                connection.register_event::<TextCaretMovedEvent>().await
-            } else {
-                connection.deregister_event::<TextChangedEvent>().await?;
-                connection.deregister_event::<TextSelectionChangedEvent>().await?;
-                connection.deregister_event::<TextCaretMovedEvent>().await
-            }
-        };
-        // Without the reports, a wait checks again every few milliseconds, as it would anyway.
-        match tokio::time::timeout(CALL_LIMIT, calls).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => super::trace(format_args!("AT-SPI change reports {on}: {error}")),
-            Err(_) => super::trace(format_args!("AT-SPI change reports {on}: timed out")),
-        }
+        // The selection watcher's reports stay on after a replacement while it watches.
+        self.replacing.store(on, Ordering::Relaxed);
+        self.sync_reports().await;
     }
 
     async fn changed(&self, wait: Duration) {
@@ -744,6 +834,17 @@ mod tests {
         assert_eq!((start, end), (11, 25));
         assert_eq!(sentence_before("   ", 3), None);
         assert_eq!(sentence_before("", 0), None);
+    }
+
+    #[test]
+    fn the_watcher_keeps_its_reports_after_a_replacement_and_neither_keeps_the_others() {
+        let none = Reported::default();
+        let watcher = Reported { text: false, selection: true, caret: true };
+        let all = Reported { text: true, selection: true, caret: true };
+        assert_eq!(Reported::wanted(false, false), none, "apps send nothing nobody asks for");
+        assert_eq!(Reported::wanted(true, false), watcher, "typing shows as caret moves: no text reports");
+        assert_eq!(Reported::wanted(false, true), all);
+        assert_eq!(Reported::wanted(true, true), all);
     }
 
     #[test]

@@ -245,6 +245,9 @@ pub struct Config {
 }
 
 /// Whether suggestions appear on their own by default: only where SuperEditr sees every selection.
+/// Linux offers them (Settings → General, and the choice on Get Started), but they reach only the
+/// fields AT-SPI can read, so a web page or Electron app started without accessibility, or a
+/// terminal, shows nothing until the shortcut is pressed. Windows doesn't offer them yet.
 const AUTO_POPUP: bool = cfg!(not(any(target_os = "linux", windows)));
 
 impl Default for Config {
@@ -258,7 +261,8 @@ impl Default for Config {
             style_notes: String::new(),
             dialect: "American English".into(),
             hotkeys: Hotkeys::default(),
-            // On Linux and Windows, only the shortcut starts a review.
+            // On Linux and Windows, only the shortcut starts a review unless the user chooses
+            // otherwise (Linux only).
             auto_popup: AUTO_POPUP,
             auto_min_chars: 12,
             auto_max_chars: 2_000,
@@ -541,7 +545,7 @@ mod tests {
         assert!(!is_terminal("1Password"));
         assert_eq!(config.hotkeys.review, "Super+Alt+E");
         assert_eq!(config.hotkeys.quick_fix, "Super+Alt+R");
-        assert!(!config.auto_popup, "no automatic suggestions on Linux");
+        assert!(!config.auto_popup, "automatic suggestions start off on Linux, until the user chooses them");
     }
 
     #[cfg(target_os = "linux")]
@@ -654,6 +658,16 @@ mod tests {
         let config = Config::load(Path::new("/nonexistent/supereditr.json"));
         assert_eq!(config.default_preset().id, "proofread");
         assert_eq!(config.auto_popup, AUTO_POPUP);
+    }
+
+    #[test]
+    fn a_saved_choice_of_automatic_suggestions_is_kept_on_every_system() {
+        let on: Config = serde_json::from_str(r#"{"auto_popup": true}"#).unwrap();
+        assert!(on.auto_popup);
+        let off: Config = serde_json::from_str(r#"{"auto_popup": false}"#).unwrap();
+        assert!(!off.auto_popup);
+        let never_chosen: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(never_chosen.auto_popup, AUTO_POPUP);
     }
 
     #[test]

@@ -178,6 +178,7 @@ fn written(id: &str) -> String {
         }
         .to_string(),
         "pasted-formatting" => PastedFormatting { app: "chromium", html: true }.to_string(),
+        "pasted-formatting-windows" => PastedFormatting { app: "msedge.exe", html: true }.to_string(),
         "panel-opens" => {
             PanelPlaced { shown: false, at: Rect { x: 412.0, y: 230.0, width: 548.0, height: 186.0 } }.to_string()
         }

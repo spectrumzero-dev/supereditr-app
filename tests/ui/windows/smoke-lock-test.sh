@@ -93,7 +93,9 @@ case "$cmd" in
     fi
     script="$(printf '%s' "${cmd##* }" | base64 -d | iconv -f UTF-16LE -t UTF-8)"
     old='C:\SmokeWin.lock' new="$(winpath "$F/lock")"
-    script="${script//"$old"/"$new"}"
+    # The path appears once. Split around it: a replacement in ${script//...} treats quotes and
+    # backslashes differently from one bash version to the next.
+    script="${script%%"$old"*}$new${script#*"$old"}"
     "$PS" -NoProfile -NonInteractive -EncodedCommand "$(printf '%s' "$script" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n')"
     ;;
   *admin.ps1\ state*)
@@ -124,7 +126,7 @@ smoke() {
   F="$TMP/$name"
   mkdir -p "$F/snap"
   echo running > "$F/status"
-  env PATH="$TMP/bin:$PATH" FAKE="$F" SMOKE_WIN_LOCK_WAIT=60 SMOKE_WIN_LOCK_HOLDER=Rhyan "${env[@]}" \
+  env PATH="$TMP/bin:$PATH" FAKE="$F" SMOKE_WIN_LOCK_WAIT=60 SMOKE_WIN_LOCK_HOLDER=Rhyan ${env[@]+"${env[@]}"} \
     "$ROOT/scripts/ui-smoke-windows.sh" --vm win --installer "$TMP/setup.exe" --desktop-user Rhyan \
     --proxmox pve --vmid 100 --out "$F/out" "$@" > "$F/said" 2>&1
   rc=$?

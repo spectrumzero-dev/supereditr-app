@@ -671,16 +671,18 @@ function Double-Case {
   End-Case
 }
 
-# SUPEREDITR_TEST_HOOK_STALL makes the keyboard hook stall on F24 until Windows removes it. The hook
-# notices other input it missed, checks by sending itself a key, and installs itself again.
+# SUPEREDITR_TEST_DROP_HOOK_ON_F24 makes the keyboard hook remove itself on F24, as Windows removes a
+# hook, without telling the rest of SuperEditr. Windows doesn't remove a hook the first time it is
+# slow, so a stalling hook can't stand in for it. SuperEditr notices other input the hook missed,
+# checks by sending itself a key, and installs the hook again.
 function Hook-Case {
   Begin-Case hook 'Windows removes the keyboard hook: SuperEditr notices, installs it again, and reviews still work'
   App-Quit
-  $env:SUPEREDITR_TEST_HOOK_STALL = '1'
+  $env:SUPEREDITR_TEST_DROP_HOOK_ON_F24 = '1'
   App-Start
-  Remove-Item Env:SUPEREDITR_TEST_HOOK_STALL
+  Remove-Item Env:SUPEREDITR_TEST_DROP_HOOK_ON_F24
   Start-Sleep 5
-  # A case that stops early must not leave the stalling hook running under the cases after it.
+  # A case that stops early must not leave the dropping hook running under the cases after it.
   try {
     $w = Notepad-Open $Sample
     $mark = Log-Mark
@@ -690,7 +692,11 @@ function Hook-Case {
     for ($i = 0; $i -lt 8; $i++) { Key 'shift'; Start-Sleep -Milliseconds 500 }
     $line = Wait-Log $mark 'keyboard hook installed again' 15
     Check 'the removed hook is noticed and installed again' ([bool]$line) $(if ($line) { Bare $line } else { (Log-Since $mark | ForEach-Object { Bare $_ }) -join '; ' })
-    Review 'after the hook came back' 'Notepad.exe' 'hook' 'copy' -beforeReview { Select-NotepadAll $w }
+    # Notepad is known safe, so Alt+Enter, which reaches the panel only through the hook, applies.
+    Review 'after the hook came back' 'Notepad.exe' 'hook' -beforeReview { Select-NotepadAll $w }
+    Check 'after the hook came back: Alt+Enter applies' ((Outcome $script:Result) -eq 'applied') $script:Result
+    $t = Notepad-Text $w
+    Check 'after the hook came back: Notepad holds the fix' ($t -like "*They're going*" -and $t -like '*tomorrow*') $t
   } finally {
     Close-App notepad
     App-Quit

@@ -81,9 +81,12 @@ static NEVER_READ: OnceLock<Rule> = OnceLock::new();
 static ON_CLICK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 /// What the hook hands off: everything that could take a while.
 static WORK: OnceLock<Sender<Work>> = OnceLock::new();
-/// Set by the Windows UI driver: the hook stalls on F24, so that Windows removes it and the driver
-/// can watch it come back. Nothing else sets it.
-const STALL_VARIABLE: &str = "SUPEREDITR_TEST_HOOK_STALL";
+/// Set by the Windows UI driver: the hook removes itself on F24, as Windows removes a hook, without
+/// telling the rest of SuperEditr, so the driver can watch the probe notice and the hook come back.
+/// Nothing else sets it. A slow hook would be closer to the real thing, but Windows doesn't remove a
+/// hook the first time it is slow, and how many times it takes isn't documented. Set by anyone else,
+/// it does no more than make SuperEditr install its hook again.
+const DROP_VARIABLE: &str = "SUPEREDITR_TEST_DROP_HOOK_ON_F24";
 const VK_F24: u16 = 0x87;
 
 /// Posted to the hook's thread: install (wparam 1) or remove (0) the mouse hook.
@@ -101,7 +104,8 @@ enum Work {
 struct Hooked {
     keyboard: Keyboard,
     detector: Arc<double_press::Shared>,
-    stall: bool,
+    /// The hook, when it removes itself on F24 (`DROP_VARIABLE`).
+    drop_on_f24: Option<HHOOK>,
 }
 
 thread_local! {
@@ -197,11 +201,11 @@ pub fn start(
         }
     });
     let _ = std::thread::Builder::new().name("keyboard guard".into()).spawn(guard);
-    let stall = std::env::var_os(STALL_VARIABLE).is_some();
+    let drop_on_f24 = std::env::var_os(DROP_VARIABLE).is_some();
     let _ = std::thread::Builder::new().name("keyboard hook".into()).spawn(move || {
         // SAFETY: takes no arguments.
         HOOK_THREAD.store(unsafe { GetCurrentThreadId() }, Ordering::Relaxed);
-        let mut owner = LiveHook { hook: None, again: false, last_probed: 0, quit: false, stall };
+        let mut owner = LiveHook { hook: None, again: false, last_probed: 0, quit: false, drop_on_f24 };
         while key_hook::own_hook(&mut owner) {}
     });
 }
@@ -296,9 +300,13 @@ fn on_key(info: &KBDLLHOOKSTRUCT, down: bool) -> bool {
         let chords = crate::platform::lock(&CHORDS);
         let context = Context { paused, off, taking, elsewhere, chords: &chords };
         let hooked = hooked.as_mut()?;
-        if hooked.stall && vk == VK_F24 && down && origin == Origin::User {
-            // Longer than Windows waits for a low-level hook, so it removes this one.
-            std::thread::sleep(Duration::from_secs(3));
+        if vk == VK_F24
+            && down
+            && origin == Origin::User
+            && let Some(hook) = hooked.drop_on_f24.take()
+        {
+            // SAFETY: the hook this thread installed. Windows calls it no more after this key.
+            let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
         let typed = |vk, shift, altgr| typed(vk, info.scanCode, shift, altgr);
         let outcome = hooked.keyboard.decide(&event, &context, typed, &hooked.detector, Instant::now());
@@ -395,7 +403,7 @@ struct LiveHook {
     last_probed: u32,
     /// The thread was asked to end while a probe ran.
     quit: bool,
-    stall: bool,
+    drop_on_f24: bool,
 }
 
 impl LiveHook {
@@ -444,7 +452,7 @@ impl HookOwner for LiveHook {
         HOOKED.set(Some(Hooked {
             keyboard: Keyboard::default(),
             detector: Arc::new(double_press::Shared::default()),
-            stall: self.stall,
+            drop_on_f24: self.drop_on_f24.then_some(hook),
         }));
         self.hook = Some(hook);
         ONLINE.store(true, Ordering::Relaxed);
@@ -480,9 +488,12 @@ impl HookOwner for LiveHook {
         // SAFETY: takes no arguments.
         self.last_probed = unsafe { GetTickCount() };
         // A window run as administrator, or none (the sign-in screen), gets no key from a hook of a
-        // program that isn't: the probe would look missed.
+        // program that isn't: the probe would look missed. So would one of SuperEditr's own windows:
+        // on a Windows test machine, the hook never saw a probe sent while one was in front, even
+        // seconds later, and saw them while another app was. Such a window has the keyboard itself,
+        // so the check can wait for another app to come to the front.
         let front = window::foreground();
-        if front.is_none_or(|front| window::elevated(front.pid)) {
+        if front.is_none_or(|front| window::elevated(front.pid) || front.pid as i32 == own_pid()) {
             return Probe::Unsure;
         }
         PROBE_SEEN.store(false, Ordering::Relaxed);

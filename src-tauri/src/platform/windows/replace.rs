@@ -349,8 +349,14 @@ fn landed<R: Raw>(services: &Services<'_, R>, app: &str, field: &Field, text: &s
             _ => Err(ReadBack::NotThere),
         };
     let last = loop {
-        let left = patience.total.saturating_sub(started.elapsed());
-        let found = match read_back(&mut calls, patience.call.min(left).max(LEAST_CALL)) {
+        // A Chromium browser's call may use what's left of its wait. Any other app's call keeps
+        // its own limit, which can run past the wait: an app that answers each read back a little
+        // after the wait would otherwise never be answered in time.
+        let limit = match patience.retry_unanswered {
+            true => patience.call.min(patience.total.saturating_sub(started.elapsed())),
+            false => patience.call,
+        };
+        let found = match read_back(&mut calls, limit.max(LEAST_CALL)) {
             Ok(()) => {
                 trace(format_args!("replace: verified in {:?}; {calls}", started.elapsed()));
                 return true;
@@ -464,6 +470,19 @@ mod tests {
         let capture = world.capture(true).unwrap();
         world.read_back_takes(PASTE_WAIT + Duration::from_millis(70));
         assert!(matches!(world.replace(&capture, "they’re going"), ReplaceOutcome::Applied));
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn an_app_that_answers_every_read_back_after_the_paste_wait_is_verified_in_one_call() {
+        // Each read back takes longer than the paste wait but less than one call's limit: the first
+        // call is waited for, rather than given up at the end of the wait and asked again.
+        let world = World::new("notepad.exe").with_document("Rhyan said their going.", "their going");
+        let capture = world.capture(true).unwrap();
+        world.every_read_back_takes(CALL - Duration::from_millis(5));
+        assert!(PASTE_WAIT < CALL - Duration::from_millis(5));
+        assert!(matches!(world.replace(&capture, "they’re going"), ReplaceOutcome::Applied));
+        assert_eq!(world.document(), "Rhyan said they’re going.");
         assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
     }
 

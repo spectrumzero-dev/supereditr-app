@@ -303,13 +303,17 @@ fn read_field(fields: &dyn Fields, profile: Profile, image: &str, pid: u32) -> R
     let patience =
         Patience { total, call, retry_unanswered: false }.for_app(profile.chromium_browser, CHROMIUM_BROWSER_BUDGET);
     let mut calls = Calls::new(image, "reading the focused field");
-    let mut tries = 0;
+    // Answers the app gave. A call that timed out or found UI Automation busy isn't one: a browser
+    // still busy with an earlier call keeps its retries for answers without the selection.
+    let mut answers = 0;
     loop {
-        tries += 1;
         let left = patience.total.saturating_sub(started.elapsed());
         let result = calls.time(|| fields.focused(left.min(patience.call)));
+        if !matches!(result, Err(ReadError::Call(CallError::Timeout | CallError::Wedged))) {
+            answers += 1;
+        }
         let again = match &result {
-            Ok(field) => field.text.is_empty() && browser && tries < 3,
+            Ok(field) => field.text.is_empty() && browser && answers < 3,
             Err(ReadError::NoText | ReadError::Gone | ReadError::Failed(_)) => true,
             Err(ReadError::Call(CallError::Timeout | CallError::Wedged)) => patience.retry_unanswered,
             Err(_) => false,
@@ -634,6 +638,20 @@ mod tests {
             .still_answering_an_earlier_call(Duration::from_millis(100));
         assert_eq!(world.capture(true).unwrap().source, Source::Uia);
         assert!(world.reads() > 1, "read again once UI Automation was free");
+        assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn a_chromium_browser_busy_and_then_without_the_selection_is_read_again() {
+        // UI Automation is still waiting on the browser for a while, and the browser's first answer
+        // has no selection yet: the calls refused while it was busy don't use up its retries.
+        let world = World::new("chrome.exe")
+            .with_field(field("Their going"))
+            .still_answering_an_earlier_call(Duration::from_millis(20))
+            .answering_blank(1);
+        let capture = world.capture(true).unwrap();
+        assert_eq!((capture.text.as_str(), capture.source), ("Their going", Source::Uia));
+        assert!(world.reads() > 3, "refused at least twice, then blank, then read: {}", world.reads());
         assert!(world.keys_sent().is_empty());
     }
 

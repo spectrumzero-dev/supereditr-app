@@ -77,6 +77,8 @@ pub struct World {
     on_focus: Mutex<Option<(usize, usize)>>,
     /// The time each read of the focused field was given.
     read_limits: Mutex<Vec<Duration>>,
+    /// How many more answered reads find the field with nothing selected.
+    blank_answers: AtomicUsize,
     /// How many more rechecks answer without the field's text.
     rechecks_without_text: AtomicUsize,
     /// Runs while SuperEditr waits for the user to let go of their modifiers.
@@ -87,6 +89,9 @@ pub struct World {
     /// of its text; each answers at once when None.
     next_read_takes: Mutex<Option<Duration>>,
     next_read_back_takes: Mutex<Option<Duration>>,
+    /// How long the app takes to answer each read back of its text that `next_read_back_takes`
+    /// doesn't cover.
+    read_backs_take: Mutex<Option<Duration>>,
     /// The app never answers a read of the focused field, or of its text.
     reads_hang: AtomicBool,
     read_backs_hang: AtomicBool,
@@ -134,12 +139,14 @@ impl World {
             on_read: Mutex::new(None),
             next_read_takes: Mutex::new(None),
             next_read_back_takes: Mutex::new(None),
+            read_backs_take: Mutex::new(None),
             reads_hang: AtomicBool::new(false),
             read_backs_hang: AtomicBool::new(false),
             busy_until: Mutex::new(None),
             inputs: Arc::default(),
             copy_keys: Arc::default(),
             copy_during_wait: AtomicBool::new(false),
+            blank_answers: AtomicUsize::new(0),
             rechecks_without_text: AtomicUsize::new(0),
             read_limits: Mutex::default(),
             clipboard: Clipboard::new(Fake::with(&[
@@ -183,6 +190,13 @@ impl World {
         self
     }
 
+    /// The app's first `n` answers show its field with nothing selected, as a browser still
+    /// building its accessibility tree can.
+    pub fn answering_blank(self, n: usize) -> Self {
+        self.blank_answers.store(n, Ordering::SeqCst);
+        self
+    }
+
     /// The app takes `takes` to answer the next read of its focused field, as a freshly started
     /// browser can on a slow machine.
     pub fn read_takes(&self, takes: Duration) {
@@ -205,6 +219,11 @@ impl World {
     /// The app takes `takes` to answer the next read back of its text, after a paste.
     pub fn read_back_takes(&self, takes: Duration) {
         *self.next_read_back_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app takes `takes` to answer every read back of its text.
+    pub fn every_read_back_takes(&self, takes: Duration) {
+        *self.read_backs_take.lock().unwrap() = Some(takes);
     }
 
     /// The app never answers a read back of its text.
@@ -488,6 +507,9 @@ impl Fields for World {
         let (start, end) = doc.selection;
         field.token = self.tokens.fetch_add(1, Ordering::SeqCst) + 1;
         field.text = doc.text[start..end].to_vec();
+        if self.blank_answers.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            field.text.clear();
+        }
         (field.start, field.end) = (start, end);
         (field.before, field.after) = context(&doc.text, start, end);
         *self.stored.lock().unwrap() = Some((field.token, doc.element, (start, end)));
@@ -516,7 +538,7 @@ impl Fields for World {
     fn document(&self, token: u64, limit: Duration) -> Result<Vec<u16>, ReadError> {
         let takes = match self.read_backs_hang.load(Ordering::SeqCst) {
             true => Some(HANG),
-            false => self.next_read_back_takes.lock().unwrap().take(),
+            false => self.next_read_back_takes.lock().unwrap().take().or(*self.read_backs_take.lock().unwrap()),
         };
         self.call(limit, takes)?;
         let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;

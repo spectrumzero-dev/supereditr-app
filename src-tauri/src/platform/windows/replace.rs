@@ -251,8 +251,13 @@ fn attempt<R: Raw>(
         }
     }
     let pasted = windows_line_endings(text);
-    let rich_html = formatting.and_then(|root| rich::html(&capture.text, root, text));
-    let html = if web_field(field) { rich_html.or_else(|| clipboard::html_paragraphs(text)) } else { None };
+    // Formatting that can't be written as HTML isn't replaced by plain paragraphs, which would lose
+    // it as surely: the fix goes as text, and the log says so.
+    let html = match formatting {
+        Some(root) => rich::html(&capture.text, root, text),
+        None if web_field(field) => clipboard::html_paragraphs(text),
+        None => None,
+    };
     if formatting.is_some() {
         trace(format_args!("{}", log_lines::PastedFormatting { app: &capture.bundle_id, html: html.is_some() }));
     } else if web_field(field) {
@@ -423,6 +428,18 @@ fn in_place<R: Raw>(
     let holds = |start: usize, end: usize, text: &[u16]| document.get(start..end) == Some(text);
     if !holds(field.start, field.end, &field.text) || !writes.iter().all(|w| holds(w.start, w.end, &w.old)) {
         return untouched("the field’s text doesn’t line up with the changes");
+    }
+    // The field's search must find every change's words before the first is written: one it
+    // couldn't select after another had landed would leave the proofread half applied. Writes go
+    // last first and paste plain text, so the text before each place is as it is now.
+    for (i, write) in writes.iter().enumerate() {
+        if let Err(error) =
+            ask(patience, &mut calls, |limit| services.fields.placeable(field.token, write.start, write.end, limit))
+        {
+            trace(format_args!("replace: {calls}"));
+            trace(format_args!("replace: {app}: finding write {} of {}: {error:?}", i + 1, writes.len()));
+            return untouched("the field’s search didn’t find the words to fix");
+        }
     }
     let mut expected = document.clone();
     for (i, write) in writes.iter().enumerate() {
@@ -1203,6 +1220,50 @@ mod tests {
         assert_eq!(world.keys_sent(), ["Ctrl+V"]);
         assert_eq!(world.document(), FIXED);
         clipboard_is_back(&world);
+    }
+
+    #[test]
+    fn words_the_fields_search_cant_find_are_known_before_any_change_is_written() {
+        // The second change's words can't be selected, as Chromium's stepping can't reach some
+        // places. Found out after the first change landed, the proofread would be half applied.
+        let their = units("Rhyan 👋🏽 said ");
+        let have = units("Rhyan 👋🏽 said their going today. Kyndal ");
+        let world = formatted_world().selecting(Selecting::RefusedAt(their));
+        let capture = world.capture(true).unwrap();
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.placings(), [(have, have + 4), (their, their + 5)], "every place, before any write");
+        assert!(world.selections().is_empty(), "nothing selected change by change");
+        assert_eq!(world.keys_sent(), ["Ctrl+V"], "the whole fix, in one paste");
+        assert_eq!(world.document(), FIXED);
+        clipboard_is_back(&world);
+    }
+
+    #[test]
+    fn focus_that_moves_to_another_control_in_the_window_before_the_paste_writes_nothing() {
+        let world = formatted_world();
+        let capture = world.capture(true).unwrap();
+        // The user clicks the address bar while still holding the apply key's modifiers: the
+        // browser stays in front, and its editor still reports the words selected.
+        world.while_modifiers_held(World::focus_another_control);
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty(), "nothing pasted");
+        assert_eq!(world.document(), ORIGINAL);
+        clipboard_is_back(&world);
+    }
+
+    #[test]
+    fn formatting_html_cant_hold_goes_as_text_not_as_plain_paragraphs() {
+        // A revision with Windows line breaks can't be written over the formatting as HTML; plain
+        // paragraphs would drop the list as surely as text does.
+        let world = formatted_world().pasting_late();
+        let capture = world.capture(true).unwrap();
+        let fixed = FIXED.replace('\n', "\r\n");
+        let outcome = world.replace(&capture, &fixed);
+        assert!(matches!(outcome, ReplaceOutcome::Uncertain(_)), "{outcome:?}");
+        assert_eq!(world.clipboard_text().as_deref(), Some(fixed.as_str()));
+        assert_eq!(world.clipboard_html(), None, "no HTML version");
     }
 
     #[test]

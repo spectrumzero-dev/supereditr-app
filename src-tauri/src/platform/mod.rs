@@ -141,7 +141,7 @@ pub enum PlatformError {
         "SuperEditr couldn’t read how this text is formatted, so it didn’t replace it and lose the formatting. The suggestion is on your clipboard."
     )]
     FormattingUnread,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
     #[error(
         "SuperEditr applied {applied} of {total} fixes, then stopped because the text no longer matched. Check the text before copying the full suggestion."
     )]

@@ -501,6 +501,19 @@ mod tests {
     }
 
     #[test]
+    fn text_added_at_the_start_of_a_paragraph_after_an_empty_one_goes_in_that_paragraph() {
+        // Edge's text is "A\nB": the empty paragraph and "B"'s share a place.
+        let elements = vec![
+            paragraph(vec![leaf("A")]),
+            paragraph(vec![leaf("\n")]),
+            paragraph(vec![styled("B", Style { bold: true, ..Style::default() })]),
+        ];
+        let read = rich("A\nB", &elements).expect("the tree reads as Edge's text");
+        let html = rich::html("A\nB", &read.root, "A\nThe B").expect("HTML that holds the revision");
+        assert!(html.ends_with("<p>A</p><p><br></p><p>The <strong>B</strong></p>"), "{html}");
+    }
+
+    #[test]
     fn elements_that_dont_read_as_the_selection_say_whether_they_hold_formatting() {
         let (selected, elements) = super::super::testing::edge_steps_document();
         assert!(matches!(read(selected, &elements), (Some(_), false)));

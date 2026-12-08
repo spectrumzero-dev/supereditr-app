@@ -345,6 +345,8 @@ pub trait Fields: Send + Sync {
     /// Selects units `start..end` of the stored element's document, found by its own search for
     /// the text there, so the selection is where UI Automation counts those units to be.
     fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError>;
+    /// Whether [`Fields::select`] would find units `start..end` now, without selecting them.
+    fn placeable(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError>;
     /// The stored element's selection now, as units of its document, when one range is selected.
     fn selection(&self, token: u64, limit: Duration) -> Result<(usize, usize), ReadError>;
 }
@@ -374,25 +376,53 @@ pub fn earlier_matches(whole: &[u16], wanted: &[u16], start: usize) -> Option<us
 
 /// Moves an endpoint to `target`, a UTF-16 offset into the field's text, with `by(n)`, which moves
 /// it `n` characters and says how many it moved, reading where it is with `at`. Chromium's
-/// characters aren't its text's: a step can pass a list's bullet, or stop short of a line break,
-/// so each try moves by how far the endpoint still is, until it's there. False when a try moves
-/// it nowhere, or it isn't there after [`MAX_STEPS`] tries.
+/// characters aren't its text's: a step can pass a list's bullet, a list item's number or an emoji
+/// of several units, or stop short of a line break. Each try moves by how far the endpoint still
+/// is, in units, as if a step were one. Once tries have rested both short of the target and past
+/// it, the next stays between the nearest of each, halving the gap whenever a try didn't, so
+/// steps of several units can't send it back and forth over the target. False when a try moves
+/// it nowhere, when no step rests at the target (the nearest on each side are one step apart, as
+/// on either side of a bullet), or it isn't there after [`MAX_STEPS`] tries.
 pub fn step_to(target: usize, mut at: impl FnMut() -> Option<usize>, mut by: impl FnMut(i32) -> Option<i32>) -> bool {
+    let target = target as i64;
+    // Steps moved so far, and the nearest steps known to rest short of the target and past it.
+    let mut steps: i64 = 0;
+    let (mut short, mut past): (Option<i64>, Option<i64>) = (None, None);
+    let mut gap = None;
     for _ in 0..MAX_STEPS {
         let Some(now) = at() else { return false };
+        let now = now as i64;
         if now == target {
             return true;
         }
-        let Ok(distance) = i32::try_from(target as i64 - now as i64) else { return false };
-        if by(distance).is_none_or(|moved| moved == 0) {
-            return false;
+        if now < target {
+            short = Some(short.map_or(steps, |s| s.max(steps)));
+        } else {
+            past = Some(past.map_or(steps, |p| p.min(steps)));
         }
+        let guess = steps + (target - now);
+        let next = match (short, past) {
+            (Some(short), Some(past)) => {
+                let width = past - short;
+                if width <= 1 {
+                    return false;
+                }
+                let halved = gap.is_none_or(|before| width * 2 <= before);
+                gap = Some(width);
+                if halved && short < guess && guess < past { guess } else { short + width / 2 }
+            }
+            _ => guess,
+        };
+        let Ok(distance) = i32::try_from(next - steps) else { return false };
+        let Some(moved) = by(distance).filter(|moved| *moved != 0) else { return false };
+        steps += i64::from(moved);
     }
-    at() == Some(target)
+    at() == Some(target as usize)
 }
 
-/// How many tries [`step_to`] makes.
-const MAX_STEPS: usize = 8;
+/// How many tries [`step_to`] makes: enough to halve, every second try, a gap of tens of thousands of
+/// steps.
+const MAX_STEPS: usize = 32;
 
 /// The worker's state on Windows.
 pub mod system {
@@ -738,14 +768,29 @@ pub mod system {
             self.focused_element().is_ok_and(|now| self.same(&now, &stored.focused))
         }
 
+        /// The stored editor's text, while the stored element still has focus: Chromium's editor
+        /// goes on reporting its selection once focus has moved to another control in its window,
+        /// such as the address bar, where a paste would land.
         fn pattern(&self, token: u64) -> Result<IUIAutomationTextPattern, ReadError> {
             let stored = self.stored(token)?;
+            let now = self.focused_element()?;
+            if !self.same(&now, &stored.focused) {
+                return Err(ReadError::Gone);
+            }
             // SAFETY: a COM call on a live, reference-counted interface, on the thread that owns it.
             unsafe { stored.editor.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
                 .map_err(|_| ReadError::NoText)
         }
 
         fn select(&self, token: u64, start: usize, end: usize) -> Result<(), ReadError> {
+            let found = self.find(token, start, end)?;
+            // SAFETY: a COM call on a live, reference-counted interface, on the thread that owns it.
+            unsafe { found.Select() }.map_err(|_| ReadError::Failed("Select".into()))
+        }
+
+        /// A range of units `start..end` of the stored element's document, made by UI Automation
+        /// so it can be selected.
+        fn find(&self, token: u64, start: usize, end: usize) -> Result<IUIAutomationTextRange, ReadError> {
             let failed = |why: &str| ReadError::Failed(why.into());
             let pattern = self.pattern(token)?;
             // SAFETY: here and below, COM calls on live, reference-counted interfaces, on the thread
@@ -791,7 +836,7 @@ pub mod system {
                     for (endpoint, target, side) in
                         [(TextPatternRangeEndpoint_End, end, 1), (TextPatternRangeEndpoint_Start, start, 0)]
                     {
-                        let at = || offsets(&document, &range).map(|at| if side == 0 { at.0 } else { at.1 });
+                        let at = || offset(&document, &range, endpoint);
                         let by = |n: i32| unsafe { range.MoveEndpointByUnit(endpoint, TextUnit_Character, n) }.ok();
                         // An endpoint reached from outside the words can rest in the element before
                         // them, such as a list's bullet, where a selection can't start: one step
@@ -811,7 +856,7 @@ pub mod system {
                 // Offsets only: capture.log holds no text.
                 return Err(failed(&format!("the search found {at:?}, not {start}..{end}")));
             }
-            unsafe { found.Select() }.map_err(|_| failed("Select"))
+            Ok(found)
         }
 
         fn selection(&self, token: u64) -> Result<(usize, usize), ReadError> {
@@ -959,15 +1004,24 @@ pub mod system {
 
     /// UTF-16 offsets of a range's ends in the document.
     fn offsets(document: &IUIAutomationTextRange, range: &IUIAutomationTextRange) -> Option<(usize, usize)> {
+        let start = offset(document, range, TextPatternRangeEndpoint_Start)?;
+        let end = offset(document, range, TextPatternRangeEndpoint_End)?;
+        Some((start, end.max(start)))
+    }
+
+    /// The UTF-16 offset of one of a range's ends in the document, from one read of the text before
+    /// it.
+    fn offset(
+        document: &IUIAutomationTextRange,
+        range: &IUIAutomationTextRange,
+        end: TextPatternRangeEndpoint,
+    ) -> Option<usize> {
         // SAFETY: COM calls on live, reference-counted interfaces, on the thread that owns them.
-        let upto = |end: TextPatternRangeEndpoint| unsafe {
+        unsafe {
             let prefix = document.Clone().ok()?;
             prefix.MoveEndpointByRange(TextPatternRangeEndpoint_End, range, end).ok()?;
             text_of(&prefix).map(|t| t.len())
-        };
-        let start = upto(TextPatternRangeEndpoint_Start)?;
-        let end = upto(TextPatternRangeEndpoint_End)?;
-        Some((start, end.max(start)))
+        }
     }
 
     fn context(whole: &[u16], start: usize, end: usize) -> (Vec<u16>, Vec<u16>) {
@@ -1025,6 +1079,9 @@ pub mod system {
         }
         fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
             flatten(self.worker.call(limit, move |uia, _| uia.select(token, start, end)))
+        }
+        fn placeable(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
+            flatten(self.worker.call(limit, move |uia, _| uia.find(token, start, end).map(|_| ())))
         }
         fn selection(&self, token: u64, limit: Duration) -> Result<(usize, usize), ReadError> {
             flatten(self.worker.call(limit, move |uia, _| uia.selection(token)))
@@ -1112,6 +1169,51 @@ mod tests {
         assert!(!step("Notes\n•".encode_utf16().count()));
         // A field that won't move.
         assert!(!step_to(5, || Some(0), |_| Some(0)));
+    }
+
+    /// Steps `field` to each of `targets` in turn, from wherever the last left it, and the moves
+    /// each took.
+    fn step_each(field: &std::cell::RefCell<Steps>, targets: &[usize]) -> Vec<usize> {
+        targets
+            .iter()
+            .map(|&target| {
+                let moves = std::cell::Cell::new(0);
+                let reached = step_to(
+                    target,
+                    || Some(field.borrow().at),
+                    |n| {
+                        moves.set(moves.get() + 1);
+                        field.borrow_mut().by(n)
+                    },
+                );
+                assert!(reached, "{target} not reached: at {}", field.borrow().at);
+                assert_eq!(field.borrow().at, target);
+                moves.get()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_endpoint_is_stepped_past_steps_of_several_units_without_going_back_and_forth() {
+        let units = |text: &str| text.encode_utf16().count();
+        // A numbered list: each item's number is one step of four units. From the end of "a",
+        // a move of four characters passes "11. " and overshoots "b"; four back overshoots again.
+        let text = "10. a\n11. b\n12. c";
+        let field = std::cell::RefCell::new(Steps::new(text, &["10. ", "11. ", "12. "]));
+        let moves = step_each(&field, &[units("10. a"), units("10. a\n11. "), units("10. a\n11. b\n12. "), 0]);
+        assert!(moves.iter().all(|m| *m <= 3), "{moves:?}");
+        // The number's own units, where no step rests, aren't reached.
+        assert!(!step_to(units("10. a\n1"), || Some(field.borrow().at), |n| field.borrow_mut().by(n)));
+        // Emoji of two units each, one step apiece: between them, from either side.
+        let text = "a🎉🎉b";
+        let field = std::cell::RefCell::new(Steps::new(text, &["🎉"]));
+        step_each(&field, &[1, 3, 6, 3, 5, 1]);
+        // Far into a long run of emoji, in a few moves: each try guesses from how far it still is.
+        let text = format!("Brynlee {}{}", "🎉".repeat(3000), "x".repeat(3000));
+        let field = std::cell::RefCell::new(Steps::new(&text, &["🎉"]));
+        let moves =
+            step_each(&field, &[units("Brynlee ") + 2 * 1500, units(&text) - 1500, units("Brynlee ") + 2 * 2999]);
+        assert!(moves.iter().all(|m| *m <= 4), "{moves:?}");
     }
 
     #[test]

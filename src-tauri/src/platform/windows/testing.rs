@@ -204,6 +204,9 @@ pub enum Selecting {
     Yes,
     /// The field's search finds nothing.
     Refused,
+    /// The field's search finds nothing for the words that start at this unit, as Chromium's
+    /// stepping can't reach a place inside a list item's number.
+    RefusedAt(usize),
     /// The app selects the words and then moves the selection back to where it was.
     MovesBack,
 }
@@ -234,6 +237,8 @@ pub struct World {
     selecting: Mutex<Selecting>,
     /// Each selection the app was asked to make.
     selections: Mutex<Vec<(usize, usize)>>,
+    /// Each place the field was asked whether it could select, without selecting it.
+    placings: Mutex<Vec<(usize, usize)>>,
     refusing_focus: AtomicBool,
     elevated: AtomicBool,
     caret: AtomicBool,
@@ -299,6 +304,7 @@ impl World {
             read_back_after_paste: Mutex::new(None),
             selecting: Mutex::new(Selecting::Yes),
             selections: Mutex::default(),
+            placings: Mutex::default(),
             refusing_focus: AtomicBool::new(false),
             elevated: AtomicBool::new(false),
             caret: AtomicBool::new(true),
@@ -459,6 +465,16 @@ impl World {
     /// Each selection the app was asked to make, as UTF-16 units of the document.
     pub fn selections(&self) -> Vec<(usize, usize)> {
         self.selections.lock().unwrap().clone()
+    }
+
+    /// Each place the field was asked whether it could select, as UTF-16 units of the document.
+    pub fn placings(&self) -> Vec<(usize, usize)> {
+        self.placings.lock().unwrap().clone()
+    }
+
+    /// Focus moves to another control in the app's window, such as its address bar.
+    pub fn focus_another_control(&self) {
+        self.doc.lock().unwrap().element += 1;
     }
 
     /// Puts another app's private format on the clipboard beside the text and HTML.
@@ -708,6 +724,22 @@ impl World {
 /// How long an app that never answers takes: longer than any test runs.
 const HANG: Duration = Duration::from_secs(3600);
 
+impl World {
+    /// Whether the field's search finds units `start..end` of the stored element.
+    fn find(&self, token: u64, start: usize, end: usize) -> Result<(), ReadError> {
+        let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
+        let doc = self.doc.lock().unwrap();
+        if doc.element != stored.1 || end > doc.text.len() {
+            return Err(ReadError::Gone);
+        }
+        match *self.selecting.lock().unwrap() {
+            Selecting::Refused => Err(ReadError::Failed("not found".into())),
+            Selecting::RefusedAt(at) if at == start => Err(ReadError::Failed("not found".into())),
+            _ => Ok(()),
+        }
+    }
+}
+
 fn context(text: &[u16], start: usize, end: usize) -> (Vec<u16>, Vec<u16>) {
     (text[start.saturating_sub(CONTEXT)..start].to_vec(), text[end..(end + CONTEXT).min(text.len())].to_vec())
 }
@@ -789,18 +821,19 @@ impl Fields for World {
 
     fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
         self.call(limit, None)?;
-        let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
         self.selections.lock().unwrap().push((start, end));
-        let mut doc = self.doc.lock().unwrap();
-        if doc.element != stored.1 || end > doc.text.len() {
-            return Err(ReadError::Gone);
-        }
+        self.find(token, start, end)?;
         match *self.selecting.lock().unwrap() {
-            Selecting::Yes => doc.selection = (start, end),
-            Selecting::Refused => return Err(ReadError::Failed("not found".into())),
             Selecting::MovesBack => {}
+            _ => self.doc.lock().unwrap().selection = (start, end),
         }
         Ok(())
+    }
+
+    fn placeable(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
+        self.call(limit, None)?;
+        self.placings.lock().unwrap().push((start, end));
+        self.find(token, start, end)
     }
 
     fn selection(&self, token: u64, limit: Duration) -> Result<(usize, usize), ReadError> {

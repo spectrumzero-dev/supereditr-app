@@ -248,9 +248,9 @@ impl Display for OverMaximum {
     }
 }
 
-/// A proofread pasted change by change (Linux): `paste chromium: applied in place: 2 changes in 2
+/// A proofread pasted change by change (Linux and Windows): `paste chromium: applied in place: 2 changes in 2
 /// writes in 310 ms`.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct PastedInPlace<'a> {
     pub app: &'a str,
     pub changes: usize,
@@ -268,8 +268,8 @@ impl Display for PastedInPlace<'_> {
     }
 }
 
-/// A fix pasted over the whole selection rather than change by change (Linux).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// A fix pasted over the whole selection rather than change by change (Linux and Windows).
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct PastedWhole<'a> {
     pub app: &'a str,
     pub why: &'a dyn Display,
@@ -282,7 +282,7 @@ impl Display for PastedWhole<'_> {
 }
 
 /// A [`PastedWhole`] reason: applying the changes one by one takes more writes than are made.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct TooManyWrites {
     pub changes: usize,
     pub writes: usize,
@@ -295,8 +295,8 @@ impl Display for TooManyWrites {
     }
 }
 
-/// How a pasted fix carries its formatting (Linux).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// How a pasted fix carries its formatting (Linux and Windows).
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub struct PastedFormatting<'a> {
     pub app: &'a str,
     pub html: bool,

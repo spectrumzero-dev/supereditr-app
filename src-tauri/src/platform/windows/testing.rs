@@ -39,7 +39,66 @@ pub fn field(text: &str) -> Field {
         after: Vec::new(),
         bounds: Some(PxRect { left: 200, top: 300, right: 260, bottom: 320 }),
         element_bounds: None,
+        rich: None,
+        runs: Vec::new(),
     }
+}
+
+/// A field in a web page holding `elements`, all of it selected, with the formatting the elements
+/// give it.
+pub fn formatted_field(elements: &[super::formatting::Element]) -> Field {
+    let read = super::formatting::rich_of(elements);
+    let mut field = field(&read.text);
+    field.framework = "Chrome".into();
+    field.rich = Some(read.root);
+    field.runs = read.runs;
+    field
+}
+
+/// Text in a web field, drawn bold when `bold`.
+pub fn web_text(text: &str, bold: bool) -> super::formatting::Element {
+    use super::formatting::{Content, Element, Leaf, Style, TEXT};
+    let style = Style { bold, ..Style::default() };
+    Element {
+        control_type: TEXT,
+        content: Content::Text(Leaf { text: text.into(), offset: 0, style }),
+        ..Element::default()
+    }
+}
+
+/// An element of a web field holding `children`: `control_type` with Chromium's `role` for it.
+pub fn web_element(
+    control_type: i32,
+    role: &str,
+    children: Vec<super::formatting::Element>,
+) -> super::formatting::Element {
+    use super::formatting::{Content, Element};
+    Element { control_type, role: role.into(), content: Content::Children(children), ..Element::default() }
+}
+
+/// A web field's paragraph with bold and a link in it, then a bulleted list:
+/// "Rhyan 👋🏽 said their going **today**. Kyndal have read [the notes](https://example.com/notes)."
+pub fn formatted_paragraph_and_list() -> Vec<super::formatting::Element> {
+    use super::formatting::{Element, HYPERLINK, LIST, LIST_ITEM};
+    let link = Element {
+        href: Some("https://example.com/notes".into()),
+        ..web_element(HYPERLINK, "link", vec![web_text("the notes", false)])
+    };
+    let item = |name: &str| web_element(LIST_ITEM, "listitem", vec![web_text("• ", false), web_text(name, false)]);
+    vec![
+        web_element(
+            50026,
+            "paragraph",
+            vec![
+                web_text("Rhyan 👋🏽 said their going ", false),
+                web_text("today", true),
+                web_text(". Kyndal have read ", false),
+                link,
+                web_text(".", false),
+            ],
+        ),
+        web_element(LIST, "list", vec![item("Apples"), item("Pears")]),
+    ]
 }
 
 type Stored = (u64, u64, (usize, usize));
@@ -50,6 +109,16 @@ struct Document {
     selection: (usize, usize),
     /// Which element has focus; a new one means focus moved.
     element: u64,
+}
+
+/// How the app answers a request to select words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selecting {
+    Yes,
+    /// The field's search finds nothing.
+    Refused,
+    /// The app selects the words and then moves the selection back to where it was.
+    MovesBack,
 }
 
 pub struct World {
@@ -70,6 +139,11 @@ pub struct World {
     /// The app takes this long to act on each copy key.
     copy_delay: Mutex<Option<Duration>>,
     paste_lands: AtomicBool,
+    /// Ctrl+V lands only for this many more pastes.
+    pastes_left: AtomicUsize,
+    selecting: Mutex<Selecting>,
+    /// Each selection the app was asked to make.
+    selections: Mutex<Vec<(usize, usize)>>,
     refusing_focus: AtomicBool,
     elevated: AtomicBool,
     caret: AtomicBool,
@@ -115,6 +189,9 @@ impl World {
             copying: Mutex::new(None),
             copy_delay: Mutex::new(None),
             paste_lands: AtomicBool::new(true),
+            pastes_left: AtomicUsize::new(usize::MAX),
+            selecting: Mutex::new(Selecting::Yes),
+            selections: Mutex::default(),
             refusing_focus: AtomicBool::new(false),
             elevated: AtomicBool::new(false),
             caret: AtomicBool::new(true),
@@ -184,6 +261,33 @@ impl World {
     pub fn pasting_late(self) -> Self {
         self.paste_lands.store(false, Ordering::SeqCst);
         self
+    }
+
+    /// Only the first `n` pastes land; later ones reach the app too late to verify.
+    pub fn landing_pastes(self, n: usize) -> Self {
+        self.pastes_left.store(n, Ordering::SeqCst);
+        self
+    }
+
+    pub fn selecting(self, how: Selecting) -> Self {
+        *self.selecting.lock().unwrap() = how;
+        self
+    }
+
+    /// Each selection the app was asked to make, as UTF-16 units of the document.
+    pub fn selections(&self) -> Vec<(usize, usize)> {
+        self.selections.lock().unwrap().clone()
+    }
+
+    /// Puts another app's private format on the clipboard beside the text and HTML.
+    pub fn with_private_clipboard_format(self, format: u32, data: &[u8]) -> Self {
+        self.clipboard.raw().put(format, data);
+        self
+    }
+
+    /// The clipboard's bytes in `format`.
+    pub fn clipboard_format(&self, format: u32) -> Option<Vec<u8>> {
+        self.clipboard.raw().get(format)
     }
 
     pub fn refusing_focus(self) -> Self {
@@ -303,7 +407,27 @@ impl World {
 
     pub fn replace(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
         self.clear_keys();
-        replace::replace(&self.services(), capture, text, replace::Clip::Restore, crate::platform::ReplaceMode::Apply)
+        replace::replace(
+            &self.services(),
+            capture,
+            text,
+            false,
+            replace::Clip::Restore,
+            crate::platform::ReplaceMode::Apply,
+        )
+    }
+
+    /// Applies `text` as a proofread of the capture.
+    pub fn proofread(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
+        self.clear_keys();
+        replace::replace(
+            &self.services(),
+            capture,
+            text,
+            true,
+            replace::Clip::Restore,
+            crate::platform::ReplaceMode::Apply,
+        )
     }
 
     pub fn quick_fix(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
@@ -317,6 +441,7 @@ impl World {
             &self.services(),
             capture,
             text,
+            false,
             replace::Clip::Restore,
             crate::platform::ReplaceMode::QuickFix(run),
         )
@@ -325,7 +450,14 @@ impl World {
     /// The user chose to replace without their clipboard put aside.
     pub fn replace_anyway(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
         self.clear_keys();
-        replace::replace(&self.services(), capture, text, replace::Clip::Leave, crate::platform::ReplaceMode::Apply)
+        replace::replace(
+            &self.services(),
+            capture,
+            text,
+            false,
+            replace::Clip::Leave,
+            crate::platform::ReplaceMode::Apply,
+        )
     }
 
     /// The app that put the clipboard's text there takes `wait` to render it.
@@ -452,6 +584,30 @@ impl Fields for World {
         let stored = *self.stored.lock().unwrap();
         self.app_in_front() && stored.is_some_and(|s| s.0 == token && s.1 == self.doc.lock().unwrap().element)
     }
+
+    fn select(&self, token: u64, start: usize, end: usize, _limit: Duration) -> Result<(), ReadError> {
+        let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
+        self.selections.lock().unwrap().push((start, end));
+        let mut doc = self.doc.lock().unwrap();
+        if doc.element != stored.1 || end > doc.text.len() {
+            return Err(ReadError::Gone);
+        }
+        match *self.selecting.lock().unwrap() {
+            Selecting::Yes => doc.selection = (start, end),
+            Selecting::Refused => return Err(ReadError::Failed("not found".into())),
+            Selecting::MovesBack => {}
+        }
+        Ok(())
+    }
+
+    fn selection(&self, token: u64, _limit: Duration) -> Result<(usize, usize), ReadError> {
+        let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
+        let doc = self.doc.lock().unwrap();
+        if doc.element != stored.1 {
+            return Err(ReadError::Gone);
+        }
+        Ok(doc.selection)
+    }
 }
 
 impl Desktop for World {
@@ -509,9 +665,9 @@ impl Desktop for World {
                 }
             }
             Key::V => {
-                if self.paste_lands.load(Ordering::SeqCst)
-                    && let Some(text) = self.clipboard.raw().text()
-                {
+                let lands = self.paste_lands.load(Ordering::SeqCst)
+                    && self.pastes_left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+                if lands && let Some(text) = self.clipboard.raw().text() {
                     let mut doc = self.doc.lock().unwrap();
                     let (start, end) = doc.selection;
                     let pasted: Vec<u16> = text.replace("\r\n", "\n").encode_utf16().collect();

@@ -126,6 +126,40 @@ function Clip-Text {
   for ($i = 0; $i -lt 20; $i++) { try { return [Windows.Forms.Clipboard]::GetText() } catch { Start-Sleep -Milliseconds 100 } }
   '(clipboard unreadable)'
 }
+# A copy with three formats, as a browser's or an editor's is: text, HTML Format (CF_HTML, its offsets
+# counted in UTF-8 bytes) and a format of the copying app's own.
+function Clip-SetRich($text) {
+  $fragment = "<b>$([Net.WebUtility]::HtmlEncode($text))</b>"
+  $head = 'Version:0.9{0}StartHTML:{1:D10}{0}EndHTML:{2:D10}{0}StartFragment:{3:D10}{0}EndFragment:{4:D10}{0}'
+  $start = "<html><body><!--StartFragment-->"; $end = "<!--EndFragment--></body></html>"
+  $length = ($head -f "`r`n", 0, 0, 0, 0).Length
+  $utf8 = [Text.Encoding]::UTF8
+  $from = $length + $start.Length; $to = $from + $utf8.GetByteCount($fragment)
+  $html = ($head -f "`r`n", $length, ($to + $end.Length), $from, $to) + $start + $fragment + $end
+  $data = New-Object Windows.Forms.DataObject
+  $data.SetData([Windows.Forms.DataFormats]::UnicodeText, $text)
+  $data.SetData('HTML Format', [IO.MemoryStream]::new($utf8.GetBytes($html + [char]0)))
+  $data.SetData('SuperEditr smoke private', [IO.MemoryStream]::new($utf8.GetBytes("Kyndal's private data for $text")))
+  for ($i = 0; $i -lt 20; $i++) { try { [Windows.Forms.Clipboard]::SetDataObject($data, $true); return } catch { Start-Sleep -Milliseconds 100 } }
+  Note "couldn't set the clipboard"
+}
+# The formats Clip-SetRich puts on the clipboard, each with a hash of its contents, for comparing a
+# clipboard before and after. Formats Windows makes from others (CF_TEXT, CF_LOCALE) are left out.
+function Clip-Digest {
+  for ($i = 0; $i -lt 20; $i++) {
+    try {
+      $data = [Windows.Forms.Clipboard]::GetDataObject()
+      $parts = foreach ($format in @('UnicodeText', 'HTML Format', 'SuperEditr smoke private')) {
+        if (-not $data.GetDataPresent($format, $false)) { "$format absent"; continue }
+        $value = $data.GetData($format, $false)
+        $bytes = if ($value -is [IO.MemoryStream]) { $value.ToArray() } else { [Text.Encoding]::UTF8.GetBytes("$value") }
+        "$format=$([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Substring(0, 11))"
+      }
+      return ($parts -join ' ')
+    } catch { Start-Sleep -Milliseconds 100 }
+  }
+  '(clipboard unreadable)'
+}
 
 # Windows and UI Automation ------------------------------------------------------------------
 
@@ -689,6 +723,7 @@ function Browser-Case($name, $exe, $process, $image, $port) {
     Check "$name ${id}: the clipboard is put back" ((Clip-Text) -eq $clip) (Clip-Text)
     Shot "$name-$id-applied"
   }
+  if ($name -eq 'Edge') { Formats-Case $w $image }
   # Refused: a password field. Nothing is read, so the panel says why and the clipboard stays.
   Clip-Set 'Rhyan copied this.'
   $mark = Log-Mark
@@ -703,6 +738,43 @@ function Browser-Case($name, $exe, $process, $image, $port) {
   Check "$name password: the clipboard is untouched" ((Clip-Text) -eq 'Rhyan copied this.') (Clip-Text)
   Close-App $process
   End-Case
+}
+
+# The formats document: a heading, bold, italics, a link, code, lists, a quote, a code block and a
+# line break, with typos (tests/ui/composers).
+# - "steps": a proofread of five changes away from the edges of the link, bold and code, two of them
+#   in the quote, is pasted change by change over only the words it fixes, so every editor keeps
+#   every structure, whatever it does with pasted HTML.
+# - "formats": one fix is a comma right after the link, where editors differ in whether pasted text
+#   joins the link, so the fix replaces the whole selection, with its formatting as HTML.
+# The clipboard holds text, HTML and a private format beforehand, and all three come back.
+function Formats-Case($w, $image) {
+  $img = [regex]::Escape($image)
+  foreach ($id in @('steps-div', 'steps-tiptap', 'steps-lexical', 'formats-tiptap', 'formats-lexical')) {
+    Clip-SetRich "Brynlee's copy before $id."
+    $before = Clip-Digest
+    $mark = Log-Mark
+    Review "Edge $id" $image "edge-$id" -beforeReview {
+      Select-BrowserField $w "Edge $id" $id | Out-Null
+      $script:Structure = (Cdp "document.getElementById('$id-state').textContent") -replace '; text=.*$', ''
+    }
+    $structure = $script:Structure
+    Check "Edge ${id}: Alt+Enter applies, verified" ($script:Result -match ': applied') $script:Result
+    $how = (Log-Since $mark | Where-Object { $_ -match " paste ${img}: " } | ForEach-Object { Bare $_ }) -join '; '
+    if ($id -like 'steps-*') {
+      Check "Edge ${id}: the proofread is applied in place" ($how -match 'applied in place: 5 changes in \d writes') $how
+    } else {
+      Check "Edge ${id}: the whole selection is replaced, with its formatting as HTML" ($how -match 'the whole selection: ' -and $how -match 'goes as HTML') $how
+    }
+    $state = Cdp "document.getElementById('$id-state').textContent"
+    $fixed = if ($id -like 'steps-*') { 'fixed the .*Second step.*really good news for the team' } else { 'fixed the .*Second step.*really good news' }
+    Check "Edge ${id}: the fixes land" ("$state" -match $fixed -and "$state" -notmatch 'you you') (Flat $state 520)
+    Check "Edge ${id}: every structure is kept" ((("$state") -replace '; text=.*$', '') -eq $structure) "was $structure; is $(("$state") -replace '; text=.*$', '')"
+    Start-Sleep -Milliseconds 300
+    $after = Clip-Digest
+    Check "Edge ${id}: the clipboard is put back with every format" ($after -eq $before -and $before -notmatch 'absent') "before: $before; after: $after"
+    Shot "edge-$id-applied"
+  }
 }
 
 function Terminal-Case {

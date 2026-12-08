@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use supereditr_core::rich;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallError {
@@ -197,6 +198,12 @@ pub struct Field {
     pub after: Vec<u16>,
     pub bounds: Option<PxRect>,
     pub element_bounds: Option<PxRect>,
+    /// What is formatted how in `text`, for a web field whose elements read as `text` exactly
+    /// ([`super::formatting`]): headings, lists, quotes, links, bold, italics and code.
+    pub rich: Option<rich::Node>,
+    /// Where each stretch of `text` is held: characters of the text of one leaf element, numbered
+    /// in order. A proofread applied in place finds the words it changes by them.
+    pub runs: Vec<rich::Run>,
 }
 
 /// Units of text kept on each side of a selection, to tell two identical sentences apart.
@@ -246,19 +253,49 @@ pub trait Fields: Send + Sync {
     fn document(&self, token: u64, limit: Duration) -> Result<Vec<u16>, ReadError>;
     /// Whether the stored element has keyboard focus again.
     fn focused_is(&self, token: u64, limit: Duration) -> bool;
+    /// Selects units `start..end` of the stored element's document, found by its own search for
+    /// the text there, so the selection is where UI Automation counts those units to be.
+    fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError>;
+    /// The stored element's selection now, as units of its document, when one range is selected.
+    fn selection(&self, token: u64, limit: Duration) -> Result<(usize, usize), ReadError>;
+}
+
+/// How many times `wanted` occurs in `whole` before `start`, as a search from the start that goes
+/// on past each match finds them, when the next match it finds is at `start`. None when it isn't:
+/// a search would never stop there. Offsets are UTF-16 units.
+pub fn earlier_matches(whole: &[u16], wanted: &[u16], start: usize) -> Option<usize> {
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut from = 0;
+    let mut count = 0;
+    while let Some(at) = whole.get(from..)?.windows(wanted.len()).position(|w| w == wanted) {
+        let at = from + at;
+        if at == start {
+            return Some(count);
+        }
+        if at > start {
+            return None;
+        }
+        count += 1;
+        from = at + wanted.len();
+    }
+    None
 }
 
 /// The worker's state on Windows.
 pub mod system {
-    use super::{CONTEXT, CallError, Field, Fields, PxRect, ReadError, Recheck, Worker};
-    use std::time::Duration;
+    use super::super::formatting::{self, Content, Element, Leaf, Style};
+    use super::{CONTEXT, CallError, Field, Fields, PxRect, ReadError, Recheck, Worker, earlier_matches};
+    use std::time::{Duration, Instant};
     use windows::Win32::System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     };
     use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
+    use windows::Win32::System::Variant::{VARIANT, VT_BSTR};
     use windows::Win32::UI::Accessibility::*;
     use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
-    use windows::core::Interface;
+    use windows::core::{BSTR, Interface};
 
     /// UI Automation's per-hop timeouts.
     const TIMEOUT_MS: u32 = 2000;
@@ -269,6 +306,12 @@ pub mod system {
     const ROOT_PARENTS: usize = 40;
     /// The longest document read whole.
     const MAX_TEXT: i32 = 4_000_000;
+    /// How long reading a web field's formatting may take, and how many elements it may visit.
+    /// Past either, the selection is read without its formatting.
+    const FORMATTING_TIME: Duration = Duration::from_millis(400);
+    const FORMATTING_ELEMENTS: usize = 600;
+    /// The most matches of the words to fix a search passes before reaching theirs.
+    const MAX_SEARCHES: usize = 200;
 
     struct Stored {
         token: u64,
@@ -280,7 +323,29 @@ pub mod system {
     pub struct Uia {
         automation: IUIAutomation,
         walker: Option<IUIAutomationTreeWalker>,
+        /// Every element, for a web field's formatting: Chromium leaves a paragraph's text out of
+        /// the control view.
+        raw_walker: Option<IUIAutomationTreeWalker>,
         stored: Option<Stored>,
+    }
+
+    /// What reading a field's formatting may still spend.
+    struct Budget {
+        until: Instant,
+        elements: usize,
+    }
+
+    impl Budget {
+        fn spend(&mut self) -> Option<()> {
+            self.elements = self.elements.checked_sub(1)?;
+            (Instant::now() < self.until).then_some(())
+        }
+    }
+
+    /// The text a VT_BSTR variant holds.
+    fn variant_text(value: &VARIANT) -> Option<String> {
+        // SAFETY: a VT_BSTR variant holds a BSTR in `bstrVal`, which lives as long as the variant.
+        (value.vt() == VT_BSTR).then(|| unsafe { value.Anonymous.Anonymous.Anonymous.bstrVal.to_string() })
     }
 
     impl Uia {
@@ -295,7 +360,8 @@ pub mod system {
                     let _ = timeouts.SetTransactionTimeout(TIMEOUT_MS);
                 }
                 let walker = automation.ControlViewWalker().ok();
-                Some(Uia { automation, walker, stored: None })
+                let raw_walker = automation.RawViewWalker().ok();
+                Some(Uia { automation, walker, raw_walker, stored: None })
             }
         }
 
@@ -470,6 +536,12 @@ pub mod system {
                 )
             };
             let (control_type, class, framework, name) = element(&focused);
+            // A web field's formatting, which a fix keeps: read only where the selection has text.
+            let formatting = match framework.eq_ignore_ascii_case("Chrome") && !text.is_empty() {
+                true => self.formatting(&pattern, &editor, &range, &String::from_utf16_lossy(&text)),
+                false => None,
+            };
+            let (rich, runs) = formatting.map_or((None, Vec::new()), |read| (Some(read.root), read.runs));
             let field = Field {
                 token,
                 pid: unsafe { focused.CurrentProcessId() }.unwrap_or(0) as u32,
@@ -493,6 +565,8 @@ pub mod system {
                     .ok()
                     .map(|r| PxRect { left: r.left, top: r.top, right: r.right, bottom: r.bottom })
                     .filter(|r| !r.is_empty()),
+                rich,
+                runs,
             };
             self.stored = Some(Stored { token, focused, editor, range });
             Ok(field)
@@ -550,6 +624,175 @@ pub mod system {
         fn focused_is(&self, token: u64) -> bool {
             let Ok(stored) = self.stored(token) else { return false };
             self.focused_element().is_ok_and(|now| self.same(&now, &stored.focused))
+        }
+
+        fn pattern(&self, token: u64) -> Result<IUIAutomationTextPattern, ReadError> {
+            let stored = self.stored(token)?;
+            // SAFETY: a COM call on a live, reference-counted interface, on the thread that owns it.
+            unsafe { stored.editor.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) }
+                .map_err(|_| ReadError::NoText)
+        }
+
+        fn select(&self, token: u64, start: usize, end: usize) -> Result<(), ReadError> {
+            let failed = |why: &str| ReadError::Failed(why.into());
+            let pattern = self.pattern(token)?;
+            // SAFETY: here and below, COM calls on live, reference-counted interfaces, on the thread
+            // that owns them.
+            let document = unsafe { pattern.DocumentRange() }.map_err(|_| ReadError::NoText)?;
+            let whole = text_of(&document).ok_or(ReadError::NoText)?;
+            let wanted = whole.get(start..end).filter(|w| !w.is_empty()).ok_or_else(|| failed("no such text"))?;
+            // UI Automation selects only ranges it made, so the field's own search finds the words,
+            // passing the same words earlier in the document.
+            let earlier = earlier_matches(&whole, wanted, start).filter(|n| *n < MAX_SEARCHES);
+            let earlier = earlier.ok_or_else(|| failed("the words to fix can't be searched for"))?;
+            let text = BSTR::from_wide(wanted);
+            let scope = unsafe { document.Clone() }.map_err(|_| failed("Clone"))?;
+            let mut found = None;
+            for _ in 0..=earlier {
+                let hit = unsafe { scope.FindText(&text, false, false) }.map_err(|_| failed("not found"))?;
+                unsafe {
+                    scope.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &hit, TextPatternRangeEndpoint_End)
+                }
+                .map_err(|_| failed("MoveEndpointByRange"))?;
+                found = Some(hit);
+            }
+            let found = found.ok_or_else(|| failed("not found"))?;
+            if offsets(&document, &found) != Some((start, end)) {
+                return Err(failed("the search found other words"));
+            }
+            unsafe { found.Select() }.map_err(|_| failed("Select"))
+        }
+
+        fn selection(&self, token: u64) -> Result<(usize, usize), ReadError> {
+            let pattern = self.pattern(token)?;
+            // SAFETY: COM calls on live, reference-counted interfaces, on the thread that owns them.
+            let selection = unsafe { pattern.GetSelection() }.map_err(|_| ReadError::NoText)?;
+            if unsafe { selection.Length() }.unwrap_or(0) != 1 {
+                return Err(ReadError::NoText);
+            }
+            let range = unsafe { selection.GetElement(0) }.map_err(|_| ReadError::NoText)?;
+            let document = unsafe { pattern.DocumentRange() }.map_err(|_| ReadError::NoText)?;
+            offsets(&document, &range).ok_or(ReadError::NoText)
+        }
+
+        /// The formatting of `selection`, `selected`, in `editor`'s web field, from the elements
+        /// that overlap it. None when they can't all be read in time, or don't read as `selected`.
+        fn formatting(
+            &self,
+            pattern: &IUIAutomationTextPattern,
+            editor: &IUIAutomationElement,
+            selection: &IUIAutomationTextRange,
+            selected: &str,
+        ) -> Option<supereditr_core::rich::Rich> {
+            let started = Instant::now();
+            let mut budget = Budget { until: started + FORMATTING_TIME, elements: FORMATTING_ELEMENTS };
+            let elements = self.walk(pattern, editor, selection, &mut budget);
+            let read = elements.as_deref().and_then(|elements| formatting::rich(selected, elements));
+            super::super::trace(format_args!(
+                "formatting: {} in {:?}",
+                match (&elements, &read) {
+                    (None, _) => "not read: the field has too many elements to read in time".to_string(),
+                    (Some(elements), None) =>
+                        format!("not used: {} elements don't read as the selection", elements.len()),
+                    (Some(_), Some(read)) => format!(
+                        "read, {}",
+                        if read.root.formatted(&read.text) { "formatted" } else { "plain paragraphs" }
+                    ),
+                },
+                started.elapsed()
+            ));
+            read
+        }
+
+        /// The children of `parent` that overlap `selection`, each with its own.
+        fn walk(
+            &self,
+            pattern: &IUIAutomationTextPattern,
+            parent: &IUIAutomationElement,
+            selection: &IUIAutomationTextRange,
+            budget: &mut Budget,
+        ) -> Option<Vec<Element>> {
+            let walker = self.raw_walker.as_ref()?;
+            let compare =
+                |range: &IUIAutomationTextRange, end: TextPatternRangeEndpoint, other: TextPatternRangeEndpoint| {
+                    // SAFETY: a COM call on live, reference-counted interfaces, on the thread that owns them.
+                    unsafe { range.CompareEndpoints(end, selection, other) }.ok()
+                };
+            let (start, end) = (TextPatternRangeEndpoint_Start, TextPatternRangeEndpoint_End);
+            let mut out = Vec::new();
+            // SAFETY: here and below, COM calls on live, reference-counted interfaces, on the thread
+            // that owns them.
+            let mut next = unsafe { walker.GetFirstChildElement(parent) }.ok();
+            while let Some(element) = next {
+                budget.spend()?;
+                next = unsafe { walker.GetNextSiblingElement(&element) }.ok();
+                let Ok(range) = (unsafe { pattern.RangeFromChild(&element) }) else { continue };
+                // Past the selection's end, as every later sibling is.
+                if compare(&range, start, end)? >= 0 {
+                    break;
+                }
+                if compare(&range, end, start)? <= 0 {
+                    continue;
+                }
+                let has_children = unsafe { walker.GetFirstChildElement(&element) }.is_ok();
+                let content = if has_children {
+                    Content::Children(self.walk(pattern, &element, selection, budget)?)
+                } else {
+                    let inside = unsafe { range.Clone() }.ok()?;
+                    let mut offset = 0;
+                    if compare(&range, start, start)? < 0 {
+                        let before = unsafe { range.Clone() }.ok()?;
+                        unsafe { before.MoveEndpointByRange(end, selection, start) }.ok()?;
+                        offset = String::from_utf16_lossy(&text_of(&before)?).chars().count();
+                        unsafe { inside.MoveEndpointByRange(start, selection, start) }.ok()?;
+                    }
+                    if compare(&range, end, end)? > 0 {
+                        unsafe { inside.MoveEndpointByRange(end, selection, end) }.ok()?;
+                    }
+                    let text = String::from_utf16_lossy(&text_of(&inside)?);
+                    Content::Text(Leaf { text, offset, style: self.style(&inside) })
+                };
+                let control_type = unsafe { element.CurrentControlType() }.map(|c| c.0).unwrap_or(0);
+                let lower =
+                    |text: windows::core::Result<BSTR>| text.map(|t| t.to_string().to_lowercase()).unwrap_or_default();
+                let heading = unsafe { element.GetCurrentPropertyValue(UIA_HeadingLevelPropertyId) }
+                    .ok()
+                    .and_then(|value| i32::try_from(&value).ok())
+                    .and_then(formatting::heading_level);
+                let href = (control_type == formatting::HYPERLINK)
+                    .then(|| unsafe {
+                        element
+                            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                            .and_then(|value| value.CurrentValue())
+                    })
+                    .and_then(Result::ok)
+                    .map(|href| href.to_string())
+                    .filter(|href| !href.is_empty());
+                out.push(Element {
+                    control_type,
+                    role: lower(unsafe { element.CurrentAriaRole() }),
+                    localized: lower(unsafe { element.CurrentLocalizedControlType() }),
+                    heading,
+                    href,
+                    content,
+                });
+            }
+            Some(out)
+        }
+
+        /// How the text in `range` is drawn. A value that's mixed or not supported counts as not.
+        fn style(&self, range: &IUIAutomationTextRange) -> Style {
+            // SAFETY: a COM call on a live, reference-counted interface, on the thread that owns it.
+            let value = |id| unsafe { range.GetAttributeValue(id) }.ok();
+            let number = |id| value(id).and_then(|v| i32::try_from(&v).ok());
+            Style {
+                bold: number(UIA_FontWeightAttributeId).is_some_and(formatting::bold),
+                italic: value(UIA_IsItalicAttributeId).and_then(|v| bool::try_from(&v).ok()).unwrap_or(false),
+                strike: number(UIA_StrikethroughStyleAttributeId).is_some_and(|style| style != 0),
+                code: value(UIA_FontNameAttributeId)
+                    .and_then(|v| variant_text(&v))
+                    .is_some_and(|f| formatting::monospace(&f)),
+            }
         }
     }
 
@@ -624,6 +867,12 @@ pub mod system {
         fn focused_is(&self, token: u64, limit: Duration) -> bool {
             self.worker.call(limit, move |uia, _| uia.focused_is(token)).unwrap_or(false)
         }
+        fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
+            flatten(self.worker.call(limit, move |uia, _| uia.select(token, start, end)))
+        }
+        fn selection(&self, token: u64, limit: Duration) -> Result<(usize, usize), ReadError> {
+            flatten(self.worker.call(limit, move |uia, _| uia.selection(token)))
+        }
     }
 }
 
@@ -640,6 +889,23 @@ mod tests {
 
     fn worker(calls: Arc<AtomicUsize>, stuck_after: Duration) -> Worker<Fake> {
         Worker::new(move || Some(Fake { calls: calls.clone() }), stuck_after)
+    }
+
+    #[test]
+    fn a_search_counts_the_same_words_before_the_ones_to_select() {
+        let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+        let whole = units("Kyndal sent teh report. Kyndal sent teh report.");
+        let teh = units("teh");
+        assert_eq!(earlier_matches(&whole, &teh, 12), Some(0));
+        assert_eq!(earlier_matches(&whole, &teh, 36), Some(1));
+        assert_eq!(earlier_matches(&whole, &teh, 13), None, "a search never stops there");
+        // Overlapping matches: a search goes on past each, so "aa" in "aaa" is at 0 only.
+        assert_eq!(earlier_matches(&units("aaaa"), &units("aa"), 2), Some(1));
+        assert_eq!(earlier_matches(&units("aaaa"), &units("aa"), 1), None);
+        assert_eq!(earlier_matches(&whole, &[], 0), None);
+        // Past emoji, in UTF-16 units.
+        let whole = units("👋🏽 teh, teh");
+        assert_eq!(earlier_matches(&whole, &teh, "👋🏽 teh, ".encode_utf16().count()), Some(1));
     }
 
     #[test]

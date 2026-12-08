@@ -2230,8 +2230,24 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
                 AXUIElementSetAttributeValue(element, flag as CFString, kCFBooleanTrue)
             }
         }
-        pump(3)
-        checkMovedSelection("Chrome's text box", word: "tommorow", fix: "tomorrow", screenshotTo: outDir + "/moved-selection-chrome.png")
+        pump(2)
+        // As in 6c, one review closed straight away makes sure the tree is there; then wait until the
+        // text box is in it.
+        _ = selectAll()
+        press(keyE, .maskCommand)
+        pump(0.1)
+        press(keyE, .maskCommand)
+        if waitFor(10, { overlay() }) != nil {
+            press(keyEscape)
+            _ = waitFor(3) { overlay() == nil ? true : nil }
+        }
+        let inTree = waitFor(15) { () -> Bool? in
+            (focusedElement().flatMap { attribute($0, kAXValueAttribute) as? String })?.contains("tommorow") == true ? true : nil
+        }
+        check(inTree != nil, "Chrome's text box is in its Accessibility tree", "no focused field holding the text within 15 s")
+        if inTree != nil {
+            checkMovedSelection("Chrome's text box", word: "tommorow", fix: "tomorrow", screenshotTo: outDir + "/moved-selection-chrome.png")
+        }
     }
     quitOpened(chrome)
 }

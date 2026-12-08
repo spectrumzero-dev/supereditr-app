@@ -207,6 +207,9 @@ fn written(id: &str) -> String {
         "webview-made-again" => WebviewMadeAgain { window: "overlay", took: ms(850) }.to_string(),
         "hotkey-pressed" => HotkeyPressed { id: 1, action: &Some(Action::Review) }.to_string(),
         "keyboard-hook-installed-again" => KeyboardHookInstalled { again: true }.to_string(),
+        "selection-reports-started" => {
+            SelectionReportsStarted { took: Duration::from_millis(143), refusals: 0 }.to_string()
+        }
         other => panic!("tests/contracts/log-lines.json lists {other}, which these tests don't write"),
     }
 }

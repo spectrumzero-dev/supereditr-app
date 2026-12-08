@@ -490,6 +490,14 @@
       "matched_by": [
         { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "keyboard hook installed again" }
       ]
+    },
+    {
+      "id": "selection-reports-started",
+      "writer": "SelectionReportsStarted",
+      "text": "automatic: UI Automation reports selections (registered in 143ms, after 0 refusals)",
+      "matched_by": [
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "automatic: UI Automation reports selections" }
+      ]
     }
   ]
 }

@@ -443,5 +443,21 @@ impl Display for KeyboardHookInstalled {
     }
 }
 
+/// Windows's selection watcher registered for UI Automation's selection reports, after `refusals`
+/// failed attempts: `automatic: UI Automation reports selections (registered in 143ms, after 0
+/// refusals)`. Automatic suggestions work from this line on.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct SelectionReportsStarted {
+    pub took: Duration,
+    pub refusals: u32,
+}
+
+impl Display for SelectionReportsStarted {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let Self { took, refusals } = self;
+        write!(f, "automatic: UI Automation reports selections (registered in {took:?}, after {refusals} refusals)")
+    }
+}
+
 #[cfg(test)]
 mod tests;

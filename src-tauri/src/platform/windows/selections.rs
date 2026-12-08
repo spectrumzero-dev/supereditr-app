@@ -16,6 +16,7 @@
 //! in front and are passed over: a selection there gets no automatic suggestion.
 
 use crate::platform::WatchEvent;
+use crate::platform::log_lines::SelectionReportsStarted;
 use crate::platform::selection_reports::{Held, Key, Retry, Selections};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -184,15 +185,13 @@ fn start_reports(sender: &Sender<Message>, retry: &mut Retry) -> Option<system::
         Ok(reports) => {
             let took = started.elapsed();
             let refusals = retry.agreed();
-            super::trace(format_args!(
-                "automatic: UI Automation reports selections (registered in {took:?}, after {refusals} refusals)"
-            ));
+            super::trace(format_args!("{}", SelectionReportsStarted { took, refusals }));
             Some(reports)
         }
         Err(why) => {
-            let wait = retry.refused(Instant::now());
+            let again_in = retry.refused(Instant::now());
             super::trace(format_args!(
-                "automatic: UI Automation wouldn't report selections ({why}); asking again in {wait:?}"
+                "automatic: UI Automation wouldn't report selections ({why}); asking again in {again_in:?}"
             ));
             None
         }

@@ -886,6 +886,13 @@ function Automatic-Shown($mark, $img) {
 }
 # The last automatic line since MARK, for a check's detail.
 function Automatic-Last($mark) { Bare (Log-Since $mark | Where-Object { $_ -match ' automatic' } | Select-Object -Last 1) }
+# Checks that SuperEditr, started again after MARK by Settings-Edit, has registered for selection
+# reports: Settings-Edit's fixed wait doesn't cover a slow start, and a selection made before this
+# line is one SuperEditr never hears of. WHAT names the step.
+function Automatic-Watching($mark, $what) {
+  $line = Wait-Log $mark 'automatic: UI Automation reports selections' 20
+  Check "${what}: SuperEditr watches selections again after starting" ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+}
 
 # Automatic suggestions: with the setting on, a selection alone shows a suggestion, read through UI
 # Automation, while the app keeps the keyboard; a key typed in the app or a click elsewhere hides it.
@@ -904,7 +911,9 @@ function Automatic-Case {
     # make no selection at all. Put the caret back at the start and leave the field.
     $cleared = Cdp "(() => { const f = document.getElementById('plain'); f.setSelectionRange(0, 0); f.blur(); return document.activeElement !== f && f.selectionStart === f.selectionEnd; })()"
     if ($cleared -isnot [bool] -or -not $cleared) { throw "Fixture precondition failed for Chrome plain. The page did not clear its selection ($cleared)." }
+    $mark = Log-Mark
     $before = Settings-Edit { param($j) $j | Add-Member -Force NoteProperty auto_popup $true }
+    Automatic-Watching $mark 'automatic suggestions on'
 
     # Notepad: select all, and press nothing more.
     $w = Notepad-Open $Sample
@@ -956,7 +965,9 @@ function Automatic-Case {
     Panel-Close
 
     # An excluded app shows nothing, and the log says it was skipped.
+    $mark = Log-Mark
     Settings-Edit { param($j) $j.excluded_apps = @($j.excluded_apps) + 'chrome.exe' } | Out-Null
+    Automatic-Watching $mark 'Chrome excluded'
     $mark = Log-Mark
     Select-BrowserField $chrome 'Chrome rich' 'rich' | Out-Null
     $line = Wait-Log $mark 'skipped: the app is excluded' 5

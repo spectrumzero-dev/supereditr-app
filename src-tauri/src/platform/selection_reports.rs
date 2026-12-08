@@ -148,6 +148,52 @@ impl Selections {
     }
 }
 
+/// How long the selection watcher waits before asking UI Automation again after it refused to
+/// report selections: [`RETRY_FIRST`], doubling with each refusal up to [`RETRY_MOST`].
+pub const RETRY_FIRST: Duration = Duration::from_millis(500);
+/// The longest wait between asks.
+pub const RETRY_MOST: Duration = Duration::from_secs(30);
+
+/// When to ask UI Automation again to report selections, while automatic suggestions are on and it
+/// has refused. A refusal right after SuperEditr starts would otherwise leave automatic suggestions
+/// silently off until the next start.
+#[derive(Debug, Default)]
+pub struct Retry {
+    /// Refusals since the last success.
+    refusals: u32,
+    at: Option<Instant>,
+}
+
+impl Retry {
+    /// UI Automation refused at `now`: the wait before the next ask.
+    pub fn refused(&mut self, now: Instant) -> Duration {
+        let wait = RETRY_FIRST.saturating_mul(1 << self.refusals.min(16)).min(RETRY_MOST);
+        self.refusals = self.refusals.saturating_add(1);
+        self.at = Some(now + wait);
+        wait
+    }
+
+    /// UI Automation agreed: how many refusals came before.
+    pub fn agreed(&mut self) -> u32 {
+        std::mem::take(self).refusals
+    }
+
+    /// Automatic suggestions were turned off: no more asks.
+    pub fn stop(&mut self) {
+        *self = Self::default();
+    }
+
+    /// When to ask next, if an ask is waiting.
+    pub fn at(&self) -> Option<Instant> {
+        self.at
+    }
+
+    /// Whether to ask now.
+    pub fn due(&self, now: Instant) -> bool {
+        self.at.is_some_and(|at| now >= at)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +314,27 @@ mod tests {
         selections.changed(start, NOTHING);
         assert_eq!(selections.due(start + SETTLE, NOTHING), review());
         assert_eq!(selections.changed(start + SETTLE * 2, BUTTON), Some(WatchEvent::Wait));
+    }
+
+    #[test]
+    fn a_refusal_is_asked_again_ever_less_often_until_it_works_or_stops() {
+        let mut retry = Retry::default();
+        let start = Instant::now();
+        assert_eq!(retry.at(), None, "nothing to ask before a refusal");
+        assert!(!retry.due(start));
+        assert_eq!(retry.refused(start), RETRY_FIRST);
+        assert!(!retry.due(start + RETRY_FIRST - STEP));
+        assert!(retry.due(start + RETRY_FIRST));
+        let waits: Vec<_> = (0..10).map(|_| retry.refused(start)).collect();
+        assert_eq!(waits[0], RETRY_FIRST * 2, "doubles");
+        assert_eq!(waits[1], RETRY_FIRST * 4);
+        assert_eq!(*waits.last().unwrap(), RETRY_MOST, "never waits longer than this");
+        assert_eq!(retry.at(), Some(start + RETRY_MOST));
+        assert_eq!(retry.agreed(), 11, "the refusals before it worked");
+        assert_eq!(retry.at(), None, "nothing more to ask");
+        assert_eq!(retry.refused(start), RETRY_FIRST, "a later refusal starts over");
+        retry.stop();
+        assert_eq!(retry.at(), None, "turned off: no more asks");
+        assert_eq!(retry.agreed(), 0);
     }
 }

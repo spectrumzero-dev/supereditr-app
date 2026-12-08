@@ -16,7 +16,7 @@
 //! in front and are passed over: a selection there gets no automatic suggestion.
 
 use crate::platform::WatchEvent;
-use crate::platform::selection_reports::{Held, Key, Selections};
+use crate::platform::selection_reports::{Held, Key, Retry, Selections};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Mutex, OnceLock};
@@ -124,8 +124,13 @@ fn run(messages: &Receiver<Message>, sender: &Sender<Message>, on_event: &impl F
     let own = super::own_pid();
     let mut selections = Selections::default();
     let mut reports: Option<system::Reports> = None;
+    let mut retry = Retry::default();
     loop {
-        let message = match selections.check_at(Instant::now()) {
+        let wake = match (selections.check_at(Instant::now()), retry.at()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let message = match wake {
             Some(at) => match messages.recv_timeout(at.saturating_duration_since(Instant::now())) {
                 Ok(message) => Some(message),
                 Err(RecvTimeoutError::Timeout) => None,
@@ -138,14 +143,12 @@ fn run(messages: &Receiver<Message>, sender: &Sender<Message>, on_event: &impl F
         };
         let watching = reports.is_some();
         match message {
-            Some(Message::Watch(true)) if !watching => {
-                reports = system::Reports::start(sender.clone());
-                if reports.is_none() {
-                    super::trace(format_args!("automatic: UI Automation wouldn't report selections"));
-                }
+            Some(Message::Watch(true)) if !watching && retry.at().is_none() => {
+                reports = start_reports(sender, &mut retry);
             }
             Some(Message::Watch(false)) => {
                 reports = None;
+                retry.stop();
                 selections.switched();
             }
             Some(Message::Switched) => selections.switched(),
@@ -164,8 +167,34 @@ fn run(messages: &Receiver<Message>, sender: &Sender<Message>, on_event: &impl F
             }
             _ => {}
         }
+        if reports.is_none() && retry.due(Instant::now()) && WATCHING.load(Ordering::Relaxed) {
+            reports = start_reports(sender, &mut retry);
+        }
         if let Some(event) = selections.due(Instant::now(), held()) {
             on_event(event);
+        }
+    }
+}
+
+/// Asks UI Automation to report selections. When it refuses, says why and when the watcher asks
+/// again (`retry`), so a refusal as SuperEditr starts doesn't leave automatic suggestions off.
+fn start_reports(sender: &Sender<Message>, retry: &mut Retry) -> Option<system::Reports> {
+    let started = Instant::now();
+    match system::Reports::start(sender.clone()) {
+        Ok(reports) => {
+            let took = started.elapsed();
+            let refusals = retry.agreed();
+            super::trace(format_args!(
+                "automatic: UI Automation reports selections (registered in {took:?}, after {refusals} refusals)"
+            ));
+            Some(reports)
+        }
+        Err(why) => {
+            let wait = retry.refused(Instant::now());
+            super::trace(format_args!(
+                "automatic: UI Automation wouldn't report selections ({why}); asking again in {wait:?}"
+            ));
+            None
         }
     }
 }
@@ -214,23 +243,26 @@ mod system {
     }
 
     impl Reports {
-        pub fn start(messages: Sender<Message>) -> Option<Self> {
+        /// Registers for selection reports, or says which step failed and how.
+        pub fn start(messages: Sender<Message>) -> Result<Self, String> {
+            let step = |what: &'static str| move |error: windows::core::Error| format!("{what}: {error}");
             // SAFETY: COM calls on the watcher's own thread, which joins the multithreaded
             // apartment first (joining it again is harmless); the objects made are reference-counted.
             unsafe {
-                CoInitializeEx(None, COINIT_MULTITHREADED).ok().ok()?;
-                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).ok()?;
+                CoInitializeEx(None, COINIT_MULTITHREADED).ok().map_err(step("joining COM"))?;
+                let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                    .map_err(step("creating the UI Automation client"))?;
                 if let Ok(timeouts) = automation.cast::<IUIAutomation2>() {
                     let _ = timeouts.SetConnectionTimeout(TIMEOUT_MS);
                     let _ = timeouts.SetTransactionTimeout(TIMEOUT_MS);
                 }
-                let root = automation.GetRootElement().ok()?;
+                let root = automation.GetRootElement().map_err(step("finding the desktop"))?;
                 // Each report carries its element's process and nothing else, and no connection to
                 // the element: the callback never calls into the app.
-                let cache = automation.CreateCacheRequest().ok()?;
-                cache.AddProperty(UIA_ProcessIdPropertyId).ok()?;
-                cache.SetTreeScope(TreeScope_Element).ok()?;
-                cache.SetAutomationElementMode(AutomationElementMode_None).ok()?;
+                let cache = automation.CreateCacheRequest().map_err(step("making the cache request"))?;
+                cache.AddProperty(UIA_ProcessIdPropertyId).map_err(step("caching the process"))?;
+                cache.SetTreeScope(TreeScope_Element).map_err(step("caching the process"))?;
+                cache.SetAutomationElementMode(AutomationElementMode_None).map_err(step("caching the process"))?;
                 let handler: IUIAutomationEventHandler = Handler { messages }.into();
                 automation
                     .AddAutomationEventHandler(
@@ -240,8 +272,8 @@ mod system {
                         &cache,
                         &handler,
                     )
-                    .ok()?;
-                Some(Reports { automation, root, handler })
+                    .map_err(step("adding the handler"))?;
+                Ok(Reports { automation, root, handler })
             }
         }
     }

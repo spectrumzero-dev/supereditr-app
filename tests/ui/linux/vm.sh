@@ -78,6 +78,19 @@ wait_panel() {
   return 1
 }
 
+# wait_shown SECONDS: milliseconds until the panel is shown, with or without keyboard focus (an
+# automatic suggestion leaves the keys with the app), or "none".
+wait_shown() {
+  local start end
+  start=$(now_ms) end=$(($(now_ms) + $1 * 1000))
+  while (($(now_ms) < end)); do
+    [ "$(d_panel | jq -r .shown)" = true ] && { echo $(($(now_ms) - start)); return 0; }
+    sleep 0.05
+  done
+  echo none
+  return 1
+}
+
 # wait_panel_text REGEX SECONDS prints the panel's text once it matches.
 wait_panel_text() {
   local end=$(($(now_ms) + $2 * 1000)) text

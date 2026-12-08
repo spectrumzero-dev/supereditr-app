@@ -279,6 +279,11 @@ impl ReviewState {
         self.session.as_ref().is_some_and(|s| s.keyboard)
     }
 
+    /// The automatic suggestion showing, which hasn't been given the keys: its number.
+    pub fn automatic_review(&self) -> Option<u64> {
+        self.session.as_ref().filter(|s| !s.keyboard).map(|s| s.id)
+    }
+
     /// The review showing is of exactly `text`.
     pub fn is_showing_text(&self, text: &str) -> bool {
         self.session.as_ref().is_some_and(|s| s.capture.text == text)
@@ -558,6 +563,9 @@ impl AppState {
 
     fn config_changed(&self, config: &Config) -> u64 {
         crate::platform::set_trace(config.diagnostic_log);
+        // Apps report selections to SuperEditr only while automatic suggestions are on.
+        #[cfg(target_os = "linux")]
+        crate::platform::watch_selections(config.auto_popup);
         // Any setting may change what a review would say: the AI, its model, the styles, the word
         // list. The next review asks afresh.
         self.last_review.forget();
@@ -866,8 +874,10 @@ mod tests {
         automatic.keyboard = false;
         review.begin(automatic);
         assert!(!review.keyboard_review_open());
+        assert_eq!(review.automatic_review(), Some(4));
         assert_eq!(review.take_keyboard(), Some(4));
         assert!(review.keyboard_review_open());
+        assert_eq!(review.automatic_review(), None, "it has the keys now");
         assert_eq!(review.take_keyboard(), None, "it has the keys already: the shortcut starts a new review");
     }
 

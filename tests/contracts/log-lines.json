@@ -273,7 +273,46 @@
       "writer": "Automatic",
       "text": "automatic: after ⌘A, skipped: the app is excluded in Settings",
       "matched_by": [
-        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "skipped: the app is excluded" }
+        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "skipped: the app is excluded" },
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "skipped: the app is excluded" }
+      ]
+    },
+    {
+      "id": "automatic-shown-gtk",
+      "writer": "Automatic",
+      "text": "automatic org.gnome.TextEditor: after selection change, shown",
+      "matched_by": [
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "automatic org.gnome.TextEditor: after selection change, " },
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "automatic org.gnome.TextEditor: after selection change, shown" }
+      ]
+    },
+    {
+      "id": "automatic-shown-chromium",
+      "writer": "Automatic",
+      "text": "automatic chromium: after selection change, shown",
+      "matched_by": [
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "automatic chromium: after selection change, " },
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "automatic chromium: after selection change, shown" },
+        {
+          "driver": "linux",
+          "file": "scripts/ui-smoke-linux.sh",
+          "kind": "regex",
+          "pattern": "automatic $2: after selection change, shown",
+          "vars": { "$2": "chromium" }
+        }
+      ]
+    },
+    {
+      "id": "automatic-password-field",
+      "writer": "Automatic",
+      "text": "automatic: after selection change, skipped: the selection couldn't be read (SuperEditr doesn’t read password fields.)",
+      "matched_by": [
+        {
+          "driver": "linux",
+          "file": "scripts/ui-smoke-linux.sh",
+          "kind": "regex",
+          "pattern": "skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields"
+        }
       ]
     },
     {

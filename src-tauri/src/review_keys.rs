@@ -9,7 +9,8 @@
 //! in the app can drop the selection or cancel what they were doing.
 //!
 //! This module is the platform-neutral part: which keys the panel takes. The macOS tap lives in
-//! `platform::macos`.
+//! `platform::macos`, and Windows' keyboard hook in `platform::windows::keyboard` (with its
+//! decisions in `key_hook`).
 
 use serde::Serialize;
 
@@ -36,7 +37,7 @@ impl Key {
     /// when the panel had keyboard focus, so nothing lands in the selection under review. So do ↩
     /// and esc with any modifier: ⌘↩ sends the message in many chat apps. Other shortcuts with ⌘
     /// or ⌃ still reach the app, and whatever else answers to them.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     pub fn for_panel(&self) -> bool {
         if self.key == "Enter" || self.key == "Escape" {
             true
@@ -64,7 +65,7 @@ impl Key {
 /// a process ID, or 0 for none or not known: a notice belongs to no app, and until Accessibility
 /// has said who has the keyboard the panel takes its keys, so ↩ never reaches a chat app by default.
 /// SuperEditr's own windows never count as elsewhere.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn keyboard_is_elsewhere(reviewed: i32, keyboard: i32, own: i32) -> bool {
     reviewed != 0 && keyboard != 0 && keyboard != reviewed && keyboard != own
 }

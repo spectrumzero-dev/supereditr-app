@@ -1,5 +1,5 @@
 {
-  "comment": "Accelerator strings as Settings records them. `event` is the keydown (missing modifier flags are false; `keyCode` is the Windows virtual key, read only on Windows). `accelerator` is what `acceleratorFromEvent` (ui/src/lib/accelerator.ts) returns on each of `platforms`, or null when the recorder refuses the key; a doubled accelerator is the chord pressed twice, which ui/src/settings/ShortcutInput.svelte joins with a space on macOS. `parsed` is what the Rust parsers read from it: `macKeycode` for shortcut_check::parse (null: refused), `windowsVk` for keys::chord (null: refused), `canDouble` for double_press::parse of the chord written twice, `doubleKey` for double_press::parse of a doubled accelerator. `windowsKeyNames` pairs a virtual key with the name both `windowsKeyName` (accelerator.ts) and keys::name (src-tauri/src/keys.rs) give it. Read by src-tauri/src/accelerator_contract.rs and ui/src/lib/contracts.test.ts.",
+  "comment": "Accelerator strings as Settings records them. `event` is the keydown (missing modifier flags are false; `keyCode` is the Windows virtual key, read only on Windows). `accelerator` is what `acceleratorFromEvent` (ui/src/lib/accelerator.ts) returns on each of `platforms`, or null when the recorder refuses the key; a doubled accelerator is the chord pressed twice, which ui/src/settings/ShortcutInput.svelte joins with a space on each of `platforms` (macOS and Windows). `parsed` is what the Rust parsers read from it: `macKeycode` for shortcut_check::parse (null: refused), `windowsVk` for keys::chord (null: refused), `canDouble` for double_press::parse of the chord written twice, `doubleKey` for double_press::parse of a doubled accelerator. `windowsKeyNames` pairs a virtual key with the name both `windowsKeyName` (accelerator.ts) and keys::name (src-tauri/src/keys.rs) give it. Read by src-tauri/src/accelerator_contract.rs and ui/src/lib/contracts.test.ts.",
   "cases": [
     {
       "name": "a letter with Control and Alt",
@@ -333,21 +333,38 @@
   "doubled": [
     {
       "name": "a letter pressed twice with Command",
+      "platforms": ["macos"],
       "event": { "code": "KeyE", "key": "e", "metaKey": true },
       "accelerator": "Command+E Command+E",
       "parsed": { "modifiers": ["Command"], "macKeycode": 14, "windowsVk": null, "doubleKey": "E" }
     },
     {
       "name": "a digit pressed twice with Control and Alt",
+      "platforms": ["macos"],
       "event": { "code": "Digit3", "key": "3", "ctrlKey": true, "altKey": true },
       "accelerator": "Control+Alt+3 Control+Alt+3",
       "parsed": { "modifiers": ["Control", "Alt"], "macKeycode": 20, "windowsVk": null, "doubleKey": "3" }
     },
     {
       "name": "a letter pressed twice with Shift and Command",
+      "platforms": ["macos"],
       "event": { "code": "KeyJ", "key": "J", "metaKey": true, "shiftKey": true },
       "accelerator": "Shift+Command+J Shift+Command+J",
       "parsed": { "modifiers": ["Shift", "Command"], "macKeycode": 38, "windowsVk": null, "doubleKey": "J" }
+    },
+    {
+      "name": "a letter pressed twice with Control",
+      "platforms": ["windows"],
+      "event": { "code": "KeyE", "key": "e", "keyCode": "0x45", "ctrlKey": true },
+      "accelerator": "Control+E Control+E",
+      "parsed": { "modifiers": ["Control"], "macKeycode": 14, "windowsVk": null, "doubleKey": "E" }
+    },
+    {
+      "name": "a digit pressed twice with Alt",
+      "platforms": ["windows"],
+      "event": { "code": "Digit7", "key": "7", "keyCode": "0x37", "altKey": true },
+      "accelerator": "Alt+7 Alt+7",
+      "parsed": { "modifiers": ["Alt"], "macKeycode": 26, "windowsVk": null, "doubleKey": "7" }
     }
   ],
   "windowsKeyNames": [

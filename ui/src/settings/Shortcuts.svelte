@@ -24,7 +24,7 @@
         {#if isMac()}
           <div class="hint" id="review-shortcut-hint">Opens suggestions for the selected text. Press again to bring an automatic suggestion into focus. Use a key combination such as ⌃⌥E or F6, or a double press like ⌘E E (press it twice quickly). Shortcuts macOS or other apps already use are refused.</div>
         {:else if isWindows()}
-          <div class="hint" id="review-shortcut-hint">Opens suggestions for the selected text. Use a key combination such as Ctrl+Shift+F2 or Ctrl+Alt+Space. Shortcuts Windows or other apps already use are refused.</div>
+          <div class="hint" id="review-shortcut-hint">Opens suggestions for the selected text. Use a key combination such as Ctrl+Shift+F2 or Ctrl+Alt+Space, or a double press like Ctrl+E E (press it twice quickly). Shortcuts Windows or other apps already use are refused.</div>
         {:else}
           <div class="hint" id="review-shortcut-hint">Opens suggestions for the selected text. These combinations are free on Omarchy; one your desktop already uses can’t be chosen.</div>
         {/if}

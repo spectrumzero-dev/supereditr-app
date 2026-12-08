@@ -2,17 +2,21 @@
 //!
 //! A review reads the selection through UI Automation, or with a guarded copy on a shortcut press
 //! (`capture`), and writes a fix back only by a checked paste into a field UI Automation confirmed
-//! (`replace`). Shortcuts are `RegisterHotKey` chords (`hotkey`). The panel takes keyboard focus for
-//! a review started with the shortcut and gives it back when it closes (`overlay`). Windows needs no
-//! permission to read other apps, so Accessibility always counts as granted.
+//! (`replace`). Shortcuts are `RegisterHotKey` chords (`hotkey`), and double presses are watched by a
+//! low-level keyboard hook (`keyboard`). The same hook passes the panel its keys during a review
+//! started with the shortcut, so the reviewed window keeps the keyboard; until the hook is installed,
+//! the panel takes keyboard focus instead and gives it back when it closes (`overlay`). Windows needs
+//! no permission to read other apps, so Accessibility always counts as granted.
 //!
 //! Positions are physical pixels on the virtual desktop, as UI Automation reports them.
 
 mod apps;
 mod capture;
 mod clipboard;
+mod formatting;
 pub mod hotkey;
 mod input;
+pub mod keyboard;
 mod log;
 pub mod login;
 pub mod overlay;
@@ -65,8 +69,8 @@ pub struct Capture {
 }
 
 impl Capture {
-    /// Ranges of `text` a review leaves as written: code. No Windows read finds code or list
-    /// markers yet.
+    /// Ranges of `text` a review leaves as written: code, as a web field's formatting shows it.
+    /// No Windows read finds code in other fields.
     pub fn protected(&self) -> Vec<(usize, usize)> {
         supereditr_core::policy::protected_ranges(&self.code, &[])
     }
@@ -106,7 +110,7 @@ impl Capture {
             bounds,
             editable: class == Class::KnownSafe,
             playground: false,
-            code: Vec::new(),
+            code: field.rich.as_ref().map(|rich| rich.code()).unwrap_or_default(),
             source: Source::Uia,
             window: Some(window),
             field: Some(field),
@@ -244,20 +248,15 @@ pub fn own_bundle() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Double presses need a low-level keyboard hook, which Windows SuperEditr doesn't install yet: the
-/// shortcuts are chords, and the panel takes focus for its keys.
-pub fn set_double_presses(_chords: Vec<crate::double_press::Chord>) {}
+pub use keyboard::{pause_double_presses, set_double_presses, set_review_app, take_review_keys};
 
-pub fn pause_double_presses(_paused: bool) {}
-
+/// Starts the keyboard hook (`keyboard`), which watches for double presses and passes the panel its
+/// keys. Call `keyboard::set_never_read` and `keyboard::set_on_click` first.
 pub fn start_double_press_tap(
-    _on_fire: impl Fn(usize) + Send + Sync + 'static,
-    _on_review_key: impl Fn(crate::review_keys::Key) + Send + Sync + 'static,
+    on_fire: impl Fn(usize) + Send + Sync + 'static,
+    on_review_key: impl Fn(crate::review_keys::Key) + Send + Sync + 'static,
 ) {
-}
-
-pub fn take_review_keys(_take: bool) -> bool {
-    false
+    keyboard::start(on_fire, on_review_key);
 }
 
 /// Gives the keyboard back to the window the review started in.
@@ -335,22 +334,29 @@ pub fn focused_app_identity() -> Option<(i32, String, String)> {
     Some((front.pid as i32, image, name))
 }
 
-/// Pastes `text` over the captured selection. `_proofread` asks macOS to change only the words a
-/// proofread fixes; Windows replaces the whole selection. Runs on a worker thread.
-pub fn replace(capture: &Capture, text: &str, _proofread: bool, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
-    replace_with(capture, text, replace::Clip::Restore, mode)
+/// Pastes `text` over the captured selection. `proofread` says it is a proofread of the selection:
+/// in a web field with formatting, a few changes are pasted one by one over only the words they
+/// fix. Runs on a worker thread.
+pub fn replace(capture: &Capture, text: &str, proofread: bool, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
+    replace_with(capture, text, proofread, replace::Clip::Restore, mode)
 }
 
 /// Pastes `text` over the captured selection without putting the clipboard aside, after a
 /// replacement that couldn't (`PlatformError::ClipboardUnrestorable`): the fix stays on the
 /// clipboard. Every other check runs as for [`replace`]. Runs on a worker thread.
 pub fn replace_anyway(capture: &Capture, text: &str) -> ReplaceOutcome {
-    replace_with(capture, text, replace::Clip::Leave, super::ReplaceMode::Apply)
+    replace_with(capture, text, false, replace::Clip::Leave, super::ReplaceMode::Apply)
 }
 
-fn replace_with(capture: &Capture, text: &str, clip: replace::Clip, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
+fn replace_with(
+    capture: &Capture,
+    text: &str,
+    proofread: bool,
+    clip: replace::Clip,
+    mode: super::ReplaceMode<'_>,
+) -> ReplaceOutcome {
     let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    replace::replace(&services(), capture, text, clip, mode)
+    replace::replace(&services(), capture, text, proofread, clip, mode)
 }
 
 /// Puts `text` on the clipboard for the user to paste. The copy is made on a thread of its own, one

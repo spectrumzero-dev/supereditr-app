@@ -19,11 +19,13 @@
 //!
 //! Only the app in front counts: a background app reporting its own changes (a terminal printing,
 //! a web page updating) isn't the user. Nor do SuperEditr's own windows, nor the changes
-//! SuperEditr makes itself while it reads with a shortcut or writes a fix ([`super::acting`]).
+//! SuperEditr makes itself while it reads with a shortcut or writes a fix ([`super::acting`]); the
+//! rule is `policy::selection_report_counts`.
 
 use super::atspi::Atspi;
 use crate::platform::{SelectionGesture, WatchEvent};
 use std::time::{Duration, Instant};
+use supereditr_core::policy::selection_report_counts;
 
 /// How long a selection must go unchanged to count as finished. Long enough to bridge the pauses
 /// in an ordinary drag, short enough that the suggestion follows the selection.
@@ -109,13 +111,6 @@ impl Selections {
     }
 }
 
-/// Whether a report from process `from` is the user's doing in the app in front, `front`, rather
-/// than another app's, SuperEditr's own windows', or SuperEditr's own reading or writing
-/// (`acting`). An unknown process or front window counts as neither.
-pub fn counts(from: Option<i32>, front: Option<i32>, own: i32, acting: bool) -> bool {
-    !acting && matches!((from, front), (Some(from), Some(front)) if from == front && from != own)
-}
-
 /// Runs the watcher for the life of the app, calling `on_event` with each event. `front` is the
 /// process whose window is in front, when known.
 pub async fn run(
@@ -138,7 +133,7 @@ pub async fn run(
             Some(Some(Message::Switched)) => selections.switched(),
             Some(Some(Message::Report(report, bus, path))) => {
                 let from = atspi.pid_of(&bus).await.ok();
-                if counts(from, front(), own, acting())
+                if selection_report_counts(from, front(), own, acting())
                     && let Some(event) = selections.feed(report, (&bus, &path), Instant::now())
                 {
                     on_event(event);
@@ -252,16 +247,5 @@ mod tests {
         selections.feed(Report::Selection, FIELD, start);
         assert_eq!(selections.due(start + SETTLE), settled());
         assert_eq!(selections.feed(Report::Selection, FIELD, start + SETTLE * 2), Some(WatchEvent::Wait));
-    }
-
-    #[test]
-    fn only_the_app_in_front_counts_and_never_supereditr_itself() {
-        let own = 1;
-        assert!(counts(Some(4242), Some(4242), own, false));
-        assert!(!counts(Some(4242), Some(5150), own, false), "a background app");
-        assert!(!counts(Some(own), Some(own), own, false), "SuperEditr's own window");
-        assert!(!counts(Some(4242), Some(4242), own, true), "SuperEditr reading or writing");
-        assert!(!counts(None, Some(4242), own, false), "a process the bus couldn't name");
-        assert!(!counts(Some(4242), None, own, false), "no window known to be in front");
     }
 }

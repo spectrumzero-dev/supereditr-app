@@ -70,10 +70,18 @@ pub trait Desktop: Send + Sync {
     /// Starts watching for the user pressing a copy key themselves (Ctrl+C, Ctrl+X, Ctrl+Insert),
     /// not counting the keys SuperEditr sends. The watch ends when what it returns is dropped.
     fn watch_copy_keys(&self) -> InputWatch;
+    /// SuperEditr is about to copy from the app, which the app may report as a selection change:
+    /// the selection watcher sets the app's reports aside until what this returns is dropped, and
+    /// a moment after (`selections::Acting`). A read through UI Automation changes nothing, so it
+    /// sets none aside.
+    fn acting(&self) -> Acting;
 }
 
 /// Whether the user has pressed a copy key since the watch started.
 pub type InputWatch = Box<dyn Fn() -> bool + Send + Sync>;
+
+/// One of SuperEditr's own changes to the app, while it lasts.
+pub type Acting = Box<dyn Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
@@ -272,9 +280,10 @@ fn read<R: Raw>(
             return Err(PlatformError::NoSelection);
         }
     }
-    // Fail closed: without a shortcut press, nothing UI Automation can't read is read at all.
+    // Fail closed: without a shortcut press, nothing UI Automation can't read is read at all. An app
+    // that didn't answer is named, so the log doesn't say the field was read and found empty.
     if !allow_copy {
-        return Err(PlatformError::NoSelection);
+        return Err(if not_answering { log_lines::not_responding(&name) } else { PlatformError::NoSelection });
     }
     match guarded_copy(services, window, image, terminal) {
         Err(PlatformError::NoSelection) if not_answering => Err(log_lines::not_responding(&name)),
@@ -362,6 +371,7 @@ fn guarded_copy<R: Raw>(
     image: &str,
     terminal: bool,
 ) -> Result<Capture, PlatformError> {
+    let _acting = services.desktop.acting();
     let name = apps::display_name(image);
     let snapshot = services.clipboard.snapshot(&Limits::default()).map_err(|why| {
         PlatformError::Other(format!("SuperEditr can’t read the selection in {name}: {why}. Copy it, then review it."))
@@ -656,6 +666,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_copy_sets_the_apps_selection_reports_aside() {
+        // A shortcut read through UI Automation changes nothing in the app, found something selected
+        // or not: a selection the user makes straight after it, with the notice still showing, is
+        // theirs and counts.
+        let world = World::new("notepad.exe").with_field(field("Their going"));
+        world.capture(true).unwrap();
+        let nothing = World::new("notepad.exe").with_field(field(""));
+        assert!(matches!(nothing.capture(true), Err(PlatformError::NoSelection)));
+        assert_eq!((world.actings(), nothing.actings()), ((0, 0), (0, 0)));
+        // A copy is SuperEditr's own change: every copy key goes inside one.
+        let mut panel = field("");
+        panel.class = "xterm-helper-textarea".into();
+        let world = World::new("Code.exe").with_field(panel).copying("npm run build");
+        assert_eq!(world.capture(true).unwrap().source, Source::Copy);
+        assert_eq!(world.keys_sent(), ["Ctrl+Insert"]);
+        assert_eq!(world.actings(), (1, 0));
+    }
+
+    #[test]
     fn a_chromium_browser_that_never_answers_is_reported_within_its_limit() {
         let world = World::new("chrome.exe").with_field(field("Their going")).never_answering();
         let started = Instant::now();
@@ -666,6 +695,19 @@ mod tests {
         let took = started.elapsed();
         assert!(took < CHROMIUM_BROWSER_BUDGET * 2, "{took:?}");
         assert_eq!(world.keys_sent(), ["Ctrl+C", "Ctrl+C"], "a copy was tried");
+    }
+
+    #[test]
+    fn an_automatic_read_the_app_never_answers_says_so_without_copying() {
+        // A smoke run's automatic read of a Chrome password field timed out, and its log said
+        // "Select some text first", as if the field had been read and found empty.
+        let world = World::new("chrome.exe").with_field(field("Their going")).never_answering().copying("hunter2");
+        match world.capture(false) {
+            Err(PlatformError::Other(message)) => assert!(message.contains("isn’t responding"), "{message}"),
+            other => panic!("expected the not-responding notice, got {other:?}"),
+        }
+        assert!(world.keys_sent().is_empty(), "no copy");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"), "clipboard untouched");
     }
 
     #[test]
@@ -809,6 +851,29 @@ mod tests {
     fn an_automatic_review_never_copies() {
         let world = World::new("soffice.bin").copying("Their going");
         assert!(matches!(world.capture(false), Err(PlatformError::NoSelection)));
+        assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn an_automatic_review_reads_a_field_through_ui_automation_alone() {
+        // What the selection watcher's reviews read: Notepad and a Chromium browser's page field.
+        for app in ["notepad.exe", "chrome.exe"] {
+            let world = World::new(app).with_field(field("Their going")).copying("Brynlee's copy");
+            let capture = world.capture(false).unwrap();
+            assert_eq!((capture.text.as_str(), capture.source, capture.editable), ("Their going", Source::Uia, true));
+            assert!(world.keys_sent().is_empty(), "{app}: no copy");
+            assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"), "{app}: clipboard untouched");
+        }
+    }
+
+    #[test]
+    fn an_automatic_review_never_reads_a_password_field_or_manager() {
+        let mut secret = field("hunter2");
+        secret.password = true;
+        let world = World::new("chrome.exe").with_field(secret).copying("hunter2");
+        assert!(matches!(world.capture(false), Err(PlatformError::SecureField)));
+        let world = World::new("KeePassXC.exe").with_field(field("hunter2")).copying("hunter2");
+        assert!(matches!(world.capture(false), Err(PlatformError::SecureField)));
         assert!(world.keys_sent().is_empty());
     }
 

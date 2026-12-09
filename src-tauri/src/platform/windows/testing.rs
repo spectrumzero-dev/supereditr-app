@@ -2,7 +2,7 @@
 //! with a selection, SuperEditr's panel, UI Automation over the document, and a clipboard.
 
 use super::Capture;
-use super::capture::{self, Desktop, InputWatch, Key, Services};
+use super::capture::{self, Acting, Desktop, InputWatch, Key, Services};
 use super::clipboard::fake::Fake;
 use super::clipboard::{CF_UNICODETEXT, Clipboard, Raw, utf16z};
 use super::replace;
@@ -273,6 +273,11 @@ pub struct World {
     copy_keys: Arc<AtomicUsize>,
     /// The user presses Ctrl+C themselves while SuperEditr waits for the app to copy.
     copy_during_wait: AtomicBool,
+    /// How many of SuperEditr's own changes to the app (`Desktop::acting`) are under way, how many
+    /// began, and how many copy keys were sent with none under way.
+    acting: Arc<AtomicUsize>,
+    actings: AtomicUsize,
+    copies_not_set_aside: AtomicUsize,
     pub clipboard: Clipboard<Fake>,
 }
 
@@ -321,6 +326,9 @@ impl World {
             inputs: Arc::default(),
             copy_keys: Arc::default(),
             copy_during_wait: AtomicBool::new(false),
+            acting: Arc::default(),
+            actings: AtomicUsize::new(0),
+            copies_not_set_aside: AtomicUsize::new(0),
             blank_answers: AtomicUsize::new(0),
             rechecks_without_text: AtomicUsize::new(0),
             read_limits: Mutex::default(),
@@ -682,6 +690,12 @@ impl World {
         self.keys.lock().unwrap().clone()
     }
 
+    /// How many of SuperEditr's own changes to the app began, and how many copy keys were sent
+    /// outside one.
+    pub fn actings(&self) -> (usize, usize) {
+        (self.actings.load(Ordering::SeqCst), self.copies_not_set_aside.load(Ordering::SeqCst))
+    }
+
     pub fn clear_keys(&self) {
         self.keys.lock().unwrap().clear();
     }
@@ -887,6 +901,9 @@ impl Desktop for World {
         }
         match key {
             Key::C | Key::Insert => {
+                if self.acting.load(Ordering::SeqCst) == 0 {
+                    self.copies_not_set_aside.fetch_add(1, Ordering::SeqCst);
+                }
                 if let Some(text) = self.copying.lock().unwrap().clone() {
                     let app = super::apps::display_name(&self.image);
                     match *self.copy_delay.lock().unwrap() {
@@ -932,5 +949,16 @@ impl Desktop for World {
         let copies = self.copy_keys.clone();
         let since = copies.load(Ordering::SeqCst);
         Box::new(move || copies.load(Ordering::SeqCst) != since)
+    }
+    fn acting(&self) -> Acting {
+        struct Ends(Arc<AtomicUsize>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.actings.fetch_add(1, Ordering::SeqCst);
+        self.acting.fetch_add(1, Ordering::SeqCst);
+        Box::new(Ends(self.acting.clone()))
     }
 }

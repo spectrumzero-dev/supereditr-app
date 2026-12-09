@@ -605,7 +605,7 @@ pub fn run() {
                     }
                 });
                 // The keyboard hook takes nothing in an app SuperEditr never reads, and a click
-                // elsewhere while the panel takes keys closes it, as a click in another app does.
+                // elsewhere while the panel shows closes it, as a click in another app does.
                 let rules = handle.clone();
                 platform::keyboard::set_never_read(move |image| {
                     review::never_read(&rules.state::<AppState>().config(), image)
@@ -614,6 +614,9 @@ pub fn run() {
                 platform::keyboard::set_on_click(move || {
                     review::on_watch_event(&clicks, platform::WatchEvent::Interaction);
                 });
+                let watcher_app = handle.clone();
+                platform::start_selection_watcher(move |event| review::on_watch_event(&watcher_app, event));
+                platform::watch_selections(handle.state::<AppState>().config().auto_popup);
             }
             let problems = hotkeys::register_from_config(&handle);
             hotkeys::start_double_presses(&handle);

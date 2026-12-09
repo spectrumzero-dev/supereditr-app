@@ -274,7 +274,8 @@
       "text": "automatic: after ⌘A, skipped: the app is excluded in Settings",
       "matched_by": [
         { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "skipped: the app is excluded" },
-        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "skipped: the app is excluded" }
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "skipped: the app is excluded" },
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "skipped: the app is excluded" }
       ]
     },
     {
@@ -303,6 +304,42 @@
       ]
     },
     {
+      "id": "automatic-shown-notepad",
+      "writer": "Automatic",
+      "text": "automatic Notepad.exe: after selection change, shown",
+      "matched_by": [
+        {
+          "driver": "windows",
+          "file": "tests/ui/windows/driver.ps1",
+          "kind": "regex-ignore-case",
+          "pattern": " automatic ${img}: after selection change, shown",
+          "vars": { "${img}": "Notepad\\.exe" }
+        }
+      ]
+    },
+    {
+      "id": "automatic-shown-chrome",
+      "writer": "Automatic",
+      "text": "automatic chrome.exe: after selection change, shown",
+      "matched_by": [
+        {
+          "driver": "windows",
+          "file": "tests/ui/windows/driver.ps1",
+          "kind": "regex-ignore-case",
+          "pattern": " automatic ${img}: after selection change, shown",
+          "vars": { "${img}": "chrome\\.exe" }
+        }
+      ]
+    },
+    {
+      "id": "automatic-not-responding",
+      "writer": "Automatic",
+      "text": "automatic: after selection change, skipped: the selection couldn't be read (Google Chrome isn’t responding, so SuperEditr couldn’t read the selection.)",
+      "matched_by": [
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "skipped: the selection couldn.t be read .Google Chrome isn.t responding" }
+      ]
+    },
+    {
       "id": "automatic-password-field",
       "writer": "Automatic",
       "text": "automatic: after selection change, skipped: the selection couldn't be read (SuperEditr doesn’t read password fields.)",
@@ -311,6 +348,12 @@
           "driver": "linux",
           "file": "scripts/ui-smoke-linux.sh",
           "kind": "regex",
+          "pattern": "skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields"
+        },
+        {
+          "driver": "windows",
+          "file": "tests/ui/windows/driver.ps1",
+          "kind": "regex-ignore-case",
           "pattern": "skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields"
         }
       ]
@@ -460,11 +503,27 @@
       ]
     },
     {
+      "id": "keyboard-hook-installed",
+      "writer": "KeyboardHookInstalled",
+      "text": "keyboard hook installed",
+      "matched_by": [
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "keyboard hook installed" }
+      ]
+    },
+    {
       "id": "keyboard-hook-installed-again",
       "writer": "KeyboardHookInstalled",
       "text": "keyboard hook installed again: Windows had removed it",
       "matched_by": [
         { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "keyboard hook installed again" }
+      ]
+    },
+    {
+      "id": "selection-reports-started",
+      "writer": "SelectionReportsStarted",
+      "text": "automatic: UI Automation reports selections (registered in 143ms, after 0 refusals)",
+      "matched_by": [
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "automatic: UI Automation reports selections" }
       ]
     }
   ]

@@ -20,6 +20,7 @@
 //! installs it again.
 
 use crate::double_press::{self, ALT, COMMAND, CONTROL, SHIFT, Step};
+use crate::platform::selection_reports::Key as SelectionKey;
 use crate::review_keys::Key;
 use std::time::Instant;
 
@@ -265,6 +266,35 @@ pub fn is_copy_key(event: &Event) -> bool {
 /// all the same, though tagged as SuperEditr's. One the panel took never reached an app.
 pub fn is_user_copy(event: &Event, outcome: &Outcome) -> bool {
     event.origin == Origin::User && is_copy_key(event) && (!outcome.swallow || outcome.resend)
+}
+
+/// What a key the user pressed into an app says about its selection, for Windows's selection
+/// watcher (`selection_reports`), given what the hook did with it: Shift with an arrow, Home/End or
+/// Page Up/Down, or Ctrl+A makes a selection; a key that types, deletes, pastes, undoes or moves the
+/// caret means the user has moved on. Nothing for a key that never reached the app, a key while
+/// SuperEditr takes nothing (`off`), a modifier alone, a release, a function key, and any other
+/// shortcut (Ctrl+C copies the selection, Alt opens a menu): those leave the selection as it is.
+pub fn selection_key(event: &Event, outcome: &Outcome, off: bool) -> Option<SelectionKey> {
+    let reached_app = !outcome.swallow || outcome.resend;
+    if event.origin != Origin::User || !event.down || off || !reached_app || is_modifier(event.vk) {
+        return None;
+    }
+    if event.modifiers & COMMAND != 0 || matches!(event.vk, 0x70..=0x87) {
+        return None;
+    }
+    let (ctrl, alt) =
+        if event.altgr { (false, false) } else { (event.modifiers & CONTROL != 0, event.modifiers & ALT != 0) };
+    let navigation = matches!(event.vk, 0x21..=0x28);
+    if alt {
+        return None;
+    }
+    if navigation && event.modifiers & SHIFT != 0 || ctrl && event.vk == 0x41 {
+        return Some(SelectionKey::Selects);
+    }
+    if ctrl && !(navigation || matches!(event.vk, VK_BACK | VK_DELETE | 0x56 | 0x58 | 0x59 | 0x5A)) {
+        return None;
+    }
+    Some(SelectionKey::Types)
 }
 
 /// How often, at most, the hook is checked while the user is active.
@@ -712,6 +742,43 @@ mod tests {
         assert!(!is_user_copy(&copy, &taken), "the panel took it");
         let ours = Event { origin: Origin::Ours, ..copy };
         assert!(!is_user_copy(&ours, &Outcome::pass()), "SuperEditr's own");
+    }
+
+    #[test]
+    fn selecting_keys_select_and_typing_keys_move_on() {
+        let pass = Outcome::pass();
+        let of = |event: Event| selection_key(&event, &pass, false);
+        for vk in [VK_LEFT, VK_RIGHT, VK_UP, VK_DOWN, 0x21, 0x22, 0x23, 0x24] {
+            assert_eq!(of(press(vk, SHIFT)), Some(SelectionKey::Selects), "Shift with {vk:#x}");
+            assert_eq!(of(press(vk, SHIFT | CONTROL)), Some(SelectionKey::Selects), "Ctrl+Shift with {vk:#x}");
+            assert_eq!(of(press(vk, 0)), Some(SelectionKey::Types), "{vk:#x} moves the caret");
+            assert_eq!(of(press(vk, CONTROL)), Some(SelectionKey::Types), "Ctrl with {vk:#x} too");
+        }
+        assert_eq!(of(press(0x41, CONTROL)), Some(SelectionKey::Selects), "Ctrl+A");
+        for (vk, modifiers) in
+            [(E, 0), (E, SHIFT), (VK_RETURN, 0), (VK_SPACE, 0), (VK_BACK, CONTROL), (0x56, CONTROL), (0x5A, CONTROL)]
+        {
+            assert_eq!(of(press(vk, modifiers)), Some(SelectionKey::Types), "{vk:#x} with {modifiers:#x}");
+        }
+        assert_eq!(of(Event { altgr: true, ..press(E, CONTROL | ALT) }), Some(SelectionKey::Types), "AltGr types");
+    }
+
+    #[test]
+    fn keys_that_leave_the_selection_alone_say_nothing() {
+        let pass = Outcome::pass();
+        let of = |event: Event| selection_key(&event, &pass, false);
+        assert_eq!(of(press(0x43, CONTROL)), None, "Ctrl+C copies the selection");
+        assert_eq!(of(press(VK_RETURN, ALT)), None, "Alt+Enter applies a suggestion");
+        assert_eq!(of(press(0x46, ALT)), None, "Alt+F opens a menu");
+        assert_eq!(of(press(E, COMMAND)), None, "the Windows key's shortcuts");
+        assert_eq!(of(press(0x71, CONTROL | SHIFT)), None, "a function key");
+        assert_eq!(of(press(0xA0, SHIFT)), None, "Shift alone");
+        assert_eq!(of(release(E, 0)), None, "a release");
+        assert_eq!(of(Event { origin: Origin::Ours, ..press(E, 0) }), None, "SuperEditr's own");
+        assert_eq!(selection_key(&press(E, 0), &pass, true), None, "an excluded app or a password field");
+        assert_eq!(selection_key(&press(E, 0), &Outcome::swallow(), false), None, "kept from the app");
+        let resent = Outcome { swallow: true, resend: true, ..Outcome::default() };
+        assert_eq!(selection_key(&press(E, 0), &resent, false), Some(SelectionKey::Types), "sent on after a replay");
     }
 
     #[test]

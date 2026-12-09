@@ -3,7 +3,7 @@
   // the panel (it shows tips for the first few reviews), and Try it now tests ⌘E E for real.
   import { keycaps } from "../lib/accelerator";
   import { keySymbols } from "../lib/diff";
-  import { isLinux, words } from "../lib/platform";
+  import { isLinux, isMac, words } from "../lib/platform";
 
   interface Props {
     review: string;
@@ -27,7 +27,7 @@
     Select text anywhere, then press {keySymbols(review)} to review it with these keys.{#if auto && isLinux()}{" "}Or
       just wait a moment: a suggestion appears on its own, and {keySymbols(review)} gives it these keys (until then
       they stay with your app).{:else if auto}{" "}Or just wait a moment: a suggestion appears on its own, and
-      <kbd>{words().applyKey}</kbd> applies it (↩ stays with your app).{/if}
+      <kbd>{words().applyKey}</kbd> applies it ({isMac() ? "↩" : "Enter"} stays with your app).{/if}
   </p>
   <div class="keys">
     {#each items as item (item.id)}

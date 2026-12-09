@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Runs scripts/ui-smoke-windows.sh against a pretend Proxmox host and test machine, to test how a run
 # holds the test machine's lock around rollbacks: a machine slow to start after a rollback, another
-# run taking the machine during one, and the lock taken over or gone while the tests run. Stand-ins
-# for ssh and scp answer as the host and the machine would; the machine's lock is a file in a
-# temporary folder, changed by tests/ui/windows/lock.ps1 run by this computer's PowerShell. Every
-# wait is 50 times shorter. Runs where PowerShell is installed (Windows PowerShell or pwsh), so on
+# run taking the machine during one, the lock taken over or gone while the tests run, and a backup
+# holding the machine locked when it should roll back. Stand-ins for ssh and scp answer as the host
+# and the machine would; the machine's lock is a file in a temporary folder, changed by
+# tests/ui/windows/lock.ps1 run by this computer's PowerShell. Every wait is 50 times shorter. Runs where PowerShell is installed (Windows PowerShell or pwsh), so on
 # Windows by scripts/check.sh, and says it skipped otherwise.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -44,6 +44,9 @@ EOF
 # connections a started machine refuses. FAKE_INTRUDE=N: after the first rollback another run takes
 # the lock, for N lock requests. FAKE_TAKE_AT=N and FAKE_TAKE=gone|HOLDER: the driver's Nth answer
 # finds the lock removed or another run's. FAKE_DONE_AT=N: the driver's Nth answer is "done".
+# FAKE_BACKUP_AT=N and FAKE_BACKUP=M: from the Nth rollback request on, a backup holds the machine
+# locked, and the host refuses the next M rollbacks, as "refused" events; every lock refresh while it
+# refuses is a "refresh" event. FAKE_BACKUP_TAKE=gone: the lock is removed when the first is refused.
 cat > "$TMP/bin/ssh" << 'EOF'
 #!/usr/bin/env bash
 while [[ "$1" == -* ]]; do shift 2; done
@@ -61,6 +64,17 @@ if [[ "$host" == pve ]]; then
       echo "${FAKE_BOOT:-0}" > "$F/down"
       ;;
     "qm rollback "*)
+      [[ "$(count requests)" == "${FAKE_BACKUP_AT:-}" ]] && echo "$FAKE_BACKUP" > "$F/backup"
+      left="$(cat "$F/backup" 2> /dev/null || echo 0)"
+      if ((left > 0)); then
+        echo $((left - 1)) > "$F/backup"
+        echo refused >> "$F/events"
+        [[ "${FAKE_BACKUP_TAKE:-}" == gone && ! -f "$F/refusing" ]] && rm -f "$F/lock"
+        touch "$F/refusing"
+        echo "VM 100 is locked (backup)" >&2
+        exit 255
+      fi
+      rm -f "$F/refusing"
       n="$(count rollbacks)"
       ((n <= 5)) || { echo "fake host: too many rollbacks" >&2; exit 1; }
       echo "rollback $name" >> "$F/events"
@@ -92,6 +106,7 @@ case "$cmd" in
       if ((n > 0)); then echo "$n" > "$F/intrude"; else rm -f "$F/intrude" "$F/lock"; fi
     fi
     script="$(printf '%s' "${cmd##* }" | base64 -d | iconv -f UTF-16LE -t UTF-8)"
+    [[ -f "$F/refusing" && "$script" == *"\$Action='refresh'"* ]] && echo refresh >> "$F/events"
     old='C:\SmokeWin.lock' new="$(winpath "$F/lock")"
     # The path appears once. Split around it: a replacement in ${script//...} treats quotes and
     # backslashes differently from one bash version to the next.
@@ -180,6 +195,32 @@ check "a run with a checkpoint passes" "$rc" 0
 contains "and rolls back to it" "$events" "tests; rollback smoke-"
 check "and deletes it" "$(ls "$F/snap")" ""
 check "and leaves no lock" "$(lock_left)" ""
+
+# A backup that starts during the run holds the machine locked, and the host refuses the closing
+# rollback until it ends: the run waits, marking its lock held, and rolls back once it can.
+smoke backup-ends FAKE_BACKUP_AT=2 FAKE_BACKUP=2 -- --from-snapshot clean
+check "a run whose closing rollback waits for a backup passes" "$rc" 0
+check "and marks its lock held while it waits, then rolls back" "$events" "rollback clean; tests; refused; refresh; refused; refresh; rollback clean"
+contains "and says why it waits" "$said" "while a backup holds VM 100 locked"
+check "and leaves no lock" "$(lock_left)" ""
+
+# The opening rollback goes the same way.
+smoke backup-at-start FAKE_BACKUP_AT=1 FAKE_BACKUP=1 -- --from-snapshot clean
+check "a run whose opening rollback waits for a backup passes" "$rc" 0
+check "and runs the tests once it has rolled back" "$events" "refused; refresh; rollback clean; tests; rollback clean"
+
+# A backup that outlasts the wait: the run fails, naming the backup's lock.
+smoke backup-stays FAKE_BACKUP_AT=2 FAKE_BACKUP=1000 SMOKE_WIN_ROLLBACK_WAIT=2 -- --from-snapshot clean
+check "a run whose closing rollback a backup blocks too long fails" "$rc" 1
+contains "and names the backup's lock" "$said" "VM 100 is still locked by a backup"
+contains "and says the machine wasn't rolled back" "$said" "The rollback to clean failed"
+lacks "and never rolls back" "$events" "tests; rollback"
+
+# The lock gone while the run waits for a backup: the run stops there, without rolling back.
+smoke backup-gone FAKE_BACKUP_AT=2 FAKE_BACKUP=5 FAKE_BACKUP_TAKE=gone -- --from-snapshot clean
+check "a run whose lock goes while it waits for a backup fails" "$rc" 1
+contains "and says so" "$said" "This run's lock is gone from the test machine"
+check "and stops waiting without rolling back" "$events" "rollback clean; tests; refused; refresh"
 
 if [[ "$failed" == 0 ]]; then
   echo "smoke-lock-test: all passed"

@@ -667,6 +667,11 @@ impl World {
     }
 
     /// The app that put the clipboard's text there takes `wait` to render it.
+    /// The clipboard snapshot's reader, SuperEditr's own program, takes `wait` to start.
+    pub fn clipboard_reader_starts_after(&self, wait: Duration) {
+        *self.clipboard.raw().start_after.lock().unwrap() = Some(wait);
+    }
+
     pub fn clipboard_owner_stalls(&self, wait: Duration) {
         *self.clipboard.raw().stall.lock().unwrap() = Some((CF_UNICODETEXT, wait));
     }

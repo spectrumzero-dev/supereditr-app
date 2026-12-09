@@ -4,11 +4,13 @@
 //! - **Snapshot.** Every format is copied by a short-lived child process, SuperEditr's own program
 //!   started with [`SNAPSHOT_COMMAND`], which writes what it reads to its output. Reading a format
 //!   another app renders on demand blocks for as long as that app takes (up to 30 s), with the
-//!   clipboard open, so no other app can use it meanwhile. At the deadline the child is killed, and
-//!   Windows closes a dead process's clipboard: other apps can use it at once. Formats Windows makes
-//!   again from an earlier one (`CF_TEXT` from `CF_UNICODETEXT`, `CF_BITMAP` from `CF_DIB`...) are
-//!   skipped, and a bitmap is read as `CF_DIB`'s bytes. One format may hold 64 MB and the snapshot
-//!   256 MB, checked before anything is copied. A format the owning app answers with no data and no
+//!   clipboard open, so no other app can use it meanwhile. The deadline counts from when the child
+//!   opened the clipboard: a child the machine is slow to start holds nothing up, and gets a few
+//!   seconds of its own. At the deadline the child is killed, and Windows closes a dead process's
+//!   clipboard: other apps can use it at once. Formats Windows makes again from an earlier one
+//!   (`CF_TEXT` from `CF_UNICODETEXT`, `CF_BITMAP` from `CF_DIB`...) are skipped, and a bitmap is
+//!   read as `CF_DIB`'s bytes. One format may hold 64 MB and the snapshot 256 MB, checked before
+//!   anything is copied. A format the owning app answers with no data and no
 //!   error is absent for every app and doesn't count.
 //! - **Incomplete** means the clipboard stayed open in another app, the deadline passed, a format
 //!   was over a limit, or a format can't be copied. Nothing is pasted then, and the clipboard isn't
@@ -130,9 +132,13 @@ pub trait Raw: Send + Sync + 'static {
 pub struct Limits {
     pub per_format: usize,
     pub total: usize,
+    /// How long the reader, SuperEditr's own program, may take to start. Until it opens the
+    /// clipboard it holds nothing up, so a busy machine is waited for here rather than taken for an
+    /// owner that doesn't answer.
+    pub start: Duration,
     /// How long another app may hold the clipboard open.
     pub open_wait: Duration,
-    /// How long starting the reader and reading every format may take once it's open.
+    /// How long reading every format may take once the reader has opened the clipboard.
     pub deadline: Duration,
 }
 
@@ -141,6 +147,7 @@ impl Default for Limits {
         Limits {
             per_format: 64 << 20,
             total: 256 << 20,
+            start: Duration::from_millis(if cfg!(test) { 500 } else { 3000 }),
             open_wait: Duration::from_millis(500),
             deadline: Duration::from_millis(if cfg!(test) { 300 } else { 1000 }),
         }
@@ -162,6 +169,8 @@ pub enum Incomplete {
     Held(Option<String>),
     /// An app rendering a format on demand didn't answer in time.
     TimedOut,
+    /// The reader didn't open the clipboard in time: it was slow to start, not the clipboard's owner.
+    ReaderLate,
     TooLarge {
         format: u32,
         bytes: usize,
@@ -178,6 +187,7 @@ impl std::fmt::Display for Incomplete {
             Incomplete::TimedOut => {
                 write!(f, "The app that put the clipboard’s contents there isn’t answering")
             }
+            Incomplete::ReaderLate => write!(f, "Your clipboard couldn’t be put aside in time"),
             Incomplete::TooLarge { bytes, .. } => {
                 write!(f, "What’s on your clipboard is too big to put aside ({} MB)", bytes >> 20)
             }
@@ -429,15 +439,17 @@ impl<R: Raw> Clipboard<R> {
         format!("format {} from {owner}", label(&*self.raw, format))
     }
 
-    /// Puts the user's clipboard aside, or says why it can't. Past the deadline the reader is
-    /// stopped, which closes the clipboard, so a stalled app never keeps it from anyone else.
+    /// Puts the user's clipboard aside, or says why it can't. The reader gets `limits.start` and
+    /// `limits.open_wait` to open the clipboard, then `limits.deadline` from when it did. Past either
+    /// the reader is stopped, which closes the clipboard, so a stalled app never keeps it from
+    /// anyone else.
     pub fn snapshot(&self, limits: &Limits) -> Result<Snapshot, Incomplete> {
         self.settle_late();
         let started = Instant::now();
         let (tx, rx) = channel();
         self.waiting.store(0, Ordering::Release);
         let stop = self.raw.clone().start_reader(*limits, tx).map_err(Incomplete::Failed)?;
-        let until = started + limits.open_wait + limits.deadline;
+        let mut until = started + limits.start + limits.open_wait;
         let mut sequence = None;
         let mut formats = Vec::new();
         // When the reader opened the clipboard and began its latest read, for capture.log: a reader
@@ -449,6 +461,7 @@ impl<R: Raw> Clipboard<R> {
                 Ok(Event::Opened(at)) => {
                     sequence = Some(at);
                     opened = Some(started.elapsed());
+                    until = Instant::now() + limits.deadline;
                 }
                 Ok(Event::Reading(format)) => {
                     self.waiting.store(format, Ordering::Release);
@@ -464,11 +477,16 @@ impl<R: Raw> Clipboard<R> {
                     None => break Err(Incomplete::Failed("no sequence number".into())),
                 },
                 Ok(Event::Done(Err(why))) => break Err(why),
+                Err(RecvTimeoutError::Timeout) if opened.is_none() => break Err(Incomplete::ReaderLate),
                 Err(RecvTimeoutError::Timeout) => break Err(Incomplete::TimedOut),
                 Err(RecvTimeoutError::Disconnected) => break Err(Incomplete::Failed("the reader stopped".into())),
             }
         };
+        let waited = started.elapsed();
         stop();
+        // Stopping a reader the machine is slow to start can itself take a while: capture.log says
+        // so apart from the wait.
+        let stopping = started.elapsed().saturating_sub(waited);
         match &result {
             Ok(snapshot) => {
                 let bytes: usize = snapshot.formats.iter().map(|(_, data)| data.size()).sum();
@@ -479,15 +497,14 @@ impl<R: Raw> Clipboard<R> {
                     started.elapsed()
                 ));
             }
-            Err(Incomplete::TimedOut) => {
+            Err(Incomplete::TimedOut | Incomplete::ReaderLate) => {
                 // Opened and closed again at once: capture.log shows whether other apps can use it.
                 let free = self.raw.open();
                 if free {
                     self.raw.close();
                 }
                 super::trace(format_args!(
-                    "clipboard: timed out after {:?} waiting on {} ({}); the reader was stopped, and the clipboard {}",
-                    started.elapsed(),
+                    "clipboard: timed out after {waited:?} waiting on {} ({}); the reader was stopped in {stopping:?}, and the clipboard {}",
                     self.stuck(),
                     progress(opened, reading),
                     if free { "is free".to_string() } else { format!("is held by {:?}", self.raw.holder()) }
@@ -725,6 +742,7 @@ pub mod wire {
                         bytes(out, app.as_deref().unwrap_or("").as_bytes())
                     }
                     Incomplete::TimedOut => out.write_all(&[1]),
+                    Incomplete::ReaderLate => out.write_all(&[5]),
                     Incomplete::TooLarge { format, bytes: size } => {
                         out.write_all(&[2])?;
                         u32_(out, *format)?;
@@ -802,6 +820,7 @@ pub mod wire {
                 }
                 3 => Incomplete::NotCopyable(read_u32(input)?),
                 4 => Incomplete::Failed(String::from_utf8_lossy(&read_bytes(input)?).into_owned()),
+                5 => Incomplete::ReaderLate,
                 _ => return Err(bad("reason")),
             })),
             _ => return Err(bad("tag")),
@@ -820,6 +839,8 @@ pub fn serve_snapshot(raw: &dyn Raw, args: &[String], out: &mut dyn io::Write) -
     let limits = Limits {
         per_format: per_format as usize,
         total: total as usize,
+        // SuperEditr keeps the time: the child only reads.
+        start: Duration::ZERO,
         open_wait: Duration::from_millis(open_ms),
         deadline: Duration::ZERO,
     };
@@ -1124,6 +1145,8 @@ pub mod fake {
         pub kills: AtomicUsize,
         /// The app that put the clipboard's contents there, when not "QuillPoint".
         pub owner: Mutex<Option<String>>,
+        /// How long the reader takes to start, as SuperEditr's own program can on a busy machine.
+        pub start_after: Mutex<Option<Duration>>,
     }
 
     impl Fake {
@@ -1243,8 +1266,16 @@ pub mod fake {
             let (started, thread) = std::sync::mpsc::channel();
             let finished = Arc::new(AtomicBool::new(false));
             let done = finished.clone();
+            let start_after = *self.start_after.lock().unwrap();
             std::thread::spawn(move || {
                 let _ = started.send(std::thread::current().id());
+                if let Some(wait) = start_after {
+                    std::thread::sleep(wait);
+                    // Stopped before it started: a killed process reads nothing.
+                    if fake.stopped_here() {
+                        return;
+                    }
+                }
                 super::read_all(&*fake, &limits, &mut |event| {
                     // Before it's sent: once SuperEditr has it, it stops the reader.
                     if matches!(event, Event::Done(_)) {
@@ -1367,6 +1398,37 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_slow_to_start_is_waited_for_and_not_blamed_on_the_owner() {
+        // A smoke run's snapshot timed out "waiting on the clipboard of SuperEditr" before any format
+        // was read: the reader, SuperEditr's own program, hadn't opened the clipboard in time, and
+        // the notice blamed the app that put the clipboard's contents there.
+        let clipboard = users_clipboard();
+        *clipboard.raw().start_after.lock().unwrap() = Some(Duration::from_millis(200));
+        let limits = quick();
+        assert!(limits.open_wait + limits.deadline < Duration::from_millis(200));
+        let snapshot = clipboard.snapshot(&limits).expect("a reader that starts late still reads the clipboard");
+        assert_eq!(snapshot.formats.len(), 3);
+        assert_eq!(clipboard.raw().kills.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_reader_that_never_starts_says_so_without_blaming_the_owner() {
+        let clipboard = users_clipboard();
+        *clipboard.raw().start_after.lock().unwrap() = Some(Duration::from_secs(3));
+        let limits = quick();
+        let started = Instant::now();
+        let why = clipboard.snapshot(&limits).unwrap_err();
+        assert_eq!(why, Incomplete::ReaderLate);
+        assert!(!why.to_string().contains("isn’t answering"), "{why}");
+        let took = started.elapsed();
+        assert!(took < limits.start + limits.open_wait + Duration::from_millis(200), "{took:?}");
+        assert_eq!(clipboard.raw().kills.load(Ordering::SeqCst), 1, "the reader was stopped");
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(clipboard.raw().open(), "the clipboard isn't left open");
+        clipboard.raw().close();
+    }
+
+    #[test]
     fn a_standard_format_is_named_in_capture_log() {
         let clipboard = Clipboard::new(Fake::with(&[(CF_UNICODETEXT, &utf16z("Brynlee"))]));
         *clipboard.raw().stall.lock().unwrap() = Some((CF_UNICODETEXT, Duration::from_millis(300)));
@@ -1431,6 +1493,8 @@ mod tests {
             Event::Done(Err(Incomplete::TooLarge { format: CF_DIB, bytes: 300 << 20 })),
             Event::Done(Err(Incomplete::NotCopyable(CF_PALETTE))),
             Event::Done(Err(Incomplete::Failed("0x800401d0".into()))),
+            Event::Done(Err(Incomplete::TimedOut)),
+            Event::Done(Err(Incomplete::ReaderLate)),
         ];
         let mut pipe = Vec::new();
         for event in &events {

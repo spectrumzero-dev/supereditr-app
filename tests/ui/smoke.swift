@@ -929,14 +929,15 @@ for _ in 0..<5 {
 shift(false)
 let settled = waitFor(5) { overlay() }
 check(settled != nil, "one suggestion once Shift comes up", "no overlay within 5 s")
-// The suggestion's line, once Shift is up, is SuperEditr's decision on the whole gesture. Every
-// attempt it made writes such a line, so a suggestion tried while Shift was held would be a second.
+// The suggestion's line, once Shift is up, is SuperEditr's decision on the whole gesture. Each
+// suggestion it shows writes a line ending ", shown", so one shown while Shift was held would be a
+// second. Attempts a later step replaced, and reads, write other automatic lines.
 let shiftShown = waitFor(5) { lastLogLine(since: shiftMark, containing: "after Shift selection, shown") }
-let shiftAttempts = logSince(shiftMark).filter { $0.contains("automatic") }
-check(!shownWhileHeld && shiftShown != nil && shiftAttempts.count == 1, "no suggestion while Shift is still held",
+let shiftShowings = logSince(shiftMark).filter { $0.contains("automatic") && $0.hasSuffix(", shown") }
+check(!shownWhileHeld && shiftShown != nil && shiftShowings.count == 1, "no suggestion while Shift is still held",
       shownWhileHeld ? "a panel opened between steps"
           : shiftShown == nil ? "capture.log has no suggestion shown after the Shift selection within 5 s"
-          : "automatic lines since Shift went down: \(shiftAttempts.joined(separator: " | "))")
+          : "suggestions shown since Shift went down: \(shiftShowings.joined(separator: " | "))")
 press(keyEscape)
 check(waitFor(3) { overlay() == nil ? true : nil } != nil, "Escape dismisses it", "overlay still showing")
 

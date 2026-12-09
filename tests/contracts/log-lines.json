@@ -284,7 +284,8 @@
       "text": "automatic com.apple.TextEdit: after Shift selection, shown",
       "matched_by": [
         { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "after Shift selection, shown" },
-        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "automatic" }
+        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "automatic" },
+        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": ", shown" }
       ]
     },
     {

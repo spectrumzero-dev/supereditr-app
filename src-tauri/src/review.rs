@@ -871,7 +871,8 @@ fn platform_panel_focused() -> bool {
 }
 
 /// Reacts to activity in other apps: dismiss transient overlays, start automatic reviews. On Windows,
-/// the keyboard hook reports a click outside SuperEditr's windows while the panel takes keys.
+/// the keyboard hook reports a click outside SuperEditr's windows while the panel shows, and the
+/// selection watcher reports selections and typing in the app in front.
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 pub fn on_watch_event(app: &AppHandle, event: WatchEvent) {
     match event {

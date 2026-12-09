@@ -27,8 +27,8 @@
 //!   `desktop_set_up`, `run_helper_command`, and the log: `log_path`, `set_trace` and `trace`.
 //!
 //! A module also has functions of its own that the app calls only inside a `cfg` for that system:
-//! the selection watcher on macOS and Linux (`start_selection_watcher`, and on Linux
-//! `watch_selections`), macOS's window glide, Linux's desktop setup and panel placement
+//! the selection watcher on macOS, Linux and Windows (`start_selection_watcher`, and on Linux and
+//! Windows `watch_selections`), macOS's window glide, Linux's desktop setup and panel placement
 //! (`place_overlay`, `focus_overlay`), Windows's `hotkey`, `keyboard`, `overlay`, `webview` and
 //! `login`, and `set_review_app`, which macOS and Windows provide for their keyboard hooks.
 //! The `const` items after the module selection check the signatures of some of the shared
@@ -48,6 +48,8 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub mod gesture;
 pub mod log_lines;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod selection_reports;
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod diagnostic_log;
@@ -221,7 +223,7 @@ pub fn mouse_button_down() -> bool {
 }
 
 /// Something the selection watcher noticed in another app.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WatchEvent {
     /// A selection may be finished: review it if nothing else happens within `settle`.
@@ -234,10 +236,11 @@ pub enum WatchEvent {
 
 /// How the user made a selection, for capture.log. After Select All, a capture that finds no
 /// selection is tried again briefly.
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux", windows)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionGesture {
-    // The Mac's watcher sees the gesture itself; Linux's only hears that the selection changed.
+    // The Mac's watcher sees the gesture itself; Linux's and Windows's only hear that the selection
+    // changed.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Drag,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -247,8 +250,9 @@ pub enum SelectionGesture {
     /// Shift with the arrow keys, Home/End or Page Up/Down, or a Shift-click.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Shift,
-    /// The app reported that its selection changed (AT-SPI, on Linux), without saying how.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// The app reported that its selection changed (AT-SPI on Linux, UI Automation on Windows),
+    /// without saying how.
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     Reported,
 }
 

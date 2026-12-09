@@ -8,7 +8,7 @@
   import { keySymbols } from "../lib/diff";
   import { api } from "./ipc";
   import { problemText } from "./signin";
-  import { isLinux, isMac, isWindows } from "../lib/platform";
+  import { isLinux, isWindows } from "../lib/platform";
   import { aiState } from "./ai";
 
   interface Props {
@@ -144,9 +144,6 @@
       </div>
       {#if trusted}
         <div class="inset tight"><Keycaps review={config.hotkeys.review} auto={config.auto_popup} /></div>
-        <!-- Automatic suggestions need a view of selections in other apps: macOS's Accessibility, or
-             AT-SPI's selection reports on Linux. Windows has neither yet. -->
-        {#if isMac() || isLinux()}
         <fieldset class="inset when">
           <legend>Show suggestions</legend>
           <label>
@@ -162,7 +159,6 @@
           {/if}
           <p class="hint">Change this anytime in Settings → General.</p>
         </fieldset>
-        {/if}
       {:else}
         <p class="detail">System Settings opens at Accessibility: turn on SuperEditr’s switch (a card at the bottom helps if it isn’t listed). This page updates when it’s done.</p>
       {/if}

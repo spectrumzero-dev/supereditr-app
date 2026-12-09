@@ -320,6 +320,17 @@ function Key($chord) { [Desk]::Press($chord); Start-Sleep -Milliseconds 150 }
 
 function App-Start { Start-Process $App | Out-Null }
 function App-Quit { Close-App supereditr }
+# Starts SuperEditr again, after App-Quit, and waits until it takes shortcuts: 5 s at least, then
+# until its keyboard hook is installed, for 30 s more at most. On a busy test machine the hook was
+# once installed about 20 s after the start, and a double press made before it never reached
+# SuperEditr.
+function App-Restart {
+  $mark = Log-Mark
+  App-Start
+  Start-Sleep 5
+  $line = Wait-Log $mark 'keyboard hook installed' 30
+  if (-not $line) { Note "SuperEditr's keyboard hook wasn't installed within 35 s of starting" }
+}
 function Settings-Window { [Desk]::Exact('supereditr', 'SuperEditr Settings') }
 # Presses a button in Settings by its name, waiting for the page to show it.
 function Settings-Press($pattern, $secs = 10) {
@@ -485,15 +496,40 @@ function Notepad-Open($text) {
   # Notepad reopens earlier tabs and their unsaved text unless its saved session is gone.
   Remove-Item "$env:LOCALAPPDATA\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\TabState\*", "$env:LOCALAPPDATA\Packages\Microsoft.WindowsNotepad_8wekyb3d8bbwe\LocalState\WindowState\*" -Force -ErrorAction SilentlyContinue
   [IO.File]::WriteAllText("$Root\smoke-sample.txt", $text, (New-Object Text.UTF8Encoding $false))
+  # Notepad's first start after the machine was rolled back took over 15 s once. Twice in 16 full
+  # runs a start showed no window for 40 s, while Notepad opened at once in every case before and
+  # after it: Notepad not starting, not SuperEditr. Notepad is started once more then, saying what
+  # there was, and the case stops if that shows nothing either.
+  $sw = [Diagnostics.Stopwatch]::StartNew()
   Start-Process notepad -ArgumentList "$Root\smoke-sample.txt"
-  # Notepad's first start after the machine was rolled back took over 15 s once.
-  $w = Wait-Window notepad 'smoke-sample' 40
+  $w = Wait-Window notepad 'smoke-sample' 25
+  if ($w -eq [IntPtr]::Zero) {
+    Note "Notepad's window didn't show in 25 s; starting it again. $(Describe-Notepad)"
+    Shot 'notepad-missing'
+    Close-App notepad
+    Start-Process notepad -ArgumentList "$Root\smoke-sample.txt"
+    $w = Wait-Window notepad 'smoke-sample' 40
+    $how = if ($w -eq [IntPtr]::Zero) { "still no window. $(Describe-Notepad)" } else { 'its window showed' }
+    Note "Notepad started again: $how"
+  }
+  if ($sw.Elapsed.TotalSeconds -gt 5) { Note "Notepad's window took $([int]$sw.Elapsed.TotalSeconds) s to show" }
   Start-Sleep 1
   Bring-Front $w 'Notepad'
   # Its document answers UI Automation once it has loaded: until then a review's read times out.
   $sw = [Diagnostics.Stopwatch]::StartNew()
   while ((Notepad-Text $w) -ne $text -and $sw.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 250 }
   $w
+}
+
+# Every Notepad process, with its parent, start, whether it answers and its main window, and every
+# visible Notepad window's title: what there was when Notepad's window didn't show.
+function Describe-Notepad {
+  $procs = @(Get-CimInstance Win32_Process -Filter "Name='Notepad.exe'" | ForEach-Object {
+    $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+    "$($_.ProcessId)<$($_.ParentProcessId) started $($_.CreationDate.ToString('HH:mm:ss.fff')) $($_.ExecutablePath) responding=$($p.Responding) main='$($p.MainWindowTitle)'"
+  })
+  $windows = @([Desk]::Windows('notepad', '') | ForEach-Object { "'$([Desk]::Title($_))' ($([Desk]::Class($_)))" })
+  "processes: $(if ($procs.Count) { $procs -join '; ' } else { 'none' }); visible windows: $(if ($windows.Count) { $windows -join '; ' } else { 'none' }); front: $(Describe-Foreground)"
 }
 
 function Notepad-Document($w) {
@@ -659,15 +695,13 @@ function Settings-Edit($script) {
   $j = $before | ConvertFrom-Json
   & $script $j
   [IO.File]::WriteAllText($Settings, ($j | ConvertTo-Json -Depth 50), (New-Object Text.UTF8Encoding $false))
-  App-Start
-  Start-Sleep 5
+  App-Restart
   $before
 }
 function Settings-Restore($before) {
   App-Quit
   [IO.File]::WriteAllText($Settings, $before, (New-Object Text.UTF8Encoding $false))
-  App-Start
-  Start-Sleep 5
+  App-Restart
 }
 
 # A double press is the string Settings records for Ctrl+E pressed twice (accelerators.json).
@@ -714,9 +748,8 @@ function Hook-Case {
   Begin-Case hook 'Windows removes the keyboard hook: SuperEditr notices, installs it again, and reviews still work'
   App-Quit
   $env:SUPEREDITR_TEST_DROP_HOOK_ON_F24 = '1'
-  App-Start
+  App-Restart
   Remove-Item Env:SUPEREDITR_TEST_DROP_HOOK_ON_F24
-  Start-Sleep 5
   # A case that stops early must not leave the dropping hook running under the cases after it.
   try {
     $w = Notepad-Open $Sample
@@ -737,8 +770,7 @@ function Hook-Case {
   } finally {
     Close-App notepad
     App-Quit
-    App-Start
-    Start-Sleep 5
+    App-Restart
   }
   End-Case
 }
@@ -905,6 +937,148 @@ function Browser-Case($name, $exe, $process, $image, $port) {
     Check "$name password: the clipboard is untouched" ((Clip-Text) -eq 'Rhyan copied this.') (Clip-Text)
   } finally {
     Close-App $process
+  }
+  End-Case
+}
+
+# Whether no suggestion shows for a selection made after MARK: 2.5 s on (more than a selection's
+# settle and a read), no panel shows and the log has no suggestion shown in the app IMG (a pattern).
+# '' when none showed; otherwise what did.
+function Automatic-Shown($mark, $img) {
+  Start-Sleep -Milliseconds 2500
+  if ((Panel) -ne [IntPtr]::Zero) { return "a panel shows: $(Flat (Panel-Text) 120)" }
+  $line = Log-Since $mark | Where-Object { $_ -match " automatic ${img}: after selection change, shown" } | Select-Object -First 1
+  if ($line) { return Bare $line }
+  ''
+}
+# The last automatic line since MARK, for a check's detail.
+function Automatic-Last($mark) { Bare (Log-Since $mark | Where-Object { $_ -match ' automatic' } | Select-Object -Last 1) }
+# Checks that SuperEditr, started again after MARK by Settings-Edit, has registered for selection
+# reports: Settings-Edit waits for the keyboard hook, which comes first, and a selection made before
+# this line is one SuperEditr never hears of. WHAT names the step.
+function Automatic-Watching($mark, $what) {
+  $line = Wait-Log $mark 'automatic: UI Automation reports selections' 20
+  Check "${what}: SuperEditr watches selections again after starting" ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+}
+
+# Automatic suggestions: with the setting on, a selection alone shows a suggestion, read through UI
+# Automation, while the app keeps the keyboard; a key typed in the app or a click elsewhere hides it.
+# An excluded app and a password field show nothing, and the log says why.
+function Automatic-Case {
+  Begin-Case automatic 'automatic suggestions: a selection alone shows one, only where SuperEditr may read'
+  $before = $null
+  # A case that stops early must not leave automatic suggestions on, an app excluded, or its apps
+  # open for the cases after it.
+  try {
+    # Opened, and its accessibility tree built, before suggestions are on: the warm-up's selections
+    # would each show one.
+    $chrome = Browser-Open 'Chrome' $Chrome 'chrome' 9222
+    # The warm-up leaves the text box focused with all its text selected. Selecting that again
+    # changes nothing, and Chrome reports no change that isn't one, so the Chrome step below would
+    # make no selection at all. Put the caret back at the start and leave the field.
+    $cleared = Cdp "(() => { const f = document.getElementById('plain'); f.setSelectionRange(0, 0); f.blur(); return document.activeElement !== f && f.selectionStart === f.selectionEnd; })()"
+    if ($cleared -isnot [bool] -or -not $cleared) { throw "Fixture precondition failed for Chrome plain. The page did not clear its selection ($cleared)." }
+    $mark = Log-Mark
+    $before = Settings-Edit { param($j) $j | Add-Member -Force NoteProperty auto_popup $true }
+    Automatic-Watching $mark 'automatic suggestions on'
+
+    # Notepad: select all, and press nothing more.
+    $w = Notepad-Open $Sample
+    $img = 'Notepad\.exe'
+    $mark = Log-Mark
+    Select-NotepadAll $w
+    $ms = Wait-Panel 8 $w
+    Check 'Notepad: a selection shows a suggestion, no shortcut pressed, and Notepad keeps the keyboard' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
+    $line = Wait-Log $mark " automatic ${img}: after selection change, shown" 6
+    Check 'Notepad: the log says it was shown' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    $text = Wait-PanelText '\d+ changes?' 15
+    Check 'Notepad: the suggestion shows a fix' ($text -match '\d+ changes?') $text
+    Shot 'automatic-notepad'
+    # A key typed in the app goes to the app, and hides the suggestion.
+    Key 'right'
+    Check 'Notepad: a key typed in the app hides the suggestion' (Wait-Closed 3)
+    $t = Notepad-Text $w
+    Check 'Notepad: the text is as it was' ($t -eq $Sample) $t
+    # A click elsewhere hides it too: in the document's far corner, away from the panel, which opens
+    # by the selection on the first line.
+    Select-NotepadAll $w
+    $ms = Wait-Panel 8 $w
+    Check 'Notepad: selecting again shows it again' ($ms -ge 0) "after $ms ms"
+    $box = (Notepad-Document $w).Current.BoundingRectangle
+    [Desk]::Click([int]($box.X + $box.Width - 40), [int]($box.Y + $box.Height - 30))
+    Check 'Notepad: a click elsewhere hides the suggestion' (Wait-Closed 4)
+    Shot 'automatic-notepad-clicked'
+    # A suggestion that replaces a notice which took the panel's keys gives them back to the app.
+    # The click left the caret alone, so the review shortcut opens a notice that takes the keys;
+    # Ctrl+A, which the notice leaves to the app, then selects, and the suggestion replaces it. A
+    # click would close the notice instead, so only a key makes this replacement. Ctrl+A comes
+    # straight after the notice: the shortcut's read went through UI Automation and changed nothing
+    # in Notepad, so Notepad's report of this selection isn't set aside as one of SuperEditr's own.
+    Key 'ctrl+shift+f2'
+    $ms = Wait-Panel 6 $w
+    Check 'Notepad: the review shortcut with nothing selected opens a notice' ($ms -ge 0) "after $ms ms"
+    $mark = Log-Mark
+    Select-NotepadAll $w
+    $line = Wait-Log $mark " automatic ${img}: after selection change, shown" 8
+    Check 'Notepad: a selection made with the notice open shows a suggestion in its place' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    $text = Wait-PanelText '\d+ changes?' 15
+    Check 'Notepad: the suggestion that replaced the notice shows a fix' ($text -match '\d+ changes?') $text
+    Key 'x'
+    Check 'Notepad: a letter typed after the notice hides the suggestion' (Wait-Closed 3)
+    $t = Notepad-Text $w
+    Check 'Notepad: the letter reached Notepad, over the selection' ($t -eq 'x') $t
+    Shot 'automatic-notepad-after-notice'
+    Close-App notepad
+
+    # Chrome: a page's text box, selected by the page.
+    $img = 'chrome\.exe'
+    $mark = Log-Mark
+    Select-BrowserField $chrome 'Chrome plain' 'plain' | Out-Null
+    $ms = Wait-Panel 8 $chrome
+    Check 'Chrome: a selection in a text box shows a suggestion, no shortcut pressed' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
+    $line = Wait-Log $mark " automatic ${img}: after selection change, shown" 6
+    Check 'Chrome: the log says it was shown' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    Shot 'automatic-chrome'
+    Panel-Close
+
+    # A password field shows nothing, and the log says its selection was seen and not read.
+    $mark = Log-Mark
+    Select-BrowserField $chrome 'Chrome password' 'password' | Out-Null
+    $line = Wait-Log $mark 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 5
+    # On a busy test machine Chrome once took over 3 s to answer UI Automation for this field, so
+    # SuperEditr couldn't tell it was a password field and read nothing: what this step checks
+    # didn't happen. The field is then left and selected once more.
+    if (-not $line -and (Log-Since $mark | Where-Object { $_ -match 'skipped: the selection couldn.t be read .Google Chrome isn.t responding' })) {
+      Note "Chrome didn't answer UI Automation for the password field in time; selecting it again"
+      $left = Cdp "(() => { const f = document.getElementById('password'); f.setSelectionRange(0, 0); f.blur(); return document.activeElement !== f; })()"
+      if ($left -isnot [bool] -or -not $left) { throw "Fixture precondition failed for Chrome password. The page did not leave the field ($left)." }
+      Start-Sleep 1
+      $again = Log-Mark
+      Select-BrowserField $chrome 'Chrome password' 'password' | Out-Null
+      $line = Wait-Log $again 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 5
+    }
+    $shown = Automatic-Shown $mark $img
+    Check 'Chrome: a password field shows nothing' ($shown -eq '') $shown
+    Check 'Chrome: the log says the password field was not read' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    Shot 'automatic-chrome-password'
+    Panel-Close
+
+    # An excluded app shows nothing, and the log says it was skipped.
+    $mark = Log-Mark
+    Settings-Edit { param($j) $j.excluded_apps = @($j.excluded_apps) + 'chrome.exe' } | Out-Null
+    Automatic-Watching $mark 'Chrome excluded'
+    $mark = Log-Mark
+    Select-BrowserField $chrome 'Chrome rich' 'rich' | Out-Null
+    $line = Wait-Log $mark 'skipped: the app is excluded' 5
+    $shown = Automatic-Shown $mark $img
+    Check 'an excluded app: the selection is skipped' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    Check 'an excluded app shows nothing' ($shown -eq '') $shown
+    Shot 'automatic-excluded'
+  } finally {
+    Panel-Close
+    Close-App notepad
+    Close-App chrome
+    if ($before) { Settings-Restore $before }
   }
   End-Case
 }
@@ -1306,6 +1480,7 @@ try {
     if (Wants hook) { Run-Case { Hook-Case } }
     if (Wants edge) { Run-Case { Browser-Case 'Edge' $Edge 'msedge' 'msedge.exe' 9223 } }
     if (Wants chrome) { Run-Case { Browser-Case 'Chrome' $Chrome 'chrome' 'chrome.exe' 9222 } }
+    if (Wants automatic) { Run-Case { Automatic-Case } }
     if (Wants terminal) { Run-Case { Terminal-Case } }
     if (Wants races) { Run-Case { Races-Case } }
     if (Wants lock) { Run-Case { Lock-Case } }

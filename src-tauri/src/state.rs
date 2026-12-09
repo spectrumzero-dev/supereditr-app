@@ -564,7 +564,7 @@ impl AppState {
     fn config_changed(&self, config: &Config) -> u64 {
         crate::platform::set_trace(config.diagnostic_log);
         // Apps report selections to SuperEditr only while automatic suggestions are on.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         crate::platform::watch_selections(config.auto_popup);
         // Any setting may change what a review would say: the AI, its model, the styles, the word
         // list. The next review asks afresh.

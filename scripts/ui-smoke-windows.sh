@@ -34,8 +34,8 @@
 #   --desktop-user NAME  the signed-in standard user whose desktop the tests drive
 #   --identity FILE      the SSH key for both hosts
 #   --out DIR            where results and screenshots go (default build/ui-smoke-windows)
-#   --only "CASE ..."    run only these cases: notepad keys double-press hook edge chrome terminal
-#                        races lock webview
+#   --only "CASE ..."    run only these cases: notepad keys double-press hook edge chrome automatic
+#                        terminal races lock webview
 #                        (install and first-run always run)
 #
 # When the test machine is a Proxmox virtual machine, these make each run start from a known state

@@ -321,11 +321,14 @@ fn on_main(app: &AppHandle, f: impl FnOnce(&AppHandle) + Send + 'static) {
 /// Without `keys`, on macOS, the panel still gets esc alone, so closing it leaves the app and its
 /// selection as they were.
 pub fn show(app: &AppHandle, keys: bool) {
-    let take_focus = keys && !platform::take_review_keys(true);
-    #[cfg(target_os = "macos")]
-    if !keys {
+    // A click elsewhere closes the panel, automatic suggestions included. Before the keys are let
+    // go, so the mouse hook stays on between the two.
+    #[cfg(windows)]
+    platform::keyboard::watch_clicks(true);
+    let take_focus = claim_keys(keys, platform::take_review_keys, || {
+        #[cfg(target_os = "macos")]
         platform::take_escape_key();
-    }
+    });
     on_main(app, move |app| {
         #[cfg(target_os = "macos")]
         {
@@ -434,8 +437,28 @@ pub fn forget_focus_return() {
     platform::forget_focus_target();
 }
 
+/// Sets which keys the panel takes as it shows, and returns whether it must take keyboard focus
+/// instead because they can't be taken. Every show sets them, whatever showed before: a panel can
+/// replace another without closing it, and an automatic suggestion that replaces a notice which took
+/// the keys must give them back, or every key typed into the app goes to the panel.
+/// `take_review_keys` is `platform::take_review_keys`; `take_escape_key` takes esc alone, on macOS.
+fn claim_keys(keys: bool, take_review_keys: impl FnOnce(bool) -> bool, take_escape_key: impl FnOnce()) -> bool {
+    if keys {
+        return !take_review_keys(true);
+    }
+    if cfg!(target_os = "macos") {
+        // Replaces taking them all.
+        take_escape_key();
+    } else {
+        take_review_keys(false);
+    }
+    false
+}
+
 pub fn hide(app: &AppHandle) {
     platform::take_review_keys(false);
+    #[cfg(windows)]
+    platform::keyboard::watch_clicks(false);
     // At once, not on the main thread: the app coming back to the front from here on isn't the user
     // moving on.
     #[cfg(windows)]
@@ -481,6 +504,40 @@ mod tests {
         TYPING_FOR.store(4242, Ordering::Relaxed);
         forget_focus_return();
         assert_eq!(TYPING_FOR.load(Ordering::Relaxed), 0);
+    }
+
+    /// What `claim_keys` asked the platform for: `Some(take)` for `take_review_keys`, `None` for
+    /// `take_escape_key`.
+    fn claimed(keys: bool, tap_runs: bool) -> (bool, Vec<Option<bool>>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let take_focus = claim_keys(
+            keys,
+            |take| {
+                calls.borrow_mut().push(Some(take));
+                tap_runs
+            },
+            || calls.borrow_mut().push(None),
+        );
+        (take_focus, calls.into_inner())
+    }
+
+    #[test]
+    fn a_panel_without_keys_gives_back_keys_a_panel_before_it_took() {
+        // A notice took the keys; an automatic suggestion replaces it without closing it.
+        assert_eq!(claimed(true, true), (false, vec![Some(true)]));
+        let (take_focus, calls) = claimed(false, true);
+        assert!(!take_focus);
+        if cfg!(target_os = "macos") {
+            assert_eq!(calls, vec![None], "esc alone, in place of every key");
+        } else {
+            assert_eq!(calls, vec![Some(false)]);
+        }
+    }
+
+    #[test]
+    fn a_panel_with_keys_takes_focus_only_where_they_cant_be_taken() {
+        assert_eq!(claimed(true, false), (true, vec![Some(true)]));
+        assert!(!claimed(false, false).0, "a panel without keys never takes focus");
     }
 
     #[test]

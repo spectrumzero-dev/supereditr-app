@@ -17,7 +17,8 @@
 # instead (lock_wait, from the start).
 #
 # A run stops as soon as it finds the lock another run's or gone, or can't mark it held for long
-# (lock_refresh), and then leaves the test machine as it is, without rolling it back.
+# (lock_refresh), and then leaves the test machine as it is, without rolling it back. A run waiting
+# for a backup on the Proxmox host to end, before it can roll back, marks the lock held on every wait.
 #
 #   SMOKE_WIN_LOCK_WAIT    how long to wait for another run's lock, in seconds (default 1800)
 #   SMOKE_WIN_LOCK_STALE   how long a lock lasts without being marked held (default 900)

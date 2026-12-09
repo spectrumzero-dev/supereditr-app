@@ -299,9 +299,12 @@ static READ_IN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// Reads the focused field, again and again within the budget while the app answers with something
 /// that isn't a field yet. A Chromium browser's read is also made again while its accessibility is
 /// still busy with an earlier request, such as the one SuperEditr makes when a window comes to the
-/// front.
+/// front. Any other app's read first waits, for a second at most, for UI Automation to finish an
+/// earlier call, such as an automatic read SuperEditr gave up on, and then gets its usual time.
 fn read_field(fields: &dyn Fields, profile: Profile, image: &str, pid: u32) -> Result<Field, ReadError> {
-    let started = Instant::now();
+    let first_started = Instant::now();
+    // When this read's own time began: at its first call UI Automation took.
+    let mut started = first_started;
     let browser = profile.chromium || profile.gecko;
     let first = !READ_IN.lock().unwrap_or_else(|p| p.into_inner()).contains(&pid);
     let (total, call) = match (browser, first) {
@@ -315,9 +318,23 @@ fn read_field(fields: &dyn Fields, profile: Profile, image: &str, pid: u32) -> R
     // Answers the app gave. A call that timed out or found UI Automation busy isn't one: a browser
     // still busy with an earlier call keeps its retries for answers without the selection.
     let mut answers = 0;
+    let mut asked = false;
     loop {
         let left = patience.total.saturating_sub(started.elapsed());
         let result = calls.time(|| fields.focused(left.min(patience.call)));
+        // A call that found UI Automation still inside an earlier one asked the app nothing. That
+        // call may be SuperEditr's own: an automatic read of the selection change a click made,
+        // given up on a moment before the review shortcut was pressed. Any app's read waits for
+        // it, up to READ_BUDGET, before its own time begins; otherwise a review shortcut in an app
+        // that answers in a moment would fall back to a copy, which puts the clipboard aside and
+        // so depends on the clipboard's owner answering. A browser waits within its own time.
+        let waited = !asked && !patience.retry_unanswered && matches!(result, Err(ReadError::Call(CallError::Wedged)));
+        if waited && first_started.elapsed() + RETRY + LEAST_CALL < READ_BUDGET {
+            std::thread::sleep(RETRY);
+            started = Instant::now();
+            continue;
+        }
+        asked |= !waited;
         if !matches!(result, Err(ReadError::Call(CallError::Timeout | CallError::Wedged))) {
             answers += 1;
         }
@@ -649,6 +666,40 @@ mod tests {
         assert_eq!(world.capture(true).unwrap().source, Source::Uia);
         assert!(world.reads() > 1, "read again once UI Automation was free");
         assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn a_shortcut_pressed_while_an_automatic_read_is_still_waiting_reads_through_ui_automation() {
+        // A smoke run clicked in Notepad and pressed the review shortcut with nothing selected. The
+        // click's automatic read timed out a moment before, with UI Automation still waiting on
+        // Notepad; the shortcut's read found it busy and fell back to a copy, whose clipboard
+        // snapshot then timed out, so the notice blamed the clipboard instead of saying "Select some
+        // text first."
+        let world = World::new("notepad.exe").in_process(4314).with_field(field(""));
+        assert!(matches!(world.capture(true), Err(PlatformError::NoSelection)), "a first read");
+        world.read_takes(OTHER_BUDGET + Duration::from_millis(60));
+        match world.capture(false) {
+            Err(PlatformError::Other(message)) => assert!(message.contains("isn’t responding"), "{message}"),
+            other => panic!("expected the automatic read to time out, got {other:?}"),
+        }
+        assert!(matches!(world.capture(true), Err(PlatformError::NoSelection)));
+        assert!(world.keys_sent().is_empty(), "no copy");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"), "clipboard untouched");
+    }
+
+    #[test]
+    fn an_earlier_call_that_never_ends_still_leaves_a_shortcut_its_copy() {
+        let world = World::new("notepad.exe")
+            .in_process(4315)
+            .with_field(field("Their going"))
+            .still_answering_an_earlier_call(Duration::from_secs(5))
+            .copying("Their going");
+        let started = Instant::now();
+        let capture = world.capture(true).unwrap();
+        assert_eq!(capture.source, Source::Copy);
+        assert_eq!(world.keys_sent(), ["Ctrl+C"]);
+        let took = started.elapsed();
+        assert!(took >= READ_BUDGET - RETRY - LEAST_CALL && took < READ_BUDGET * 3, "{took:?}");
     }
 
     #[test]

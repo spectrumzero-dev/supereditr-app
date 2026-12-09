@@ -314,6 +314,18 @@ pub fn read_all(raw: &dyn Raw, limits: &Limits, emit: &mut dyn FnMut(Event)) {
     emit(Event::Done(result));
 }
 
+/// How far a snapshot's reader got before its deadline, for capture.log: when it opened the
+/// clipboard, and when it began the read it was still in, both counted from the snapshot's start.
+fn progress(opened: Option<Duration>, reading: Option<Duration>) -> String {
+    match (opened, reading) {
+        (None, _) => "the reader never opened the clipboard".into(),
+        (Some(opened), None) => format!("the reader opened the clipboard after {opened:?}"),
+        (Some(opened), Some(reading)) => {
+            format!("the reader opened the clipboard after {opened:?} and began this read after {reading:?}")
+        }
+    }
+}
+
 /// How long a late copy is watched for after a guarded copy gave up. A Chromium browser busy
 /// building its accessibility tree took its Ctrl+C after the copy had been given up on.
 const LATE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5000 });
@@ -428,12 +440,23 @@ impl<R: Raw> Clipboard<R> {
         let until = started + limits.open_wait + limits.deadline;
         let mut sequence = None;
         let mut formats = Vec::new();
+        // When the reader opened the clipboard and began its latest read, for capture.log: a reader
+        // that started late was held up by the machine, one stuck in a read by the clipboard's owner.
+        let mut opened = None;
+        let mut reading = None;
         let result = loop {
             match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
-                Ok(Event::Opened(at)) => sequence = Some(at),
-                Ok(Event::Reading(format)) => self.waiting.store(format, Ordering::Release),
+                Ok(Event::Opened(at)) => {
+                    sequence = Some(at);
+                    opened = Some(started.elapsed());
+                }
+                Ok(Event::Reading(format)) => {
+                    self.waiting.store(format, Ordering::Release);
+                    reading = Some(started.elapsed());
+                }
                 Ok(Event::Format(format, data)) => {
                     self.waiting.store(0, Ordering::Release);
+                    reading = None;
                     formats.push((format, data));
                 }
                 Ok(Event::Done(Ok(()))) => match sequence {
@@ -463,9 +486,10 @@ impl<R: Raw> Clipboard<R> {
                     self.raw.close();
                 }
                 super::trace(format_args!(
-                    "clipboard: timed out after {:?} waiting on {}; the reader was stopped, and the clipboard {}",
+                    "clipboard: timed out after {:?} waiting on {} ({}); the reader was stopped, and the clipboard {}",
                     started.elapsed(),
                     self.stuck(),
+                    progress(opened, reading),
                     if free { "is free".to_string() } else { format!("is held by {:?}", self.raw.holder()) }
                 ));
             }
@@ -1351,6 +1375,19 @@ mod tests {
         assert_eq!(standard_name(CF_DIB), Some("CF_DIB"));
         assert_eq!(standard_name(CF_DSPENHMETAFILE), Some("CF_DSPENHMETAFILE"));
         assert_eq!(standard_name(0xC100), None, "a registered format keeps its own name");
+    }
+
+    #[test]
+    fn capture_log_says_how_far_a_timed_out_reader_got() {
+        // A stuck read and a reader started late by a busy machine both time out; when each step
+        // began tells them apart.
+        let ms = Duration::from_millis;
+        assert_eq!(progress(None, None), "the reader never opened the clipboard");
+        assert_eq!(progress(Some(ms(1400)), None), "the reader opened the clipboard after 1.4s");
+        assert_eq!(
+            progress(Some(ms(25)), Some(ms(30))),
+            "the reader opened the clipboard after 25ms and began this read after 30ms"
+        );
     }
 
     #[test]

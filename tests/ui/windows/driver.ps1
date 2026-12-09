@@ -41,6 +41,18 @@ $Chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 $Edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
 $Arrow = [string][char]0x2192
 
+# Values shared with the app, each pinned to the app's by tests/contracts/driver-constants.json.
+# The panel's window, in logical pixels: its width, and the transparent room around the card for its
+# shadow at the side and top; the card opens this far below the selection (overlay.rs).
+$PanelWidth = 548
+$PanelPadSide = 26
+$PanelPadTop = 16
+$PanelGap = 8
+# The most time between the two presses of a double press (double_press.rs).
+$DoublePressWindowMs = 300
+# How often, at most, SuperEditr checks its keyboard hook while the user is active (key_hook.rs).
+$HookProbeEveryMs = 5000
+
 # Results ------------------------------------------------------------------------------------
 
 $script:Case = ''
@@ -619,11 +631,11 @@ function Placement-Check($w) {
   } catch { $sel = $null }
   $r = New-Object Desk+RECT
   [Desk]::GetWindowRect($p, [ref]$r) | Out-Null
-  $card = @{ X = $r.Left + [Math]::Round(26 * $scale); Y = $r.Top + [Math]::Round(16 * $scale) }
+  $card = @{ X = $r.Left + [Math]::Round($PanelPadSide * $scale); Y = $r.Top + [Math]::Round($PanelPadTop * $scale) }
   $detail = "scale $scale; window $($r.Right - $r.Left)x$($r.Bottom - $r.Top) at $($r.Left),$($r.Top); card at $($card.X),$($card.Y); selection $(if ($sel) { "$($sel.Left),$($sel.Top) to $($sel.Right),$($sel.Bottom)" })"
   Note "placement: $detail"
-  Check "the panel is 548 logical pixels wide at the screen's scale" ([Math]::Abs(($r.Right - $r.Left) - [Math]::Round(548 * $scale)) -le 1) $detail
-  Check 'the card opens at the selection''s left edge, just below it' ($sel -and [Math]::Abs($card.X - $sel.Left) -le 2 -and [Math]::Abs($card.Y - ($sel.Bottom + 8 * $scale)) -le 2) $detail
+  Check "the panel is $PanelWidth logical pixels wide at the screen's scale" ([Math]::Abs(($r.Right - $r.Left) - [Math]::Round($PanelWidth * $scale)) -le 1) $detail
+  Check 'the card opens at the selection''s left edge, just below it' ($sel -and [Math]::Abs($card.X - $sel.Left) -le 2 -and [Math]::Abs($card.Y - ($sel.Bottom + $PanelGap * $scale)) -le 2) $detail
 }
 
 function Keys-Case {
@@ -667,8 +679,18 @@ function Keys-Case {
   $typed = try { $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { '' }
   Check 'typing goes into the instruction box' ($typed -eq 'make it shorter') "box holds '$typed'"
   Shot 'keys-typing-instruction'
+  # The instruction box going away is SuperEditr's answer to Esc. The panel is looked at after it,
+  # and no sooner than 600 ms after the key, time enough for the panel to have closed had Esc closed it.
   Key 'esc'
-  Start-Sleep -Milliseconds 600
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $panel = Panel
+    $edit = if ($panel -ne [IntPtr]::Zero) { Ui-Find $panel '*' $EditType }
+    if ($panel -eq [IntPtr]::Zero -or -not $edit) { break }
+    Start-Sleep -Milliseconds 100
+  } while ($sw.Elapsed.TotalSeconds -lt 3)
+  $left = 600 - 150 - $sw.ElapsedMilliseconds
+  if ($left -gt 0) { Start-Sleep -Milliseconds $left }
   $panel = Panel
   $edit = if ($panel -ne [IntPtr]::Zero) { Ui-Find $panel '*' $EditType }
   Check 'Esc while typing an instruction cancels it' ($panel -ne [IntPtr]::Zero -and -not $edit) $(if ($edit) { 'the box is still there' })
@@ -721,7 +743,8 @@ function Double-Case {
     # web, so the driver doesn't press it once.
     Select-NotepadAll $w
     $mark = Log-Mark
-    Key 'ctrl+e'
+    [Desk]::Press('ctrl+e')
+    Start-Sleep -Milliseconds ($DoublePressWindowMs / 3)
     Key 'ctrl+e'
     $ms = Wait-Panel 6 $w
     Check 'Ctrl+E pressed twice opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
@@ -755,10 +778,16 @@ function Hook-Case {
     $w = Notepad-Open $Sample
     $mark = Log-Mark
     Key 'f24'
-    Start-Sleep 4
-    # Input the removed hook doesn't see, as a person's typing would be.
-    for ($i = 0; $i -lt 8; $i++) { Key 'shift'; Start-Sleep -Milliseconds 500 }
-    $line = Wait-Log $mark 'keyboard hook installed again' 15
+    # Input the removed hook doesn't see, as a person's typing would be, until SuperEditr says it
+    # installed the hook again. It checks at most once per $HookProbeEveryMs ms, so this goes on for
+    # three of those and some more.
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    do {
+      Key 'shift'
+      Start-Sleep -Milliseconds 350
+      $line = Wait-Log $mark 'keyboard hook installed again' 0
+    } while (-not $line -and $sw.ElapsedMilliseconds -lt 3 * $HookProbeEveryMs + 5000)
+    if (-not $line) { $line = Wait-Log $mark 'keyboard hook installed again' 5 }
     Check 'the removed hook is noticed and installed again' ([bool]$line) $(if ($line) { Bare $line } else { (Log-Since $mark | ForEach-Object { Bare $_ }) -join '; ' })
     # Notepad is known safe, so Enter applies. Plain Enter reaches the panel only through the hook,
     # unlike Alt+Enter, which is also a registered shortcut while the panel shows; without the hook
@@ -941,12 +970,18 @@ function Browser-Case($name, $exe, $process, $image, $port) {
   End-Case
 }
 
-# Whether no suggestion shows for a selection made after MARK: 2.5 s on (more than a selection's
-# settle and a read), no panel shows and the log has no suggestion shown in the app IMG (a pattern).
-# '' when none showed; otherwise what did.
-function Automatic-Shown($mark, $img) {
-  Start-Sleep -Milliseconds 2500
+# Whether SuperEditr decided to show no suggestion for a selection made after MARK, and shows none.
+# DECISION is the pattern of SuperEditr's line saying why, waited for for 5 s at most. Then, and no
+# sooner than 2.5 s after the call (more than a selection's settle and a read), no panel shows and
+# the log has no suggestion shown in the app IMG (a pattern). '' when SuperEditr decided and none
+# showed; otherwise what went wrong. Without the line it fails: nothing shows SuperEditr decided.
+function Automatic-Shown($mark, $img, $decision) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $decided = Wait-Log $mark $decision 5
+  $left = 2500 - $sw.ElapsedMilliseconds
+  if ($left -gt 0) { Start-Sleep -Milliseconds $left }
   if ((Panel) -ne [IntPtr]::Zero) { return "a panel shows: $(Flat (Panel-Text) 120)" }
+  if (-not $decided) { return "no line saying why within 5 s; last: $(Automatic-Last $mark)" }
   $line = Log-Since $mark | Where-Object { $_ -match " automatic ${img}: after selection change, shown" } | Select-Object -First 1
   if ($line) { return Bare $line }
   ''
@@ -1057,7 +1092,7 @@ function Automatic-Case {
       Select-BrowserField $chrome 'Chrome password' 'password' | Out-Null
       $line = Wait-Log $again 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 5
     }
-    $shown = Automatic-Shown $mark $img
+    $shown = Automatic-Shown $(if ($again) { $again } else { $mark }) $img 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields'
     Check 'Chrome: a password field shows nothing' ($shown -eq '') $shown
     Check 'Chrome: the log says the password field was not read' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
     Shot 'automatic-chrome-password'
@@ -1069,8 +1104,8 @@ function Automatic-Case {
     Automatic-Watching $mark 'Chrome excluded'
     $mark = Log-Mark
     Select-BrowserField $chrome 'Chrome rich' 'rich' | Out-Null
-    $line = Wait-Log $mark 'skipped: the app is excluded' 5
-    $shown = Automatic-Shown $mark $img
+    $shown = Automatic-Shown $mark $img 'skipped: the app is excluded'
+    $line = Wait-Log $mark 'skipped: the app is excluded' 1
     Check 'an excluded app: the selection is skipped' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
     Check 'an excluded app shows nothing' ($shown -eq '') $shown
     Shot 'automatic-excluded'
@@ -1289,7 +1324,9 @@ function Races-Case {
   $text = Wait-PanelText "couldn.t confirm" 3
   Check 'late paste: the panel says the change couldn''t be confirmed and offers the suggestion' ($text -match "couldn.t confirm" -and $text -match 'Copy suggestion') $text
   Shot 'race-late-uncertain'
-  Start-Sleep 3
+  # The fix showing up in the field is the late paste landing; the clipboard and log are read after it.
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  while (-not (Fixed-Once (Pad-Text 'late')) -and $sw.Elapsed.TotalSeconds -lt 8) { Start-Sleep -Milliseconds 200 }
   Check 'late paste: the late paste brings the fix, once' (Fixed-Once (Pad-Text 'late')) (Pad-Text 'late')
   Check 'late paste: the clipboard still holds the fix, not the old clipboard' (Fixed-Once (Clip-Text)) (Clip-Text)
   $replaces = @(Log-Since $lateMark | Where-Object { $_ -match ' replace racepad\.exe' })
@@ -1411,9 +1448,9 @@ function Lock-Case {
   $answer = Ask 'lock' 150
   $unlocked = Epoch
   Check 'the controller pressed the shortcut at the lock screen and unlocked' ($answer -match 'unlocked') $answer
+  # Time for anything SuperEditr did late to show; the log is read after the review below, which is
+  # the sign it was running and logging all along.
   Start-Sleep 2
-  $while = @(Log-Since $mark | Where-Object { $t = Log-Time $_; $t -ge $locked -and $t -le $unlocked })
-  Check 'no review started or text was replaced while locked' (-not ($while | Where-Object { $_ -match ' shortcut 0x1| replace ' })) (($while | ForEach-Object { Bare $_ }) -join '; ')
   $p = Panel
   Check 'after unlocking, the panel is closed' ($p -eq [IntPtr]::Zero) "panel $p"
   $t = Notepad-Text $w
@@ -1425,6 +1462,9 @@ function Lock-Case {
   Bring-Front $w 'Notepad'
   Review 'after unlocking' 'Notepad.exe' 'lock-review' -beforeReview { Select-NotepadAll $w }
   Check 'after unlocking: a review applies' ((Outcome $script:Result) -eq 'applied') $script:Result
+  $while = @(Log-Since $mark | Where-Object { $t = Log-Time $_; $t -ge $locked -and $t -le $unlocked })
+  $reviews = @(Log-Since $mark | Where-Object { $_ -match ' shortcut 0x1' })
+  Check 'no review started or text was replaced while locked' ($reviews.Count -eq 1 -and -not ($while | Where-Object { $_ -match ' shortcut 0x1| replace ' })) "$($reviews.Count) review shortcut lines since locking, 1 expected (the review after unlocking); while locked: $(($while | ForEach-Object { Bare $_ }) -join '; ')"
   Close-App notepad
   End-Case
 }

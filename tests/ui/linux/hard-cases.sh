@@ -207,8 +207,9 @@ silent_client_case() {
 # login starts it again from its autostart entry.
 restart_case() {
   begin_case hyprland-restart "Hyprland exits and the session starts again"
-  local old new binds count opened
+  local old new binds count opened mark bound decided
   old="$(vm 'echo $HYPRLAND_INSTANCE_SIGNATURE')"
+  mark="$(vm log_mark)"
   vm 'hyprctl dispatch "hl.dsp.exit()" > /dev/null' || true
   sleep 5
   check "SuperEditr stops with the session" "$(ok is "$(vm 'pgrep -x supereditr | wc -l' | tr -d ' ')" 0)"
@@ -220,11 +221,16 @@ restart_case() {
     sleep 2
   done
   check "a new Hyprland is running" "$(ok both isnt "$new" "" isnt "$new" "$old")"
+  # SuperEditr's lines saying it bound its keys and whether Settings opens are its decisions. The
+  # binds and windows are looked at after them, and no sooner than before.
+  bound="$(vm "wait_log $mark 'Hyprland: bound [0-9]+ keys' 20")"
+  decided="$(vm "wait_log $mark 'start: Settings ' 5")"
   binds="$(vm 'for _ in $(seq 100); do [ "$(d_binds)" -ge 2 ] && break; sleep 0.2; done; sleep 3; d_binds')"
   count="$(vm 'pgrep -x supereditr | wc -l' | tr -d ' ')"
   check "the login starts SuperEditr once, with its binds once" "$(ok both is "$count" 1 is "$binds" 2)" "$count running, $binds binds"
+  check "after the login, SuperEditr says it bound its keys" "$(ok isnt "$bound" "")" "${bound#* }"
   opened="$(vm 'd_addr "^supereditr \| SuperEditr Settings$"')"
-  check "Settings doesn't open at login once Omarchy is set up" "$(ok is "$opened" null)"
+  check "Settings doesn't open at login once Omarchy is set up" "$(ok both has "$decided" "start: Settings stays closed" is "$opened" null)" "${decided#* }"
   vm 'sleep 3; shot 85-after-restart'
   local e
   e="$(start_editor "" smoke-restart.txt | tail -1)"

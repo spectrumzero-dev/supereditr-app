@@ -265,7 +265,7 @@
       "writer": "Automatic + OverMaximum",
       "text": "automatic com.apple.TextEdit: after ⌘A, skipped: 3000 characters, over the maximum of 2000",
       "matched_by": [
-        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "over the maximum of 2000" }
+        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "over the maximum of \\(autoMaxChars)", "vars": { "\\(autoMaxChars)": "2000" } }
       ]
     },
     {
@@ -276,6 +276,15 @@
         { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "skipped: the app is excluded" },
         { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "skipped: the app is excluded" },
         { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "skipped: the app is excluded" }
+      ]
+    },
+    {
+      "id": "automatic-shown-shift",
+      "writer": "Automatic",
+      "text": "automatic com.apple.TextEdit: after Shift selection, shown",
+      "matched_by": [
+        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "after Shift selection, shown" },
+        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "automatic" }
       ]
     },
     {
@@ -392,7 +401,7 @@
       "text": "paste chromium: the whole selection: 6 changes take 5 writes, more than 4",
       "matched_by": [
         { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "paste chromium: " },
-        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "take [0-9]+ writes, more than 4" }
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "take [0-9]+ writes, more than $MAX_WRITES", "vars": { "$MAX_WRITES": "4" } }
       ]
     },
     {
@@ -474,6 +483,26 @@
       ]
     },
     {
+      "id": "hyprland-bound",
+      "writer": "HyprlandBound",
+      "text": "Hyprland: bound 2 keys",
+      "matched_by": [
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "Hyprland: bound [0-9]+ keys" },
+        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "Hyprland: bound [0-9]+ keys" }
+      ]
+    },
+    {
+      "id": "startup-settings-closed",
+      "writer": "StartupSettings",
+      "text": "start: Settings stays closed",
+      "matched_by": [
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "start: Settings " },
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "start: Settings stays closed" },
+        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "start: Settings " },
+        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "start: Settings stays closed" }
+      ]
+    },
+    {
       "id": "webview-stopped",
       "writer": "WebviewStopped",
       "text": "webview: the overlay window's Renderer process stopped",
@@ -499,7 +528,8 @@
       "writer": "HotkeyPressed",
       "text": "shortcut 0x1: Some(Review)",
       "matched_by": [
-        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": " shortcut 0x1| replace " }
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": " shortcut 0x1| replace " },
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": " shortcut 0x1" }
       ]
     },
     {

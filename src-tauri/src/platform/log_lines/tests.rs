@@ -148,6 +148,12 @@ fn written(id: &str) -> String {
             outcome: &outcome_in_source("skipped: the field isn't editable"),
         }
         .to_string(),
+        "automatic-shown-shift" => Automatic {
+            app: Some("com.apple.TextEdit"),
+            gesture: &super::super::SelectionGesture::Shift,
+            outcome: &outcome_in_source("shown"),
+        }
+        .to_string(),
         "automatic-shown-gtk" => Automatic {
             app: Some("org.gnome.TextEditor"),
             gesture: &super::super::SelectionGesture::Reported,
@@ -189,6 +195,7 @@ fn written(id: &str) -> String {
         "pasted-in-place" => PastedInPlace { app: "chromium", changes: 2, writes: 2, ms: 310 }.to_string(),
         "pasted-in-place-in-steps" => PastedInPlace { app: "chromium", changes: 5, writes: 4, ms: 640 }.to_string(),
         "pasted-whole-too-many-writes" => {
+            // The driver looks for the most writes it knows (tests/contracts/driver-constants.json).
             PastedWhole { app: "chromium", why: &TooManyWrites { changes: 6, writes: 5, max: 4 } }.to_string()
         }
         "pasted-whole-too-many-changes" => PastedWhole {
@@ -211,6 +218,8 @@ fn written(id: &str) -> String {
                 .to_string()
         }
         "hyprland-reloaded" => HyprlandReloaded { binds: 2 }.to_string(),
+        "hyprland-bound" => HyprlandBound { keys: 2 }.to_string(),
+        "startup-settings-closed" => StartupSettings { opens_at: None }.to_string(),
         "webview-stopped" => WebviewStopped { window: "overlay", process: RENDERER }.to_string(),
         "webview-made-again" => WebviewMadeAgain { window: "overlay", took: ms(850) }.to_string(),
         "hotkey-pressed" => HotkeyPressed { id: 1, action: &Some(Action::Review) }.to_string(),

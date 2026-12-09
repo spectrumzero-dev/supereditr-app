@@ -391,6 +391,37 @@ impl Display for HyprlandReloaded {
     }
 }
 
+/// SuperEditr bound its keys in Hyprland, as it starts or when a shortcut changes (Linux):
+/// `Hyprland: bound 2 keys`. The driver waits for it before counting the binds, so a count taken too
+/// early can't pass.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct HyprlandBound {
+    pub keys: usize,
+}
+
+impl Display for HyprlandBound {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "Hyprland: bound {} keys", self.keys)
+    }
+}
+
+/// Whether Settings opens by itself as SuperEditr starts: `start: Settings opens at welcome`, or
+/// `start: Settings stays closed`. The Linux driver waits for the second before checking that no
+/// Settings window opened.
+pub struct StartupSettings<'a> {
+    /// The page Settings opens at, or `None` when it stays closed.
+    pub opens_at: Option<&'a str>,
+}
+
+impl Display for StartupSettings<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self.opens_at {
+            Some(page) => write!(f, "start: Settings opens at {page}"),
+            None => write!(f, "start: Settings stays closed"),
+        }
+    }
+}
+
 /// One of a window's WebView2 processes stopped (Windows): `webview: the overlay window's Renderer
 /// process stopped`.
 #[cfg_attr(not(windows), allow(dead_code))]

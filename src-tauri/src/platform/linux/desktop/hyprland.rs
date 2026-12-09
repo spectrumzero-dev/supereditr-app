@@ -112,11 +112,19 @@ impl HyprlandDesktop {
     /// to run again after a config reload.
     pub fn set_binds(&self, remove: &[String], add: Vec<String>) -> Vec<String> {
         let mut problems = Vec::new();
-        for lua in remove.iter().chain(&add) {
+        for lua in remove {
             if let Err(error) = self.eval(lua) {
                 problems.push(error.to_string());
             }
         }
+        let mut keys = 0;
+        for lua in &add {
+            match self.eval(lua) {
+                Ok(()) => keys += 1,
+                Err(error) => problems.push(error.to_string()),
+            }
+        }
+        super::super::trace(format_args!("{}", crate::platform::log_lines::HyprlandBound { keys }));
         self.runtime.lock().unwrap().binds = add;
         problems
     }

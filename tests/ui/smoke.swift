@@ -123,7 +123,24 @@ func skipEnvironment(_ reason: String) -> Never {
 
 // MARK: Events
 
-let replayMark: Int64 = 0x5345_4454  // SuperEditr's marker on keys it replays ("SEDT")
+// MARK: Values shared with the app
+// Each is pinned to the app's own value by tests/contracts/driver-constants.json, so a change to the
+// app's value fails `scripts/check.sh` until this driver changes with it.
+
+/// SuperEditr's marker on keys it replays ("SEDT"): REPLAY_MARK in platform/macos/keys.rs.
+let replayMark: Int64 = 0x5345_4454
+/// How long SuperEditr holds a first ⌘E for a second (double_press::WINDOW), in milliseconds.
+let doublePressWindowMs: Double = 300
+/// The suggestion panel's window, including the transparent room for its shadow (overlay::WIDTH),
+/// and that room on each side (overlay::PAD_SIDE), in points.
+let panelWidth: CGFloat = 548
+let panelPadSide: CGFloat = 26
+/// The Accessibility guide card (CARD_WIDTH in permission_guide.rs) and the room for its shadow on
+/// each side of its window (SHADOW), in points.
+let guideCardWidth: CGFloat = 368
+let guideShadow: CGFloat = 28
+/// The longest selection an automatic suggestion takes by default (Config's auto_max_chars).
+let autoMaxChars = 2000
 let keyE: CGKeyCode = 14, keyA: CGKeyCode = 0, keyEscape: CGKeyCode = 53, keyTab: CGKeyCode = 48, keySpace: CGKeyCode = 49
 let keyShift: CGKeyCode = 56, keyRight: CGKeyCode = 124, keyUp: CGKeyCode = 126, keyReturn: CGKeyCode = 36, keyV: CGKeyCode = 9, keyR: CGKeyCode = 15, keyDown: CGKeyCode = 125, keyC: CGKeyCode = 8
 
@@ -142,6 +159,13 @@ func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
         event.post(tap: .cghidEventTap)
         usleep(25_000)
     }
+}
+
+/// ⌘E E: ⌘E twice, the second well inside the double-press window.
+func pressCommandEE() {
+    press(keyE, .maskCommand)
+    pump(doublePressWindowMs / 1000 / 3)
+    press(keyE, .maskCommand)
 }
 
 /// Runs the main run loop, so the key logger below receives events.
@@ -192,11 +216,11 @@ func windows(bundleID: String) -> [Window] {
 }
 
 let superEditr = "app.supereditr"
-/// SuperEditr’s suggestion panel: about 548 points wide (Settings is 900, the guide card 424).
-func overlay() -> Window? { windows(bundleID: superEditr).first { (400...700).contains($0.frame.width) } }
-/// The permission guide card's window, about 424 points wide: a 368-point card with 28 points around
-/// it for its shadow.
-func guideCard() -> Window? { windows(bundleID: superEditr).first { $0.frame.width < 470 } }
+/// SuperEditr’s suggestion panel, `panelWidth` wide give or take (Settings is 900 points wide).
+func overlay() -> Window? { windows(bundleID: superEditr).first { abs($0.frame.width - panelWidth) <= 150 } }
+/// The permission guide card's window, `guideCardWidth` and its shadow's room wide: narrower than
+/// the panel by far.
+func guideCard() -> Window? { windows(bundleID: superEditr).first { $0.frame.width < (guideCardWidth + 2 * guideShadow + panelWidth) / 2 - 16 } }
 
 /// What the window server's list shows of an app's windows. SuperEditr finds System Settings this
 /// way to place the guide card, so an empty list here explains a missing card.
@@ -564,9 +588,7 @@ func selectOccurrence(_ occurrence: Int, of word: String) -> Bool {
 func checkMovedSelection(_ name: String, word: String, fix: String, screenshotTo path: String) {
     check(selectOccurrence(1, of: word), "\(name): the first “\(word)” is selected")
     let before = focusedElement().flatMap { attribute($0, kAXValueAttribute) as? String } ?? ""
-    press(keyE, .maskCommand)
-    pump(0.1)
-    press(keyE, .maskCommand)
+    pressCommandEE()
     guard waitFor(5, { overlay() }) != nil else {
         check(false, "\(name): ⌘E E reviews the first “\(word)”", "no overlay within 5 s")
         return
@@ -797,9 +819,7 @@ if accessibilityCycle {
     // Dismiss the automatic suggestion so only the shortcut can open the review.
     if waitFor(5, { overlay() }) != nil { press(keyEscape) }
     require(waitFor(3) { overlay() == nil ? true : nil } != nil, "the panel is closed before the shortcut")
-    press(keyE, .maskCommand)
-    pump(0.1)
-    press(keyE, .maskCommand)
+    pressCommandEE()
     check(waitFor(5) { overlay() } != nil && !app.isTerminated, "a double press opens a review without relaunching SuperEditr")
     finish(failures.isEmpty ? 0 : 1)
 }
@@ -866,11 +886,10 @@ if automatic == nil { screenshot(window: nil, rect: NSScreen.screens.first?.fram
 if let automatic {
     screenshot(window: automatic, to: outDir + "/automatic.png")
     // The panel opens at the selection: inside the TextEdit window, not elsewhere on screen. The
-    // panel's window extends 26 points past its card on each side for the shadow
-    // (PAD_SIDE in src-tauri/src/overlay.rs), so a selection near the window's left edge puts the
-    // window, though not the card, outside TextEdit's.
+    // panel's window extends `panelPadSide` points past its card on each side for the shadow, so a
+    // selection near the window's left edge puts the window, though not the card, outside TextEdit's.
     if let editor = windows(bundleID: "com.apple.TextEdit").first?.frame {
-        let cardX = automatic.frame.minX + 26
+        let cardX = automatic.frame.minX + panelPadSide
         let near = cardX >= editor.minX - 1 && cardX < editor.maxX
             && automatic.frame.minY >= editor.minY && automatic.frame.minY < editor.maxY
         check(near, "the panel opens at the selection", "panel \(automatic.frame), TextEdit window \(editor)")
@@ -899,6 +918,7 @@ section("1b")
 // 1b. Extending a selection with Shift held shows nothing until Shift comes up, then one panel.
 press(keyUp, .maskCommand)  // to the start of the text, nothing selected
 pump(0.5)
+let shiftMark = logMark()
 shift(true)
 var shownWhileHeld = false
 for _ in 0..<5 {
@@ -906,10 +926,18 @@ for _ in 0..<5 {
     pump(0.3)
     shownWhileHeld = shownWhileHeld || overlay() != nil
 }
-check(!shownWhileHeld, "no suggestion while Shift is still held", "a panel opened between steps")
 shift(false)
 let settled = waitFor(5) { overlay() }
 check(settled != nil, "one suggestion once Shift comes up", "no overlay within 5 s")
+// The suggestion's line, once Shift is up, is SuperEditr's decision on the whole gesture. Each
+// suggestion it shows writes a line ending ", shown", so one shown while Shift was held would be a
+// second. Attempts a later step replaced, and reads, write other automatic lines.
+let shiftShown = waitFor(5) { lastLogLine(since: shiftMark, containing: "after Shift selection, shown") }
+let shiftShowings = logSince(shiftMark).filter { $0.contains("automatic") && $0.hasSuffix(", shown") }
+check(!shownWhileHeld && shiftShown != nil && shiftShowings.count == 1, "no suggestion while Shift is still held",
+      shownWhileHeld ? "a panel opened between steps"
+          : shiftShown == nil ? "capture.log has no suggestion shown after the Shift selection within 5 s"
+          : "suggestions shown since Shift went down: \(shiftShowings.joined(separator: " | "))")
 press(keyEscape)
 check(waitFor(3) { overlay() == nil ? true : nil } != nil, "Escape dismisses it", "overlay still showing")
 
@@ -974,9 +1002,7 @@ check(selectAll(), "TextEdit's text is selected while SuperEditr is off there")
 let offSkipped = waitForDecision(atLeast: 3, within: 8) { lastLogLine(since: offMark, containing: "skipped: the app is excluded") }
 check(offSkipped != nil && overlay() == nil, "no automatic suggestion in an app it's turned off in",
       offSkipped == nil ? "capture.log has no line skipping the excluded app within 8 s; latest automatic line: \(lastLogLine(since: offMark, containing: "automatic") ?? "none")" : "overlay appeared")
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+pressCommandEE()
 let offNotice = waitFor(5) { () -> String? in
     let text = panelText()
     return text.contains("turned off in TextEdit") ? text : nil
@@ -1021,9 +1047,7 @@ check(replayed != nil && overlay() == nil, "a single ⌘E doesn't open a review"
 section("3")
 // 3. ⌘E E opens the review and neither press reaches the app.
 KeyLog.seen.removeAll()
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+pressCommandEE()
 let review = waitFor(5) { overlay() }
 check(review != nil, "⌘E E opens a review", "no overlay within 5 s. SuperEditr windows: \(describeWindows())")
 if review == nil { screenshot(window: nil, rect: NSScreen.screens.first?.frame, to: outDir + "/no-review.png") }
@@ -1132,9 +1156,7 @@ if overlay() != nil {
     check(waitFor(3) { overlay() == nil ? true : nil } != nil, "Escape still closes the panel after the drag", "overlay still showing")
     check(!KeyLog.seen.contains { $0.code == Int64(keyEscape) }, "that Escape never reaches TextEdit", "Escape reached TextEdit")
     // Open the review again for the next check.
-    press(keyE, .maskCommand)
-    pump(0.1)
-    press(keyE, .maskCommand)
+    pressCommandEE()
     check(waitFor(5) { overlay() } != nil, "⌘E E opens the review again", "no overlay within 5 s")
 }
 
@@ -1156,9 +1178,7 @@ func keyboardApp() -> pid_t? {
 func reopenReview() -> Bool {
     for _ in 0..<2 {
         pump(1)
-        press(keyE, .maskCommand)
-        pump(0.1)
-        press(keyE, .maskCommand)
+        pressCommandEE()
         if waitFor(5, { overlay() }) != nil { return true }
     }
     return false
@@ -1225,19 +1245,19 @@ section("4a")
 // 4a. Selecting a whole long document shows nothing on its own: it is over the maximum selection
 // for automatic suggestions. The shortcut still reviews it.
 let long = work + "/long.txt"
-try! String(repeating: "Brynlee sent the KPI report to Kyndal on Friday. ", count: 60)
+// 50 characters a sentence, half again as many as the maximum.
+try! String(repeating: "Brynlee sent the KPI report to Kyndal on Friday. ", count: autoMaxChars * 3 / 2 / 50)
     .write(toFile: long, atomically: true, encoding: .utf8)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: long), "TextEdit opens the long draft")
 let longMark = logMark()
 check(selectAll(), "the long draft's text is selected")
-// This selection's line, not an earlier one's.
-let overMaximum = waitFor(5) { lastLogLine(since: longMark, containing: "over the maximum of 2000") }
+// This selection's line, not an earlier one's. It is SuperEditr's decision to show nothing; the
+// panel is looked for after it.
+let overMaximum = waitForDecision(atLeast: 2, within: 5) { lastLogLine(since: longMark, containing: "over the maximum of \(autoMaxChars)") }
 check(overMaximum != nil, "a selection over the maximum is skipped for its length", "capture.log has no “over the maximum” line")
-pump(2)
-check(overlay() == nil, "no automatic suggestion for a whole long document", "overlay appeared")
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+check(overMaximum != nil && overlay() == nil, "no automatic suggestion for a whole long document",
+      overMaximum == nil ? "capture.log has no line skipping the selection within 5 s" : "overlay appeared")
+pressCommandEE()
 check(waitFor(5) { overlay() } != nil, "⌘E E still reviews the long document", "no overlay within 5 s")
 press(keyEscape)
 check(waitFor(3) { overlay() == nil ? true : nil } != nil, "Escape closes that review", "overlay still showing")
@@ -1401,9 +1421,7 @@ app = launch(appPath, home: home, environment: ["SUPEREDITR_FM_HELPER": work + "
 pump(3)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: named), "TextEdit opens the named draft")
 check(selectAll(), "the named draft's text is selected")
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+pressCommandEE()
 let keepPanel = waitFor(5) { overlay() }
 check(keepPanel != nil, "⌘E E reviews the named draft", "no overlay within 5 s")
 if keepPanel != nil {
@@ -1464,9 +1482,7 @@ let clean = work + "/clean.txt"
 try! "We meet at noon.".write(toFile: clean, atomically: true, encoding: .utf8)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: clean), "TextEdit opens the clean draft")
 check(selectAll(), "the clean draft's text is selected")
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+pressCommandEE()
 let cleanPanel = waitFor(5) { overlay() }
 check(cleanPanel != nil, "⌘E E reviews the clean draft", "no overlay within 5 s")
 if cleanPanel != nil {
@@ -1493,9 +1509,7 @@ let clickDraft = work + "/click.txt"
 try! "We meet tommorow at noon.".write(toFile: clickDraft, atomically: true, encoding: .utf8)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: clickDraft), "TextEdit opens the draft to fix with a click")
 check(selectAll(), "the draft's text is selected")
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+pressCommandEE()
 let clickPanel = waitFor(5) { overlay() }
 check(clickPanel != nil, "⌘E E reviews the draft to fix with a click", "no overlay within 5 s")
 if clickPanel != nil {
@@ -1599,9 +1613,7 @@ if let slowPort = slowModel.start() {
     try! "We meet tommorow at noon.".write(toFile: slowDraft, atomically: true, encoding: .utf8)
     check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: slowDraft), "TextEdit opens the draft for the slow AI")
     check(selectAll(), "the draft for the slow AI is selected")
-    press(keyE, .maskCommand)
-    pump(0.1)
-    press(keyE, .maskCommand)
+    pressCommandEE()
     let slowPanel = waitFor(5) { overlay() }
     check(slowPanel != nil, "⌘E E reviews the draft with a slow AI", "no overlay within 5 s")
     if slowPanel != nil {
@@ -1668,9 +1680,7 @@ try! "Deploy with \("ghp_" + "Ab3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF2hJ4") before Frid
     .write(toFile: secretDraft, atomically: true, encoding: .utf8)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: secretDraft), "TextEdit opens the draft with a token")
 check(selectAll(), "the token draft's text is selected")
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+pressCommandEE()
 let refusal = waitFor(5) { () -> String? in
     let text = panelText()
     return text.contains("a GitHub token") ? text : nil
@@ -1728,9 +1738,7 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
         pump(2)
         // One review closed straight away makes sure the tree is there for the control below.
         _ = selectAll()
-        press(keyE, .maskCommand)
-        pump(0.1)
-        press(keyE, .maskCommand)
+        pressCommandEE()
         if waitFor(5, { overlay() }) != nil {
             press(keyEscape)
             _ = waitFor(3) { overlay() == nil ? true : nil }
@@ -1803,9 +1811,7 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
             let start = focusedElement().flatMap { attribute($0, kAXValueAttribute) as? String } ?? ""
             check(start.contains(typo), "the \(field) starts with the typo", "it reads \"\(start)\"")
             let reviewMark = logMark()
-            press(keyE, .maskCommand)
-            pump(0.1)
-            press(keyE, .maskCommand)
+            pressCommandEE()
             let panel = waitFor(5) { overlay() }
             check(panel != nil, "⌘E E reviews the \(field)", "no overlay within 5 s; latest line about Chrome: \(lastLogLine(since: reviewMark, containing: chrome) ?? "none")")
             guard panel != nil else { continue }
@@ -1815,15 +1821,26 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
             let read = lastChromeRead(since: reviewMark)
             check(read.contains("via Accessibility"), "the \(field) is read through Accessibility", "last read: \(read)")
             screenshot(window: overlay(), to: outDir + "/web-\(index)-review.png")
+            let applyMark = logMark()
             press(keyReturn)
-            let notice = waitFor(3) { () -> String? in
+            let warning = { () -> String? in
                 guard let app = running(superEditr).first,
                       let list = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement] else { return nil }
                 let text = list.map { allText($0, levels: 40) }.joined(separator: " ")
                 return text.contains("confirm") ? text : nil
             }
-            let value = focusedElement().flatMap { attribute($0, kAXValueAttribute) as? String } ?? ""
-            check(notice == nil, "↩ applies in the \(field) without a warning", "SuperEditr said: \(notice ?? "")")
+            let fieldValue = { focusedElement().flatMap { attribute($0, kAXValueAttribute) as? String } ?? "" }
+            // SuperEditr's answer to ↩ is a warning, or the fix written into the field, or the panel
+            // closing once it is. A warning is looked for again after at least 3 s, as before.
+            let answered = waitForDecision(atLeast: 3, within: 6) { () -> String? in
+                if let said = warning() { return said }
+                let value = fieldValue()
+                return overlay() == nil || (!value.isEmpty && !value.contains(typo)) ? "applied" : nil
+            }
+            let notice = warning()
+            let value = fieldValue()
+            check(answered != nil && notice == nil, "↩ applies in the \(field) without a warning",
+                  answered == nil ? "no warning, no fix in the field and the panel still open 6 s after ↩; \(appliedPath(chrome, since: applyMark))" : "SuperEditr said: \(notice ?? "")")
             check(!value.isEmpty && !value.contains(typo), "the \(field) holds the fix", "the field reads \"\(value)\"")
             screenshot(window: nil, rect: windows(bundleID: chrome).first?.frame, to: outDir + "/web-\(index)-applied.png")
             if overlay() != nil {
@@ -1878,9 +1895,7 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
                 log("     the whole field isn't selected: \(String(reflecting: selected))")
                 return false
             }
-            press(keyE, .maskCommand)
-            pump(0.1)
-            press(keyE, .maskCommand)
+            pressCommandEE()
             guard waitFor(5, { overlay() }) != nil else { return false }
             return waitFor(4) { panelText().range(of: #"\b\d+ changes?\b"#, options: .regularExpression) != nil ? true : nil } != nil
         }
@@ -2012,9 +2027,7 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
                 continue
             }
             let reviewMark = logMark()
-            press(keyE, .maskCommand)
-            pump(0.1)
-            press(keyE, .maskCommand)
+            pressCommandEE()
             let opened = waitFor(5, { overlay() }) != nil
                 && waitFor(4) { panelText().range(of: #"\b\d+ changes?\b"#, options: .regularExpression) != nil ? true : nil } != nil
             check(opened, "\(name): ⌘E E opens a review with a fix",
@@ -2074,9 +2087,7 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
             }
             _ = waitFor(3) { overlay() == nil ? true : nil }
             _ = selectAll()
-            press(keyE, .maskCommand)
-            pump(0.1)
-            press(keyE, .maskCommand)
+            pressCommandEE()
             check(waitFor(5, { overlay() }) != nil, "⌘E E still opens a review after ⌥↩ pressed three times quickly",
                   "no overlay within 5 s: SuperEditr may be stuck")
             press(keyEscape)
@@ -2111,9 +2122,7 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
         press(keyA, .maskCommand)
         pump(0.5)
         let reviewMark = logMark()
-        press(keyE, .maskCommand)
-        pump(0.1)
-        press(keyE, .maskCommand)
+        pressCommandEE()
         // The review opens once the tree is there, so this waits longer than the others.
         let panel = waitFor(10) { overlay() }
         check(panel != nil, "⌘E E reviews a field in a Chromium app that has just started",
@@ -2157,9 +2166,7 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
         press(keyA, .maskCommand)
         pump(0.5)
         let reviewMark = logMark()
-        press(keyE, .maskCommand)
-        pump(0.1)
-        press(keyE, .maskCommand)
+        pressCommandEE()
         let panel = waitFor(10) { overlay() }
         // The latest line about Chrome: what the read found, or why it failed.
         let latest = { lastLogLine(since: reviewMark, containing: chrome) ?? "none since the review began" }
@@ -2234,9 +2241,7 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
         // As in 6c, one review closed straight away makes sure the tree is there; then wait until the
         // text box is in it.
         _ = selectAll()
-        press(keyE, .maskCommand)
-        pump(0.1)
-        press(keyE, .maskCommand)
+        pressCommandEE()
         if waitFor(10, { overlay() }) != nil {
             press(keyEscape)
             _ = waitFor(3) { overlay() == nil ? true : nil }
@@ -2376,9 +2381,7 @@ if webBoxBuilt {
     }
     func reviewWebBox(_ what: String) -> Bool {
         webBoxMark = logMark()
-        press(keyE, .maskCommand)
-        pump(0.1)
-        press(keyE, .maskCommand)
+        pressCommandEE()
         let panel = waitFor(10) { overlay() }
         check(panel != nil, "⌘E E reviews \(what)", "no overlay within 10 s; last read: \(lastWebBoxRead())")
         if panel != nil { pump(1.5) }  // the rule-based checker's result
@@ -2479,9 +2482,7 @@ for (index, how) in ["directly", "after closing the instruction box"].enumerated
     try! enterTypo.write(toFile: enterDraft, atomically: true, encoding: .utf8)
     check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: enterDraft), "TextEdit opens a draft for ↩ \(how)")
     check(selectAll(), "the draft for ↩ \(how) is selected")
-    press(keyE, .maskCommand)
-    pump(0.1)
-    press(keyE, .maskCommand)
+    pressCommandEE()
     let enterPanel = waitFor(5) { overlay() }
     check(enterPanel != nil, "⌘E E reviews the draft for ↩ \(how)", "no overlay within 5 s")
     guard enterPanel != nil else { quitOpened("com.apple.TextEdit"); continue }
@@ -2516,9 +2517,7 @@ let twoTypos = work + "/two-typos.txt"
 try! "Their going to love this, it is realy fast.".write(toFile: twoTypos, atomically: true, encoding: .utf8)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: twoTypos), "TextEdit opens the draft with two typos")
 check(selectAll(), "the draft with two typos is selected")
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+pressCommandEE()
 let twoPanel = waitFor(5) { overlay() }
 check(twoPanel != nil, "⌘E E reviews the draft with two typos", "no overlay within 5 s")
 if twoPanel != nil {
@@ -2552,9 +2551,7 @@ let atEnd = waitFor(4) { () -> Bool? in
     return true
 }
 check(atEnd != nil, "the caret sits at the end of the caret draft with nothing selected")
-press(keyE, .maskCommand)
-pump(0.1)
-press(keyE, .maskCommand)
+pressCommandEE()
 let sentencePanel = waitFor(5) { overlay() }
 check(sentencePanel != nil, "⌘E E with nothing selected opens a review", "no overlay within 5 s. SuperEditr windows: \(describeWindows())")
 let selectedSentence = focusedElement().flatMap { attribute($0, kAXSelectedTextAttribute) as? String }

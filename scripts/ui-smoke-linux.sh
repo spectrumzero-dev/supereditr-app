@@ -83,6 +83,19 @@ click() {
   px "printf 'mouse_button 1\nmouse_button 0\n' | qm monitor $VMID > /dev/null 2>&1"
 }
 
+# Values shared with the app. Each is pinned to the app's own value by
+# tests/contracts/driver-constants.json, so a change to the app's value fails scripts/check.sh until
+# this driver changes with it.
+# The panel's window is larger than its card by transparent room for its shadow, in pixels at scale
+# 1: overlay::PAD_SIDE on each side, PAD_TOP above and PAD_BOTTOM below.
+PANEL_PAD_SIDE=26
+PANEL_PAD_TOP=16
+PANEL_PAD_BOTTOM=38
+# The most writes a proofread is pasted in, change by change (MAX_WRITES in platform/linux/replace.rs).
+MAX_WRITES=4
+# The pads as jq variables: $side, $top and $bottom.
+PANEL_PADS=(--argjson side "$PANEL_PAD_SIDE" --argjson top "$PANEL_PAD_TOP" --argjson bottom "$PANEL_PAD_BOTTOM")
+
 # Results ------------------------------------------------------------------------------------
 
 CASE="" CASE_STARTED=0 PASSED=0 FAILED=0
@@ -138,12 +151,11 @@ isnt() { [[ "$1" != "$2" ]]; }
 below() { (("$1" < "$2")); }
 
 # Whether the panel's card sits wholly on one monitor and touches the target window. The window
-# is larger than the card by transparent room for its shadow (src-tauri/src/overlay.rs): 26 pixels
-# each side, 16 above and 38 below.
+# is larger than the card by transparent room for its shadow (PANEL_PADS).
 # placement PANEL_JSON WINDOW_JSON prints "ok …" or "bad …".
 placement() {
-  vm "d_monitors" | jq -r --argjson p "$1" --argjson w "$2" '
-    ($p.at[0] + 26) as $x | ($p.at[1] + 16) as $y | ($p.size[0] - 52) as $pw | ($p.size[1] - 54) as $ph
+  vm "d_monitors" | jq -r --argjson p "$1" --argjson w "$2" "${PANEL_PADS[@]}" '
+    ($p.at[0] + $side) as $x | ($p.at[1] + $top) as $y | ($p.size[0] - 2 * $side) as $pw | ($p.size[1] - $top - $bottom) as $ph
     | [.[] | select($x >= .x and $y >= .y and $x + $pw <= .x + .width and $y + $ph <= .y + .height)] as $on
     | ($x < $w.at[0] + $w.size[0] and $x + $pw > $w.at[0] and $y < $w.at[1] + $w.size[1] and $y + $ph > $w.at[1]) as $touches
     | (if ($on | length) > 0 and $touches then "ok" else "bad" end)
@@ -157,14 +169,14 @@ placement() {
 # of text and for being kept on screen.
 # next_to PANEL_JSON WINDOW_JSON RECT_JSON_OR_null POINTER_JSON prints "ok …" or "bad …".
 next_to() {
-  jq -nr --argjson p "$1" --argjson w "$2" --argjson rect "$3" --argjson pointer "$4" '
+  jq -nr --argjson p "$1" --argjson w "$2" --argjson rect "$3" --argjson pointer "$4" "${PANEL_PADS[@]}" '
     def inside($x; $y): $x >= $w.at[0] and $x < $w.at[0] + $w.size[0] and $y >= $w.at[1] and $y < $w.at[1] + $w.size[1];
     def max2($a; $b): if $a > $b then $a else $b end;
     (if $rect == null then null elif $w.xwayland then $rect else [$rect[0] + $w.at[0], $rect[1] + $w.at[1], $rect[2], $rect[3]] end) as $selection
     | (if $selection != null and inside($selection[0]; $selection[1]) then {kind: "selection", at: $selection}
        elif inside($pointer[0]; $pointer[1]) then {kind: "pointer", at: [$pointer[0] - 24, $pointer[1] - 10, 1, 20]}
        else {kind: "window corner", at: [$w.at[0] + 24, $w.at[1] + 48, 1, 20]} end) as $want
-    | ($p.at[0] + 26) as $x | ($p.at[1] + 16) as $y | ($p.size[0] - 52) as $pw | ($p.size[1] - 54) as $ph
+    | ($p.at[0] + $side) as $x | ($p.at[1] + $top) as $y | ($p.size[0] - 2 * $side) as $pw | ($p.size[1] - $top - $bottom) as $ph
     | max2(max2($x - ($want.at[0] + $want.at[2]); $want.at[0] - ($x + $pw)); 0) as $across
     | max2(max2($y - ($want.at[1] + $want.at[3]); $want.at[1] - ($y + $ph)); 0) as $down
     | (if $across <= 40 and $down <= 48 then "ok" else "bad" end)
@@ -246,10 +258,14 @@ first_run() {
   check "enable diagnostic logging and foot reviews for smoke tests" "$(ok vm 'app_quit
     jq ".diagnostic_log = true | .excluded_apps -= [\"foot\"]" "$SETTINGS" > "$SETTINGS.new" &&
     mv "$SETTINGS.new" "$SETTINGS"')"
+  local mark decided opened
+  mark="$(vm log_mark)"
   vm 'app_start'
-  local opened
+  # SuperEditr's line on whether Settings opens is its decision. The window is looked for after it,
+  # and no sooner than before: once the binds are there, and 3 s more.
+  decided="$(vm "wait_log $mark 'start: Settings ' 15")"
   opened="$(vm 'for _ in $(seq 40); do [ "$(d_binds)" -ge 2 ] && break; sleep 0.2; done; sleep 3; d_addr "^supereditr \| SuperEditr Settings$"')"
-  check "once Omarchy is set up, the next start doesn't open Settings" "$(ok is "$opened" null)"
+  check "once Omarchy is set up, the next start doesn't open Settings" "$(ok both has "$decided" "start: Settings stays closed" is "$opened" null)" "${decided#* }"
   [[ "$opened" == null ]] || vm "d_focus $opened; hyprctl dispatch 'hl.dsp.window.close({ window = \"address:$opened\" })' > /dev/null"
   end_case
 }
@@ -424,7 +440,7 @@ chromium_cases() {
     fixed="fixed the .*Second step.*really good news"
     [[ "$id" == steps-* ]] && fixed="$fixed for the team"
     case "$id" in
-      steps-quill) check "$id: more than four writes replace the whole selection, with its formatting as HTML" "$(ok both has "$how" "take [0-9]+ writes, more than 4" has "$how" "goes as HTML")" "$how" ;;
+      steps-quill) check "$id: more than $MAX_WRITES writes replace the whole selection, with its formatting as HTML" "$(ok both has "$how" "take [0-9]+ writes, more than $MAX_WRITES" has "$how" "goes as HTML")" "$how" ;;
       steps-*) check "$id: the proofread is applied in place, the quote's two changes in one write" "$(ok has "$how" "applied in place: 5 changes in 4 writes")" "$how" ;;
       formats-*) check "$id: the whole selection is replaced, with its formatting as HTML" "$(ok both has "$how" "the whole selection: " has "$how" "goes as HTML")" "$how" ;;
     esac
@@ -711,9 +727,13 @@ reload_case() {
   vm 'app_quit'
   binds="$(vm 'sleep 0.5; d_binds')"
   check "quitting removes the binds" "$(ok is "$binds" 0)" "$binds binds"
+  # SuperEditr's line saying it bound its keys is its decision; the binds are counted after it, and
+  # no sooner than before.
+  mark="$(vm log_mark)"
   vm 'app_start'
+  line="$(vm "wait_log $mark 'Hyprland: bound [0-9]+ keys' 10")"
   binds="$(vm 'for _ in $(seq 50); do [ "$(d_binds)" -ge 2 ] && break; sleep 0.2; done; sleep 2; d_binds')"
-  check "after a restart, the binds are there once" "$(ok is "$binds" 2)" "$binds binds"
+  check "after a restart, the binds are there once" "$(ok both isnt "$line" "" is "$binds" 2)" "$binds binds; ${line#* }"
   vm "d_focus $e; sleep 0.3; select_all $e"
   key meta_l-alt-e
   check "after a restart, the shortcut opens a review" "$(ok isnt "$(vm 'wait_panel 6')" none)"
@@ -728,16 +748,21 @@ settings_change() {
     app_start; for _ in \$(seq 40); do [ \"\$(d_binds)\" -ge 2 ] && break; sleep 0.2; done; sleep 3"
 }
 
-# stays_hidden MARK APP_ID: whether, 2.5 seconds after a selection (more than its settle and a
-# read), no suggestion is showing and the log says none was shown in the app. Prints the last
-# automatic line since MARK, if any.
+# stays_hidden MARK APP_ID DECISION: whether SuperEditr decided to show nothing for a selection made
+# after MARK, and shows nothing. DECISION is the pattern of SuperEditr's line saying why, waited for
+# for 5 s at most; the panel is looked at after it, and no sooner than 2.5 s after the call (more
+# than a selection's settle and a read). Without that line it fails, since nothing shows SuperEditr
+# decided anything. Prints the line, or the last automatic line since MARK.
 stays_hidden() {
-  local panel line
-  sleep 2.5
+  local started panel line decided left
+  started=$(now_ms)
+  decided="$(vm "wait_log $1 '$3' 5")"
+  left=$((2500 - ($(now_ms) - started)))
+  ((left > 0)) && sleep "$(awk -v ms="$left" 'BEGIN { print ms / 1000 }')"
   panel="$(vm d_panel)"
   line="$(vm "log_since $1 | grep -E 'automatic' | tail -1")"
-  echo "${line#* }"
-  has "$panel" '"shown":false' && lacks "$line" "automatic $2: after selection change, shown"
+  if [[ -n "$decided" ]]; then echo "${decided#* }"; else echo "no line saying why within 5 s; last: ${line#* }"; fi
+  [[ -n "$decided" ]] && has "$panel" '"shown":false' && lacks "$line" "automatic $2: after selection change, shown"
 }
 
 automatic_case() {
@@ -790,7 +815,7 @@ automatic_case() {
   # A password field shows nothing, and the log says its selection was seen and not read.
   mark="$(vm log_mark)"
   vm "cdp_select password" > /dev/null
-  why="$(stays_hidden "$mark" chromium)"
+  why="$(stays_hidden "$mark" chromium 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields')"
   hidden=$((! $?))
   line="$(vm "wait_log $mark 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 1")"
   check "Chromium: a password field shows nothing" "$hidden" "${why:-no automatic line}"
@@ -801,19 +826,32 @@ automatic_case() {
   vm "d_focus \$(d_addr '^chromium(-browser)? \\| SuperEditr smoke fields'); sleep 0.5" > /dev/null
   mark="$(vm log_mark)"
   vm "cdp_select rich" > /dev/null
-  line="$(vm "wait_log $mark 'skipped: the app is excluded' 5")"
-  check "an excluded app: the selection is skipped" "$(ok has "$line" "skipped: the app is excluded")" "${line#* }"
-  why="$(stays_hidden "$mark" chromium)"
+  why="$(stays_hidden "$mark" chromium 'skipped: the app is excluded')"
   check "an excluded app shows nothing" "$(($? == 0))" "${why:-no automatic line}"
+  line="$(vm "wait_log $mark 'skipped: the app is excluded' 1")"
+  check "an excluded app: the selection is skipped" "$(ok has "$line" "skipped: the app is excluded")" "${line#* }"
   check "include Chromium again" "$(ok settings_change '.excluded_apps -= ["chromium"]')"
 
   # Chromium without its accessibility flag: AT-SPI can't read it, and nothing is ever copied.
+  # This Chromium reports no selection, so SuperEditr hears of none and has nothing to decide. The
+  # panel is looked at 2.5 s after the selection (more than a selection's settle and a read); then
+  # the review shortcut's read is the sign SuperEditr was running and following the desktop all
+  # along, and no suggestion may have shown before it.
   start_chromium 9223 chrome-plain "" /usr/lib/chromium/chromium
   vm "d_focus \$(d_addr '^chromium(-browser)? \\| SuperEditr smoke fields'); sleep 0.5" > /dev/null
   mark="$(vm log_mark)"
   vm "CDP_PORT=9223 cdp_select plain" > /dev/null
-  why="$(stays_hidden "$mark" chromium-browser)"
-  check "a field AT-SPI can't read shows nothing" "$(($? == 0))" "${why:-no automatic line}"
+  sleep 2.5
+  panel="$(vm d_panel)"
+  key meta_l-alt-e
+  line="$(vm "wait_log $mark 'shortcut chromium-browser: ' 6")"
+  why="$(vm "log_since $mark | sed '/ shortcut chromium-browser: /q' | grep -E 'automatic' | tail -1")"
+  hidden=0
+  [[ -n "$line" ]] && has "$panel" '"shown":false' && lacks "$why" "automatic chromium-browser: after selection change, shown" && hidden=1
+  check "a field AT-SPI can't read shows nothing" "$hidden" \
+    "${why:+last automatic line: ${why#* }; }$(if [[ -n "$line" ]]; then echo "then ${line#* }"; else echo "the shortcut wrote no read line within 6 s"; fi)"
+  key esc
+  vm 'wait_closed 3' || true
 
   vm 'pkill -x chromium' || true
   check "turn automatic suggestions off again" "$(ok settings_change '.auto_popup = false')"

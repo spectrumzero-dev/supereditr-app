@@ -47,4 +47,8 @@ A browser with a fresh profile builds its accessibility tree when a client first
 
 The live UI drivers find their way by the words in SuperEditr's windows and by lines in `capture.log`. Both are pinned by contracts (`tests/contracts/ui-wording.json` and `log-lines.json`), so rewording either fails `check.sh` until the fixture and the driver change with it.
 
+The drivers also copy a few of the app's values, such as the panel's size, the double-press window and the most writes a proofread is pasted in. `tests/contracts/driver-constants.json` lists each, where the app declares it and where each driver does, so changing one in the app fails `check.sh` until every driver that copies it changes with it.
+
+A check that something does not happen (no suggestion shows, Settings stays closed, Esc leaves the panel open) can't pass just because nothing happened yet. Each first waits for SuperEditr's own sign that it saw the event and decided, usually its `capture.log` line saying why, and fails without it; a short wait after that still gives a late window or paste time to show. Where SuperEditr has nothing to decide, as when a browser reports no selection at all, the check waits as before and then asks SuperEditr for something it must answer, so a SuperEditr that wasn't running or logging fails. When SuperEditr logs nothing as it decides to do nothing, add a line to `src-tauri/src/platform/log_lines.rs` and `log-lines.json`.
+
 `scripts/ui-smoke.sh` and the Linux and Windows scripts describe their requirements and options in their headers; [macOS](macos.md#build-from-source), [Linux](linux.md#build-from-source) and [Windows](windows.md#build-from-source) say what each needs.

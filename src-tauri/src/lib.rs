@@ -6,6 +6,8 @@ mod app_toggle;
 mod apps;
 mod commands;
 mod double_press;
+#[cfg(test)]
+mod driver_constants_contract;
 mod follow;
 mod hotkeys;
 #[cfg(test)]
@@ -672,10 +674,16 @@ pub fn run() {
             // login); and on macOS while Accessibility isn't granted, since nothing works without it.
             let state = handle.state::<AppState>();
             let first_run = !state.config().onboarded && !platform::desktop_set_up();
-            if !state.allow_startup_settings_changes() {
-                show_settings(&handle, Some("privacy".into()));
+            let opens_at = if !state.allow_startup_settings_changes() {
+                Some("privacy")
             } else if first_run || (cfg!(target_os = "macos") && !platform::accessibility_trusted(false)) {
-                show_settings(&handle, Some(if first_run { "welcome".into() } else { "privacy".into() }));
+                Some(if first_run { "welcome" } else { "privacy" })
+            } else {
+                None
+            };
+            platform::trace(format_args!("{}", platform::log_lines::StartupSettings { opens_at }));
+            if let Some(page) = opens_at {
+                show_settings(&handle, Some(page.into()));
             }
             Ok(())
         })

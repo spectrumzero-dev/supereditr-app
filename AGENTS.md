@@ -28,12 +28,13 @@ Each contract is a file both sides depend on, checked by a test on each side. `s
 | Diff views and the text rejected changes rebuild: `diff-apply.json` | `shared_fixture_views_and_rejections` in `crates/core/src/diff.rs` | `ui/src/lib/contracts.test.ts` |
 | Words the live UI drivers look for: `ui-wording.json` | `src-tauri/src/ui_wording_contract.rs` | `ui/src/lib/ui-wording.svelte.test.ts` |
 | `capture.log` lines the live UI drivers read: `log-lines.json` | `src-tauri/src/platform/log_lines/tests.rs` | the drivers' patterns, checked against their source by the same tests |
+| Values the live UI drivers copy from the app: `driver-constants.json` | `src-tauri/src/driver_constants_contract.rs` | the drivers' declarations, checked against their source by the same tests |
 
 ## Changes that travel together
 
 - **A Tauri command or event**: the function in `commands.rs` and its entry in `generate_handler!` (or the `emit`), its name in `tests/contracts/ipc-names.json` and `ui/src/lib/ipc-names.ts`, and the call in `ui/src/settings/ipc.ts` or `ui/src/overlay/ipc.ts`. A new payload type derives `ts_rs::TS` with `ts(export)`, as those in `commands.rs` do; run `cargo test --workspace` and commit what it writes to `ui/src/lib/generated/`.
 - **A setting**: the field and its default in `Config`, then `cargo test --workspace` to rewrite `ui/src/lib/generated/Config.ts`. What saving a change to it must do goes in `commands.rs`, tested in `src-tauri/src/commands/tests.rs`.
-- **Wording in a window or menu**: if `tests/contracts/ui-wording.json` lists it, change the fixture and the driver that matches it (`tests/ui/smoke.swift`, `tests/ui/linux/`, `tests/ui/windows/`) in the same change. The same goes for a `capture.log` line in `tests/contracts/log-lines.json`, whose wording lives in `src-tauri/src/platform/log_lines.rs`.
+- **Wording in a window or menu**: if `tests/contracts/ui-wording.json` lists it, change the fixture and the driver that matches it (`tests/ui/smoke.swift`, `tests/ui/linux/`, `tests/ui/windows/`) in the same change. The same goes for a `capture.log` line in `tests/contracts/log-lines.json`, whose wording lives in `src-tauri/src/platform/log_lines.rs`, and for a value in `tests/contracts/driver-constants.json`, such as the panel's size.
 - **A password manager**: a row in `PASSWORD_MANAGERS` in `policy.rs`, with its ID on each system, and that ID in the system's `DEFAULT_EXCLUSIONS` in `config.rs`; `every_password_manager_is_excluded_by_default` fails without it. The README's Privacy section names them.
 - **A platform behaviour**: in that platform's module, with a test against its pretend desktop (`testing.rs` in each platform folder). A function the rest of the app calls goes in every platform module and `unsupported.rs`, and in the list in `platform/mod.rs`. A new file that belongs to one platform only goes in that platform's row of `docs/versioning.md` and its label in `.github/labeler.yml`.
 

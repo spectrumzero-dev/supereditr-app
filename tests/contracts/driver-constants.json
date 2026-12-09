@@ -1,0 +1,105 @@
+{
+  "comment": "Values the live UI drivers copy from the app. For each, `app` lists where the app declares it and `drivers` where each driver does, each as a file and the declaration as its line starts there; the declaration's last number is the value (a duration in milliseconds). Read by src-tauri/src/driver_constants_contract.rs, which also checks the app's own value where the tests can reach it.",
+  "constants": [
+    {
+      "id": "panel-width",
+      "about": "The suggestion panel's window width, including the room for its shadow, in logical pixels.",
+      "value": 548,
+      "app": [{ "file": "src-tauri/src/overlay.rs", "text": "pub const WIDTH: f64 = 548.0;" }],
+      "drivers": [
+        { "file": "tests/ui/smoke.swift", "text": "let panelWidth: CGFloat = 548" },
+        { "file": "tests/ui/windows/driver.ps1", "text": "$PanelWidth = 548" }
+      ]
+    },
+    {
+      "id": "panel-pad-side",
+      "about": "The room for the panel's shadow on each side of its card.",
+      "value": 26,
+      "app": [{ "file": "src-tauri/src/overlay.rs", "text": "pub const PAD_SIDE: f64 = 26.0;" }],
+      "drivers": [
+        { "file": "tests/ui/smoke.swift", "text": "let panelPadSide: CGFloat = 26" },
+        { "file": "tests/ui/windows/driver.ps1", "text": "$PanelPadSide = 26" },
+        { "file": "scripts/ui-smoke-linux.sh", "text": "PANEL_PAD_SIDE=26" }
+      ]
+    },
+    {
+      "id": "panel-pad-top",
+      "about": "The room for the panel's shadow above its card.",
+      "value": 16,
+      "app": [{ "file": "src-tauri/src/overlay.rs", "text": "pub const PAD_TOP: f64 = 16.0;" }],
+      "drivers": [
+        { "file": "tests/ui/windows/driver.ps1", "text": "$PanelPadTop = 16" },
+        { "file": "scripts/ui-smoke-linux.sh", "text": "PANEL_PAD_TOP=16" }
+      ]
+    },
+    {
+      "id": "panel-pad-bottom",
+      "about": "The room for the panel's shadow below its card.",
+      "value": 38,
+      "app": [{ "file": "src-tauri/src/overlay.rs", "text": "pub const PAD_BOTTOM: f64 = 38.0;" }],
+      "drivers": [{ "file": "scripts/ui-smoke-linux.sh", "text": "PANEL_PAD_BOTTOM=38" }]
+    },
+    {
+      "id": "panel-gap",
+      "about": "How far below the selection the panel's card opens.",
+      "value": 8,
+      "app": [{ "file": "src-tauri/src/overlay.rs", "text": "pub const GAP: f64 = 8.0;" }],
+      "drivers": [{ "file": "tests/ui/windows/driver.ps1", "text": "$PanelGap = 8" }]
+    },
+    {
+      "id": "guide-card-width",
+      "about": "The macOS Accessibility guide's card, without the room for its shadow.",
+      "value": 368,
+      "app": [{ "file": "src-tauri/src/permission_guide.rs", "text": "const CARD_WIDTH: f64 = 368.0;" }],
+      "drivers": [{ "file": "tests/ui/smoke.swift", "text": "let guideCardWidth: CGFloat = 368" }]
+    },
+    {
+      "id": "guide-shadow",
+      "about": "The room for the guide card's shadow on each side of its window.",
+      "value": 28,
+      "app": [{ "file": "src-tauri/src/permission_guide.rs", "text": "const SHADOW: f64 = 28.0;" }],
+      "drivers": [{ "file": "tests/ui/smoke.swift", "text": "let guideShadow: CGFloat = 28" }]
+    },
+    {
+      "id": "double-press-window",
+      "about": "The most time between the two presses of a double press, in milliseconds.",
+      "value": 300,
+      "app": [{ "file": "src-tauri/src/double_press.rs", "text": "pub const WINDOW: Duration = Duration::from_millis(300);" }],
+      "drivers": [
+        { "file": "tests/ui/smoke.swift", "text": "let doublePressWindowMs: Double = 300" },
+        { "file": "tests/ui/windows/driver.ps1", "text": "$DoublePressWindowMs = 300" }
+      ]
+    },
+    {
+      "id": "replay-mark",
+      "about": "The marker on key events SuperEditr replays on macOS, so the driver's key logger can tell them apart.",
+      "value": 1397048404,
+      "app": [{ "file": "src-tauri/src/platform/macos/keys.rs", "text": "const REPLAY_MARK: i64 = 0x5345_4454;" }],
+      "drivers": [{ "file": "tests/ui/smoke.swift", "text": "let replayMark: Int64 = 0x5345_4454" }]
+    },
+    {
+      "id": "max-writes",
+      "about": "The most writes a proofread is applied in, change by change, before the whole selection is replaced instead.",
+      "value": 4,
+      "app": [
+        { "file": "src-tauri/src/platform/linux/replace.rs", "text": "const MAX_WRITES: usize = 4;" },
+        { "file": "src-tauri/src/platform/windows/replace.rs", "text": "const MAX_WRITES: usize = 4;" }
+      ],
+      "drivers": [{ "file": "scripts/ui-smoke-linux.sh", "text": "MAX_WRITES=4" }]
+    },
+    {
+      "id": "hook-probe-every",
+      "about": "How often, at most, SuperEditr checks its Windows keyboard hook while the user is active, in milliseconds.",
+      "value": 5000,
+      "app": [{ "file": "src-tauri/src/key_hook.rs", "text": "pub const PROBE_EVERY_MS: u32 = 5_000;" }],
+      "drivers": [{ "file": "tests/ui/windows/driver.ps1", "text": "$HookProbeEveryMs = 5000" }]
+    },
+    {
+      "id": "auto-max-chars",
+      "about": "The longest selection an automatic suggestion takes by default.",
+      "value": 2000,
+      "app": [{ "file": "crates/core/src/config.rs", "text": "auto_max_chars: 2_000," }],
+      "drivers": [{ "file": "tests/ui/smoke.swift", "text": "let autoMaxChars = 2000" }]
+    }
+  ]
+}

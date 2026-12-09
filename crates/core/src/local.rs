@@ -32,6 +32,9 @@ static TITLE_CASE_FORMS: LazyLock<Arc<MutableDictionary>> = LazyLock::new(|| {
     Arc::new(forms)
 });
 
+/// Harper rules that rewrite informal speech, which the author may well mean.
+const INFORMAL_BY_CHOICE: [&str; 3] = ["Gonna", "Gotta", "Wanna"];
+
 pub fn dialect_from_name(name: &str) -> Dialect {
     let lower = name.to_lowercase();
     if lower.contains("brit") || lower.contains("uk") {
@@ -59,7 +62,12 @@ impl LocalChecker {
         dictionary.add_dictionary(TITLE_CASE_FORMS.clone());
         dictionary.add_dictionary(Arc::new(own));
         let dictionary = Arc::new(dictionary);
-        let linter = LintGroup::new_curated(dictionary.clone(), dialect);
+        let mut linter = LintGroup::new_curated(dictionary.clone(), dialect);
+        // Register is the author's choice, and every fix here is applied unasked: "gonna", "gotta"
+        // and "wanna" stay as written ("gotta" → "got to" is no improvement either).
+        for rule in INFORMAL_BY_CHOICE {
+            linter.config.set_rule_enabled(rule, false);
+        }
         Self { linter: Mutex::new(linter), dictionary, words: words.to_vec() }
     }
 
@@ -391,6 +399,17 @@ mod tests {
         assert_eq!(fixed("i need it by Friday."), "I need it by Friday.");
         assert_eq!(fixed("Done. the lesson is today."), "Done. The lesson is today.");
         assert_eq!(fixed("She works at nasa."), "She works at NASA.");
+    }
+
+    #[test]
+    fn keeps_the_authors_informal_words() {
+        let checker = LocalChecker::new(Dialect::American, &[]);
+        let fixed = |text: &str| diff::apply(&checker.check(text), &Default::default());
+        for text in ["I'm gonna finish it tonight.", "We gotta ship this by Friday.", "I wanna see the results."] {
+            assert_eq!(fixed(text), text);
+        }
+        // Other rules still apply around them.
+        assert_eq!(fixed("I wanna see teh results."), "I wanna see the results.");
     }
 
     #[test]

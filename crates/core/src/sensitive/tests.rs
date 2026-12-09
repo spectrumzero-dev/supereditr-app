@@ -271,7 +271,9 @@ fn a_long_selection_is_checked_quickly() {
     assert_eq!(find(&text), None);
     let token = format!("{}{}", "shpat_", scrambled(HEX, 32, 8));
     assert_eq!(find(&format!("{text}\n{token}")), Some(Finding { name: "a Shopify access token", line: Some(2) }));
-    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    // About 0.4 s alone in a debug build. A CI runner sharing its cores with the other tests has
+    // taken over 2 s; a check whose time grows with the square of the text takes minutes.
+    assert!(started.elapsed() < Duration::from_secs(20), "took {:?}", started.elapsed());
 }
 
 #[test]

@@ -972,6 +972,21 @@ mod tests {
     }
 
     #[test]
+    fn a_clipboard_reader_slow_to_start_still_puts_the_clipboard_aside_and_applies() {
+        // A smoke run applied a review in Notepad just after SuperEditr's own windows had their
+        // renderers stopped. The snapshot's reader hadn't opened the clipboard by the deadline, and
+        // the notice blamed the clipboard's owner, which was SuperEditr itself.
+        let world = World::new("notepad.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        let limits = Limits::default();
+        world.clipboard_reader_starts_after(limits.open_wait + limits.deadline + Duration::from_millis(50));
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.document(), "They’re going.");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"), "the clipboard comes back");
+    }
+
+    #[test]
     fn replacing_anyway_pastes_without_a_snapshot_and_leaves_the_fix_on_the_clipboard() {
         let world = World::new("notepad.exe").with_document("Rhyan said their going.", "their going");
         let capture = world.capture(true).unwrap();

@@ -42,7 +42,11 @@
 # and leave nothing behind. Both refuse to start while anyone has the machine's console open, since
 # the tests drive its desktop. Both also wait, for 45 minutes at most, while the Proxmox host is
 # backing up any guest: a backup reads its storage steadily, and runs during one were slow enough
-# for browsers and SuperEditr to miss the tests' time limits. Past that they go on and say so.
+# for browsers and SuperEditr to miss the tests' time limits. Past that they go on and say so. A
+# backup that starts during a run holds the machine locked, and the Proxmox host refuses to roll it
+# back until the backup ends: the rollback, before the run or after it, is sent again every minute,
+# for 90 minutes at most (SMOKE_WIN_ROLLBACK_WAIT, in seconds), with the run's lock marked held
+# meanwhile. Past that the run fails, naming the backup's lock.
 #
 #   --proxmox USER@HOST  the Proxmox host
 #   --vmid ID            the virtual machine
@@ -76,7 +80,8 @@
 # seconds), and then fails, naming the holder; a lock its holder hasn't marked held for 15 minutes
 # belongs to a run that died, and is taken over. A rollback to a snapshot also rolls the lock back,
 # so the run takes it again straight after, waiting while the machine starts. A run that finds its
-# lock taken over or gone stops, and leaves the test machine as it is, without rolling it back.
+# lock taken over or gone stops, and leaves the test machine as it is, without rolling it back; that
+# includes a run waiting for a backup to let it roll back.
 #
 # Exit status: 0 when every check passed, 1 otherwise. OUT/summary.txt lists every check, OUT/results.tsv
 # has one line per check (case, PASS or FAIL, check, milliseconds into the case, detail), OUT/timings.tsv
@@ -179,9 +184,41 @@ check_free() {
   [[ -z "$lock" ]] || { say "VM $VMID is locked ($lock), maybe by a backup"; exit 1; }
 }
 vm_status() { px "qm status $VMID" | awk '{print $2}'; }
+ROLLBACK_WAIT="${SMOKE_WIN_ROLLBACK_WAIT:-5400}" ROLLBACK_POLL=60
+# Sends the rollback to snapshot $1, as px would: sent again when the connection fails (exit 255),
+# never when the command does. The exception is a backup: while one holds the machine, the host
+# refuses with "VM ID is locked (backup)", also exit 255. That is no failed connection, so it is
+# caught first, and the rollback is sent again every ROLLBACK_POLL seconds, for ROLLBACK_WAIT seconds
+# at most (a backup has been seen to take about an hour). Each wait marks this run's lock held, and a
+# run that lost it stops there without rolling back (keep_lock).
+send_rollback() {
+  local out rc start=$SECONDS failures=0 waiting=0
+  while :; do
+    out="$(ssh "${SSH_OPTS[@]}" "$PROXMOX" "qm rollback $VMID $1" 2>&1 > /dev/null)"
+    rc=$?
+    if [[ "$out" == *"is locked (backup)"* ]]; then
+      if ((SECONDS - start >= ROLLBACK_WAIT)); then
+        say "VM $VMID is still locked by a backup on the Proxmox host after $(((SECONDS - start) / 60)) min, so the rollback to $1 wasn't done"
+        return 1
+      fi
+      ((waiting)) || say "The Proxmox host refuses the rollback to $1 while a backup holds VM $VMID locked; sending it again every $ROLLBACK_POLL s until the backup ends, for $((ROLLBACK_WAIT / 60)) min at most"
+      waiting=1
+      sleep "$ROLLBACK_POLL"
+      keep_lock
+      continue
+    fi
+    [[ -n "$out" ]] && printf '%s\n' "$out" >&2
+    if [[ $rc -ne 255 ]]; then
+      [[ $rc == 0 && "$waiting" == 1 ]] && say "The backup let go of VM $VMID after $(((SECONDS - start) / 60)) min; rolled back to $1"
+      return $rc
+    fi
+    ((++failures < 6)) || return 255
+    sleep 3
+  done
+}
 # Rolls back to snapshot $1, and starts the machine if the snapshot has no memory to resume.
 rollback_to() {
-  px "qm rollback $VMID $1" > /dev/null || return 1
+  send_rollback "$1" || return 1
   [[ "$(vm_status)" == running ]] || px "qm start $VMID" > /dev/null || [[ "$(vm_status)" == running ]]
 }
 from_snapshot() {

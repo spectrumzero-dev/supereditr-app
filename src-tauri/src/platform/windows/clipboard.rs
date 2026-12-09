@@ -1124,6 +1124,8 @@ pub mod fake {
         pub kills: AtomicUsize,
         /// The app that put the clipboard's contents there, when not "QuillPoint".
         pub owner: Mutex<Option<String>>,
+        /// How long the reader takes to start, as SuperEditr's own program can on a busy machine.
+        pub start_after: Mutex<Option<Duration>>,
     }
 
     impl Fake {
@@ -1243,8 +1245,16 @@ pub mod fake {
             let (started, thread) = std::sync::mpsc::channel();
             let finished = Arc::new(AtomicBool::new(false));
             let done = finished.clone();
+            let start_after = *self.start_after.lock().unwrap();
             std::thread::spawn(move || {
                 let _ = started.send(std::thread::current().id());
+                if let Some(wait) = start_after {
+                    std::thread::sleep(wait);
+                    // Stopped before it started: a killed process reads nothing.
+                    if fake.stopped_here() {
+                        return;
+                    }
+                }
                 super::read_all(&*fake, &limits, &mut |event| {
                     // Before it's sent: once SuperEditr has it, it stops the reader.
                     if matches!(event, Event::Done(_)) {
@@ -1364,6 +1374,20 @@ mod tests {
         assert_eq!(snapshot.formats.len(), 3);
         std::thread::sleep(Duration::from_millis(500));
         assert!(!clipboard.raw().open.load(Ordering::SeqCst), "the stopped readers closed nothing of anyone else's");
+    }
+
+    #[test]
+    fn a_reader_slow_to_start_is_waited_for_and_not_blamed_on_the_owner() {
+        // A smoke run's snapshot timed out "waiting on the clipboard of SuperEditr" before any format
+        // was read: the reader, SuperEditr's own program, hadn't opened the clipboard in time, and
+        // the notice blamed the app that put the clipboard's contents there.
+        let clipboard = users_clipboard();
+        *clipboard.raw().start_after.lock().unwrap() = Some(Duration::from_millis(200));
+        let limits = quick();
+        assert!(limits.open_wait + limits.deadline < Duration::from_millis(200));
+        let snapshot = clipboard.snapshot(&limits).expect("a reader that starts late still reads the clipboard");
+        assert_eq!(snapshot.formats.len(), 3);
+        assert_eq!(clipboard.raw().kills.load(Ordering::SeqCst), 0);
     }
 
     #[test]

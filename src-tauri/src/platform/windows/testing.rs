@@ -209,6 +209,9 @@ pub enum Selecting {
     RefusedAt(usize),
     /// The app selects the words and then moves the selection back to where it was.
     MovesBack,
+    /// The app selects the words, but its next this many reads of the selection still report the
+    /// one before, as a busy Chromium's UI Automation does until the page tells it of the change.
+    ReportsLate(usize),
 }
 
 pub struct World {
@@ -237,6 +240,8 @@ pub struct World {
     selecting: Mutex<Selecting>,
     /// Each selection the app was asked to make.
     selections: Mutex<Vec<(usize, usize)>>,
+    /// The selection reads still report, and for how many more reads.
+    reported_late: Mutex<Option<((usize, usize), usize)>>,
     /// Each place the field was asked whether it could select, without selecting it.
     placings: Mutex<Vec<(usize, usize)>>,
     refusing_focus: AtomicBool,
@@ -309,6 +314,7 @@ impl World {
             read_back_after_paste: Mutex::new(None),
             selecting: Mutex::new(Selecting::Yes),
             selections: Mutex::default(),
+            reported_late: Mutex::new(None),
             placings: Mutex::default(),
             refusing_focus: AtomicBool::new(false),
             elevated: AtomicBool::new(false),
@@ -837,9 +843,14 @@ impl Fields for World {
         self.call(limit, None)?;
         self.selections.lock().unwrap().push((start, end));
         self.find(token, start, end)?;
+        let mut doc = self.doc.lock().unwrap();
         match *self.selecting.lock().unwrap() {
             Selecting::MovesBack => {}
-            _ => self.doc.lock().unwrap().selection = (start, end),
+            Selecting::ReportsLate(reads) => {
+                *self.reported_late.lock().unwrap() = Some((doc.selection, reads));
+                doc.selection = (start, end);
+            }
+            _ => doc.selection = (start, end),
         }
         Ok(())
     }
@@ -856,6 +867,13 @@ impl Fields for World {
         let doc = self.doc.lock().unwrap();
         if doc.element != stored.1 {
             return Err(ReadError::Gone);
+        }
+        let mut late = self.reported_late.lock().unwrap();
+        if let Some((reported, reads)) = late.as_mut()
+            && *reads > 0
+        {
+            *reads -= 1;
+            return Ok(*reported);
         }
         Ok(doc.selection)
     }

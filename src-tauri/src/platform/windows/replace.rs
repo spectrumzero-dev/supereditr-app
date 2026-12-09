@@ -1278,6 +1278,19 @@ mod tests {
     }
 
     #[test]
+    fn a_selection_the_browser_reports_late_is_waited_for() {
+        // A busy Chrome selects the words at once but goes on reporting the selection before for a
+        // few reads: nothing moved it, so the change is pasted once the words read as selected.
+        let world = formatted_world().selecting(Selecting::ReportsLate(3));
+        let capture = world.capture(true).unwrap();
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.keys_sent(), ["Ctrl+V", "Ctrl+V"]);
+        assert_eq!(world.document(), FIXED);
+        clipboard_is_back(&world);
+    }
+
+    #[test]
     fn a_change_that_doesnt_land_after_one_that_did_is_a_partial_fix() {
         let world = formatted_world().landing_pastes(1);
         let capture = world.capture(true).unwrap();

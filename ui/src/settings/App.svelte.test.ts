@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import App from "./App.svelte";
 import { api } from "./ipc";
 
@@ -10,13 +10,20 @@ globalThis.ResizeObserver ??= class {
   disconnect() {}
 };
 
+// The licences page loads the notices file, over a megabyte, when it opens. The first load in a test
+// run also has Vite transform it, which can take seconds on a busy CI runner, longer than a findBy
+// query waits. Loading it here, under the hook's own timeout, leaves the tests timing only the page.
+beforeAll(async () => {
+  await import("./third-party-notices.json");
+});
+
 it("opens the bundled third-party licences from About and shows the Apache licence for Harper", async () => {
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "About" }));
   await fireEvent.click(screen.getByRole("button", { name: "Third-party licences" }));
-  expect(await screen.findByRole("heading", { name: "Third-party licences" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Third-party licences" })).toBeTruthy();
 
-  const harper = screen.getByRole("button", { name: /^harper-core [\d.]+ Apache-2\.0$/ });
+  const harper = await screen.findByRole("button", { name: /^harper-core [\d.]+ Apache-2\.0$/ });
   expect(harper.getAttribute("aria-expanded")).toBe("false");
   expect(document.querySelector("pre")).toBeNull();
   await fireEvent.click(harper);
@@ -361,7 +368,7 @@ async function openLicences() {
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "About" }));
   await fireEvent.click(screen.getByRole("button", { name: "Third-party licences" }));
-  await screen.findByRole("heading", { name: "Third-party licences" });
+  await screen.findByRole("list");
 }
 
 it("opens each third-party package's source from its expanded row", async () => {

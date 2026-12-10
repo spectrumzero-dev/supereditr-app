@@ -9,6 +9,7 @@
   import Styles from "./Styles.svelte";
   import Welcome from "./Welcome.svelte";
   import LinuxSetup from "./LinuxSetup.svelte";
+  import ThirdPartyLicences from "./ThirdPartyLicences.svelte";
   import { api } from "./ipc";
   import { mergeUnsaved, needsRepairBeforeMerge, saveUntilCurrent } from "./merge";
   import { isLinux, isMac, isWindows, setKeyLabels, setPlatform } from "../lib/platform";
@@ -300,9 +301,7 @@
       {:else if section === "privacy"}
         <Privacy bind:config accessibility={payload.accessibility} {onchange} />
       {:else if section === "licences"}
-        {#await import("./ThirdPartyLicences.svelte") then { default: ThirdPartyLicences }}
-          <ThirdPartyLicences back={() => (section = "about")} />
-        {/await}
+        <ThirdPartyLicences back={() => (section = "about")} />
       {:else}
         <div class="page">
           <h1>About SuperEditr</h1>

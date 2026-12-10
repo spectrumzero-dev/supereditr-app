@@ -22,9 +22,10 @@
 //!
 //!    A proofread of formatted text in a web field, with a few changes, is pasted change by change
 //!    instead, last first: each change's words are selected through the field's own search
-//!    (`FindText`, then `Select`), the selection is read back, the change goes on the clipboard as
-//!    plain text, and Ctrl+V pastes it over only those words, so the formatting around them is
-//!    never rewritten. Every place is checked against the document before anything is written,
+//!    (`FindText`, then `Select`), the change goes on the clipboard as plain text, the selection is
+//!    read back until it shows those words (a busy Chromium reports the one before for a while),
+//!    and Ctrl+V pastes it over only those words, so the formatting around them is never
+//!    rewritten. Every place is checked against the document before anything is written,
 //!    and each change is read back as a whole paste is (step 5), with the same patience and
 //!    later check.
 //!    Once a change is written there's no going back: a later failure reports a partial fix.
@@ -500,6 +501,36 @@ fn in_place<R: Raw>(
             services.desktop.release_modifiers();
         }
         std::thread::sleep(SELECTION_SETTLE);
+        // A busy Chromium selects the words at once but goes on reporting the selection before
+        // until the page tells UI Automation of the change, which took longer than the settle on a
+        // slow test machine. Only the words read as selected let the paste go ahead.
+        let words = (write.start, write.end);
+        let waiting = Instant::now();
+        let selected = loop {
+            let selected = ask(patience, &mut calls, |limit| services.fields.selection(field.token, limit));
+            if selected == Ok(words)
+                || selected == Err(ReadError::Gone)
+                || !in_front()
+                || waiting.elapsed() >= patience.total
+            {
+                break selected;
+            }
+            std::thread::sleep(POLL);
+        };
+        if selected != Ok(words) || !in_front() {
+            trace(format_args!("replace: {calls}"));
+            // Offsets only: capture.log holds no text.
+            trace(format_args!(
+                "replace: {app}: write {} of {}: the selection read {selected:?} for {}..{} after {:?}; the window {} in front",
+                i + 1,
+                writes.len(),
+                write.start,
+                write.end,
+                waiting.elapsed(),
+                if in_front() { "was" } else { "wasn’t" }
+            ));
+            return refused(PlatformError::Stale, "the selection moved off the words to fix");
+        }
         if let Err(error) = mode.check() {
             return refused(error, "the review ended");
         }
@@ -509,9 +540,8 @@ fn in_place<R: Raw>(
                 _ => InPlace::Stopped(stopped("something newer was copied")),
             };
         }
-        let selected = ask(patience, &mut calls, |limit| services.fields.selection(field.token, limit));
-        if selected != Ok((write.start, write.end)) || !in_front() {
-            return refused(PlatformError::Stale, "the selection moved off the words to fix");
+        if !in_front() {
+            return refused(PlatformError::FocusNotReturned, "another window came to the front");
         }
         if !services.desktop.send_ctrl(Key::V) {
             return refused(PlatformError::ReplaceFailed, "the paste couldn’t be sent");
@@ -1289,6 +1319,19 @@ mod tests {
         assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
         assert!(world.keys_sent().is_empty());
         assert_eq!(world.document(), ORIGINAL);
+        clipboard_is_back(&world);
+    }
+
+    #[test]
+    fn a_selection_the_browser_reports_late_is_waited_for() {
+        // A busy Chrome selects the words at once but goes on reporting the selection before for a
+        // few reads: nothing moved it, so the change is pasted once the words read as selected.
+        let world = formatted_world().selecting(Selecting::ReportsLate(3));
+        let capture = world.capture(true).unwrap();
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.keys_sent(), ["Ctrl+V", "Ctrl+V"]);
+        assert_eq!(world.document(), FIXED);
         clipboard_is_back(&world);
     }
 

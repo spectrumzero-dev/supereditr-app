@@ -43,6 +43,7 @@ development:
           - scripts/ui-smoke*.sh
           - .github/**
           - scripts/check.sh
+          - scripts/check-notices.sh
           - 'scripts/third-party-notices.py'
           - 'scripts/third-party-extra.json'
           - 'scripts/third-party-spdx/**'
@@ -85,6 +86,7 @@ shared:
           - '!scripts/ui-smoke*.sh'
           - '!.github/**'
           - '!scripts/check.sh'
+          - '!scripts/check-notices.sh'
           - '!scripts/third-party-notices.py'
           - '!scripts/third-party-extra.json'
           - '!scripts/third-party-spdx/**'

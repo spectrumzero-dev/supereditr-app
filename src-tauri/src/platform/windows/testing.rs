@@ -263,6 +263,8 @@ pub struct World {
     /// of its text; each answers at once when None.
     next_read_takes: Mutex<Option<Duration>>,
     next_read_back_takes: Mutex<Option<Duration>>,
+    /// How long the app takes to answer the next question of whether the field has focus.
+    next_focus_check_takes: Mutex<Option<Duration>>,
     /// How long the app takes to answer each read back of its text that `next_read_back_takes`
     /// doesn't cover.
     read_backs_take: Mutex<Option<Duration>>,
@@ -325,6 +327,7 @@ impl World {
             on_read: Mutex::new(None),
             next_read_takes: Mutex::new(None),
             next_read_back_takes: Mutex::new(None),
+            next_focus_check_takes: Mutex::new(None),
             read_backs_take: Mutex::new(None),
             reads_hang: AtomicBool::new(false),
             read_backs_hang: AtomicBool::new(false),
@@ -408,6 +411,23 @@ impl World {
     /// The app takes `takes` to answer the next read back of its text, after a paste.
     pub fn read_back_takes(&self, takes: Duration) {
         *self.next_read_back_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app takes `takes` to answer the next question of whether the field has focus, as a busy
+    /// browser can while it's in front all along.
+    pub fn focus_check_takes(&self, takes: Duration) {
+        *self.next_focus_check_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app never answers whether the field has focus.
+    pub fn focus_check_never_answers(&self) {
+        self.focus_check_takes(HANG);
+    }
+
+    /// UI Automation is inside another call to the app from now on, which the app answers `after`
+    /// that.
+    pub fn busy_with_another_call(&self, after: Duration) {
+        *self.busy_until.lock().unwrap() = Some(Instant::now() + after);
     }
 
     /// The app takes `takes` to answer every read back of its text.
@@ -837,7 +857,8 @@ impl Fields for World {
     }
 
     fn focused_is(&self, token: u64, limit: Duration) -> bool {
-        if self.call(limit, None).is_err() {
+        let takes = self.next_focus_check_takes.lock().unwrap().take();
+        if self.call(limit, takes).is_err() {
             return false;
         }
         let stored = *self.stored.lock().unwrap();

@@ -866,6 +866,40 @@ mod tests {
     }
 
     #[test]
+    fn a_browser_slow_to_say_which_field_has_focus_still_gets_the_fix() {
+        // The browser stays in front the whole time, and only UI Automation's answer is late.
+        let world = World::new("msedge.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.focus_check_takes(CALL + Duration::from_millis(50));
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.focus_requests(), 0, "already in front");
+        assert_eq!(world.document(), "They’re going.");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_browser_still_answering_another_call_when_focus_is_checked_still_gets_the_fix() {
+        let world = World::new("msedge.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.busy_with_another_call(FOCUS_WAIT * 3);
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.document(), "They’re going.");
+    }
+
+    #[test]
+    fn a_browser_that_never_says_which_field_has_focus_gets_nothing() {
+        let world = World::new("msedge.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.focus_check_never_answers();
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::FocusNotReturned)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.clipboard_writes(), 0);
+    }
+
+    #[test]
     fn quick_fix_keeps_focus_and_clipboard_after_the_user_switches_windows() {
         let world = World::new("notepad.exe").with_document("Their going.", "Their");
         let capture = world.capture(true).unwrap();

@@ -39,7 +39,7 @@ supereditr-core = { workspace = true, features = ["ts"] }
 regex = "1.11"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
@@ -60,7 +60,7 @@ windows = { version = "0.62", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 # `#[implement]`, for UI Automation's selection callback, names this crate directly.
-windows-core = "0.62"
+windows-core = "0.101"
 # The Run value for open at login.
 windows-registry = "0.101"
 # WebView2's own interfaces, for starting a window's page again when its processes stop. The version

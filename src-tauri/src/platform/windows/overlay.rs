@@ -50,7 +50,8 @@ static SHOWN: AtomicBool = AtomicBool::new(false);
 static POINTER: Mutex<Option<Rect>> = Mutex::new(None);
 
 fn handle(window: &WebviewWindow) -> Option<HWND> {
-    window.hwnd().ok()
+    // Tauri's `windows` crate is an older version than the app's, so its handle is another type.
+    window.hwnd().ok().map(|window| HWND(window.0))
 }
 
 /// Keeps Alt from opening the window menu. Alt+Enter is the panel's apply key: the Enter is

@@ -585,7 +585,9 @@ pub(super) fn key_window_state(pid: i32) -> String {
 }
 
 pub fn copy_to_clipboard(text: &str) {
-    pasteboard::write_string(text);
+    if pasteboard::write_string(text).is_none() {
+        trace(format_args!("copy skipped: an earlier clipboard read is still waiting on another app"));
+    }
 }
 
 #[cfg(test)]

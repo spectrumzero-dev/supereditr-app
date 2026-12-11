@@ -3,7 +3,8 @@
 //! 1. **Check**: only a known-safe capture is written, in the same window and process, still not
 //!    running as administrator.
 //! 2. **Focus handshake**: the window comes back to the front and its focused element compares
-//!    equal to the captured one, within about 250 ms, or nothing is written.
+//!    equal to the captured one, within about 250 ms, or nothing is written. A Chromium browser
+//!    that hasn't said which element has focus by then gets up to three seconds to answer.
 //! 3. **Range check**: the selection's ends still equal the captured range (`CompareEndpoints`), with
 //!    the same text and the same text around it. Any change is stale: the user moved on, or two
 //!    identical sentences could be confused. SuperEditr never searches for the text elsewhere.
@@ -53,6 +54,9 @@ use supereditr_core::rich::{self, Run, Step};
 /// How long the window and its field get to come back after the panel had focus. The focused
 /// element arrived 17–61 ms after the window in measurements.
 const FOCUS_WAIT: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 250 });
+/// How long that wait lasts at most for a Chromium browser that isn't answering which element has
+/// focus ([`Patience::for_app`]). One that's busy with its page can take over a second and a half.
+const CHROMIUM_FOCUS_WAIT: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 3000 });
 /// How long a paste gets to show up. The slowest measured app took 84 ms.
 const PASTE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 1000 });
 /// How long a paste into a Chromium browser gets to show up ([`Patience::for_app`]): on a slow test
@@ -111,22 +115,79 @@ pub fn replace<R: Raw>(
 }
 
 /// Brings the window back and waits until its captured field has focus again.
-pub fn hand_back<R: Raw>(services: &Services<'_, R>, window: WindowRef, field: &Field) -> bool {
+/// The error describes a failure for capture.log.
+///
+/// The wait is for focus to move, so a Chromium browser's time spent not answering doesn't count
+/// against it, up to [`CHROMIUM_FOCUS_WAIT`]. One that answers that another element has focus isn't
+/// waited for any longer.
+pub fn hand_back<R: Raw>(
+    services: &Services<'_, R>,
+    app: &str,
+    window: WindowRef,
+    field: &Field,
+) -> Result<(), String> {
     let desktop = services.desktop;
-    let in_front = || desktop.foreground().is_some_and(|front| front == window);
-    if !in_front() && !desktop.bring_to_front(window) {
-        return false;
-    }
+    let in_front = || desktop.foreground() == Some(window);
+    let patience = Patience { total: FOCUS_WAIT, call: CALL, retry_unanswered: false }
+        .for_app(policy::is_chromium_browser(Os::Windows, app), CHROMIUM_FOCUS_WAIT);
+    let mut calls = Calls::new(app, "returning focus to the field");
+    let mut last = "never asked";
+    let requests = if in_front() { Vec::new() } else { desktop.bring_to_front(window) };
+    let refused = requests.last().is_some_and(|&(took_it, _)| !took_it);
     let started = Instant::now();
+    let mut until = FOCUS_WAIT;
     loop {
-        if in_front() && services.fields.focused_is(field.token, CALL) {
-            return true;
+        if refused {
+            break;
         }
-        if started.elapsed() >= FOCUS_WAIT {
-            return false;
+        if in_front() {
+            let left = patience.total.saturating_sub(started.elapsed());
+            let limit = if patience.retry_unanswered { patience.call.min(left) } else { patience.call };
+            let asked = Instant::now();
+            let answer = calls.time(|| services.fields.focused_is(field.token, limit.max(LEAST_CALL)));
+            last = match answer {
+                Ok(true) => return Ok(()),
+                Ok(false) => "another element has focus",
+                Err(ref error) => error.summary(),
+            };
+            if patience.retry_unanswered {
+                until = match answer {
+                    Err(ReadError::Call(CallError::Timeout | CallError::Wedged)) => started.elapsed() + FOCUS_WAIT,
+                    _ => until + asked.elapsed(),
+                }
+                .min(patience.total);
+            }
+        }
+        if started.elapsed() >= until {
+            break;
         }
         std::thread::sleep(POLL);
     }
+    let front = match desktop.foreground() {
+        None => "no window".to_string(),
+        Some(front) if front == window => "the reviewed window".into(),
+        Some(front) => {
+            let class = desktop.window_class(front);
+            match desktop.image_name(front.pid) {
+                _ if front.pid == window.pid => format!("another window of {app} ({class})"),
+                _ if front.pid == std::process::id() => format!("SuperEditr ({class})"),
+                Some(image) => format!("{image} ({class})"),
+                None => format!("an unknown program ({class})"),
+            }
+        }
+    };
+    let state = desktop.window_state(window);
+    let requested = match requests.is_empty() {
+        true => "already in front".to_string(),
+        false => requests
+            .iter()
+            .map(|(took_it, took)| format!("{} in {took:?}", if *took_it { "accepted" } else { "refused" }))
+            .collect::<Vec<_>>()
+            .join(", then "),
+    };
+    Err(format!(
+        "in front: {front}; the reviewed window is {state}; bringing it forward: {requested}; {calls}; the last: {last}"
+    ))
 }
 
 /// Whether the window is still in front and the selection still exactly the captured one. The
@@ -201,7 +262,7 @@ fn attempt<R: Raw>(
     if !services.desktop.alive(window) || services.desktop.elevated(window.pid) {
         return copy_only(PlatformError::CopyOnly);
     }
-    if !mode.is_quick_fix() && !hand_back(services, window, field) {
+    if !mode.is_quick_fix() && hand_back(services, &capture.bundle_id, window, field).is_err() {
         return copy_only(PlatformError::FocusNotReturned);
     }
     // Coming back can move the caret or the selection.
@@ -863,6 +924,71 @@ mod tests {
         assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::FocusNotReturned)), "{outcome:?}");
         assert!(world.keys_sent().is_empty());
         assert_eq!(world.clipboard_writes(), 0);
+    }
+
+    #[test]
+    fn a_browser_slow_to_say_which_field_has_focus_still_gets_the_fix() {
+        // The browser stays in front the whole time, and only UI Automation's answer is late.
+        let world = World::new("msedge.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.focus_check_takes(CALL + Duration::from_millis(50));
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.focus_requests(), 0, "already in front");
+        assert_eq!(world.document(), "They’re going.");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_browser_still_answering_another_call_when_focus_is_checked_still_gets_the_fix() {
+        let world = World::new("msedge.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.busy_with_another_call(FOCUS_WAIT * 3);
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.document(), "They’re going.");
+    }
+
+    #[test]
+    fn a_browser_that_never_says_which_field_has_focus_gets_nothing() {
+        let world = World::new("msedge.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.focus_check_never_answers();
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::FocusNotReturned)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.clipboard_writes(), 0);
+        let why = world.hand_back(&capture).unwrap_err();
+        assert!(why.starts_with("in front: the reviewed window; the reviewed window is visible; "), "{why}");
+        assert!(why.ends_with("; the last: still waiting on an earlier call"), "{why}");
+    }
+
+    #[test]
+    fn a_browser_with_another_control_focused_gets_nothing_without_the_longer_wait() {
+        let world = World::new("msedge.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.focus_another_control();
+        let started = Instant::now();
+        let why = world.hand_back(&capture).unwrap_err();
+        assert!(started.elapsed() < CHROMIUM_FOCUS_WAIT, "{:?}", started.elapsed());
+        assert!(why.ends_with("; the last: another element has focus"), "{why}");
+        assert!(matches!(world.replace(&capture, "They’re"), ReplaceOutcome::CopyOnly(_)));
+        assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn a_refused_window_says_so_and_names_what_is_in_front() {
+        let world = World::new("msedge.exe").with_document("Their going.", "Their").refusing_focus();
+        let capture = world.capture(true).unwrap();
+        world.put_panel_in_front();
+        let why = world.hand_back(&capture).unwrap_err();
+        assert!(why.starts_with("in front: SuperEditr ("), "{why}");
+        assert!(why.contains("bringing it forward: refused in "), "{why}");
+        assert!(why.contains(": 0 UI Automation calls "), "{why}");
+        assert!(!why.contains("Their"), "none of the user's text: {why}");
+        world.other_window_in_front();
+        let why = world.hand_back(&capture).unwrap_err();
+        assert!(why.starts_with("in front: an unknown program ("), "{why}");
     }
 
     #[test]

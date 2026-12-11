@@ -185,7 +185,7 @@
     {
       "id": "focus-not-back",
       "writer": "FocusReturned",
-      "text": "focus not back in 1.5s",
+      "text": "focus not back in 3ms; in front: SuperEditr (Tauri Window); the reviewed window is visible; bringing it forward: refused in 2ms, then refused in 1ms; notepad.exe: returning focus to the field: 0 UI Automation calls in 3ms, the slowest 0ns; 0 timed out, 0 found UI Automation still waiting on an earlier call; the last: never asked",
       "matched_by": [
         {
           "driver": "windows",

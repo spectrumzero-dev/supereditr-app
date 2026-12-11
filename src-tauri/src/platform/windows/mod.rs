@@ -177,8 +177,11 @@ impl Desktop for System {
     fn alive(&self, window: WindowRef) -> bool {
         window::alive(window)
     }
-    fn bring_to_front(&self, window: WindowRef) -> bool {
-        overlay::bring_to_front(window::hwnd(window.hwnd))
+    fn window_state(&self, window: WindowRef) -> &'static str {
+        window::state(window)
+    }
+    fn bring_to_front(&self, window: WindowRef) -> Vec<(bool, std::time::Duration)> {
+        overlay::request_front(window::hwnd(window.hwnd))
     }
     fn release_modifiers(&self) {
         input::wait_for_modifiers(std::time::Duration::from_millis(500));
@@ -295,9 +298,13 @@ pub fn return_to_field(capture: &Capture) -> bool {
         (Some(window), Some(field)) if capture.editable => {
             let _acting = selections::Acting::begin();
             let started = std::time::Instant::now();
-            let back = replace::hand_back(&services(), window, field);
-            trace(format_args!("{}", super::log_lines::FocusReturned { back, took: started.elapsed() }));
-            back
+            let returned = replace::hand_back(&services(), &capture.bundle_id, window, field);
+            let why = returned.err();
+            trace(format_args!(
+                "{}",
+                super::log_lines::FocusReturned { why_not: why.as_deref(), took: started.elapsed() }
+            ));
+            why.is_none()
         }
         _ => {
             focus_target();

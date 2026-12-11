@@ -495,7 +495,7 @@ pub mod system {
     /// The text a VT_BSTR variant holds.
     fn variant_text(value: &VARIANT) -> Option<String> {
         // SAFETY: a VT_BSTR variant holds a BSTR in `bstrVal`, which lives as long as the variant.
-        (value.vt() == VT_BSTR).then(|| unsafe { value.Anonymous.Anonymous.Anonymous.bstrVal.to_string() })
+        (value.vt() == VT_BSTR).then(|| unsafe { value.Anonymous.Anonymous.Anonymous.bstrVal.display().to_string() })
     }
 
     impl Uia {
@@ -680,9 +680,9 @@ pub mod system {
             let element = |e: &IUIAutomationElement| unsafe {
                 (
                     e.CurrentControlType().map(|c| c.0).unwrap_or(0),
-                    e.CurrentClassName().map(|s| s.to_string()).unwrap_or_default(),
-                    e.CurrentFrameworkId().map(|s| s.to_string()).unwrap_or_default(),
-                    e.CurrentName().map(|s| s.to_string()).unwrap_or_default(),
+                    e.CurrentClassName().map(|s| s.display().to_string()).unwrap_or_default(),
+                    e.CurrentFrameworkId().map(|s| s.display().to_string()).unwrap_or_default(),
+                    e.CurrentName().map(|s| s.display().to_string()).unwrap_or_default(),
                 )
             };
             let (control_type, class, framework, name) = element(&focused);
@@ -963,8 +963,9 @@ pub mod system {
                     Content::Text(Leaf { text, offset, style: self.style(&inside) })
                 };
                 let control_type = unsafe { element.CurrentControlType() }.map(|c| c.0).unwrap_or(0);
-                let lower =
-                    |text: windows::core::Result<BSTR>| text.map(|t| t.to_string().to_lowercase()).unwrap_or_default();
+                let lower = |text: windows::core::Result<BSTR>| {
+                    text.map(|t| t.display().to_string().to_lowercase()).unwrap_or_default()
+                };
                 let heading = unsafe { element.GetCurrentPropertyValue(UIA_HeadingLevelPropertyId) }
                     .ok()
                     .and_then(|value| i32::try_from(&value).ok())
@@ -976,7 +977,7 @@ pub mod system {
                             .and_then(|value| value.CurrentValue())
                     })
                     .and_then(Result::ok)
-                    .map(|href| href.to_string())
+                    .map(|href| href.display().to_string())
                     .filter(|href| !href.is_empty());
                 out.push(Element {
                     control_type,
@@ -1008,7 +1009,7 @@ pub mod system {
 
     fn text_of(range: &IUIAutomationTextRange) -> Option<Vec<u16>> {
         // SAFETY: a COM call on a live, reference-counted interface, on the thread that owns it.
-        unsafe { range.GetText(MAX_TEXT) }.ok().map(|text| text.to_string().encode_utf16().collect())
+        unsafe { range.GetText(MAX_TEXT) }.ok().map(|text| text.display().to_string().encode_utf16().collect())
     }
 
     /// UTF-16 offsets of a range's ends in the document.

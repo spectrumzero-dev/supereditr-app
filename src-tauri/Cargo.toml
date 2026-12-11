@@ -75,7 +75,7 @@ atspi = { version = "0.30", default-features = false, features = ["proxies", "wr
 # program joining the bus and waits with no limit; while it waits it stops reading the bus's name
 # changes, and once 64 are queued the whole connection stops reading, so every call times out.
 atspi-connection = { version = "0.14", default-features = false, features = ["wrappers"] }
-zbus = { version = "5", features = ["tokio"] }
+zbus = { version = "6", features = ["tokio"] }
 # The GlobalShortcuts portal, for the review and quick-fix keys.
 ashpd = { version = "0.13", default-features = false, features = ["tokio", "global_shortcuts"] }
 # The clipboard through data-control, without focus: read, snapshot every type and restore.

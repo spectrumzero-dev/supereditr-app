@@ -406,7 +406,7 @@ impl Display for HyprlandBound {
 }
 
 /// Whether Settings opens by itself as SuperEditr starts: `start: Settings opens at welcome`, or
-/// `start: Settings stays closed`. The Linux driver waits for the second before checking that no
+/// `start: Settings stays closed`. The Linux and Windows drivers wait for the second before checking that no
 /// Settings window opened.
 pub struct StartupSettings<'a> {
     /// The page Settings opens at, or `None` when it stays closed.

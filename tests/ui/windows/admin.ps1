@@ -240,7 +240,7 @@ switch ($Action) {
       $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
       Register-ScheduledTask -TaskName "$Task-Unlock" -Action $a -Principal $p -Force | Out-Null
       Start-ScheduledTask "$Task-Unlock"
-      for ($i = 0; $i -lt 20 -and (Get-ScheduledTask "$Task-Unlock").State -eq 'Running'; $i++) { Start-Sleep -Milliseconds 250 }
+      for ($i = 0; $i -lt 120 -and (Get-ScheduledTask "$Task-Unlock").State -eq 'Running'; $i++) { Start-Sleep -Milliseconds 250 }
       Start-Sleep 1
       $result = (Get-ScheduledTaskInfo "$Task-Unlock").LastTaskResult
       Unregister-ScheduledTask "$Task-Unlock" -Confirm:$false
@@ -250,10 +250,10 @@ switch ($Action) {
     $notes = @()
     $result = As-System 'tsdiscon.exe' "$id"
     if ($result -ne 0) { $notes += "tsdiscon.exe failed ($result)" }
-    for ($i = 0; $i -lt 10 -and (Session-State) -ne 'Disc'; $i++) { Start-Sleep -Milliseconds 500 }
+    for ($i = 0; $i -lt 40 -and (Session-State) -ne 'Disc'; $i++) { Start-Sleep -Milliseconds 500 }
     for ($try = 1; $try -le 3; $try++) {
       $result = As-System 'tscon.exe' "$id /dest:console"
-      for ($i = 0; $i -lt 10 -and (Session-State) -ne 'Active'; $i++) { Start-Sleep -Milliseconds 500 }
+      for ($i = 0; $i -lt 40 -and (Session-State) -ne 'Active'; $i++) { Start-Sleep -Milliseconds 500 }
       if ((Session-State) -eq 'Active') { break }
       $notes += "tscon.exe failed ($result)"
       Start-Sleep 2

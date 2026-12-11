@@ -43,6 +43,14 @@ A notification on screen takes the foreground when the window in front closes, a
 
 A browser with a fresh profile builds its accessibility tree when a client first asks, and its first answers can take seconds. A browser busy with the page, as after a paste, can answer as slowly. Before each field's review the driver asks for the focused field until an answer takes under 250 ms, up to nine times, and notes the answers when it asked more than once.
 
+## How the Windows smoke tests wait
+
+A check fails because SuperEditr did the wrong thing or stopped making progress, never because the test machine is slow. Every wait that decides a check goes through `Wait-Until` in `tests/ui/windows/waits.ps1`. It has a usual time, and goes on past it, for two minutes at most, while SuperEditr (or the app the wait is about) is running and hasn't crashed. Once a run is 25 minutes old its waits end at their usual times, so a build that fails everything still finishes.
+
+A wait that succeeds past its usual time prints `NOTE slow:` with the seconds it took. One that gives up prints why, then whether the process was running, its windows, the window in front and the last lines of `capture.log`. A check that something doesn't happen prints `NOT RUN` (`SKIP` in `results.tsv`), and fails nothing, when the step it depends on already failed.
+
+Use `Look-For`, which ends at its time and says nothing, where finding nothing is fine. A time limit of SuperEditr's own, such as how soon a review says an app isn't responding, stays a plain check of the time taken. `tests/ui/windows/waits-test.sh` tests the waits with a pretend clock and fails if the driver gets a timed loop of its own; `scripts/check.sh` runs it where PowerShell is installed, so CI does on Windows.
+
 ## Changing what a smoke test reads
 
 The live UI drivers find their way by the words in SuperEditr's windows and by lines in `capture.log`. Both are pinned by contracts (`tests/contracts/ui-wording.json` and `log-lines.json`), so rewording either fails `check.sh` until the fixture and the driver change with it.

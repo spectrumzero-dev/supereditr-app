@@ -8,8 +8,8 @@
 #   driver.ps1 -Root C:\SmokeWin -Only warm-up     only opens the apps the tests use, once (--prepare)
 #
 # Root holds this folder's files, the composer page's bundle and setup.exe, the installer under
-# test. Results go to Root\out: results.tsv (case, PASS or FAIL, check, milliseconds into the case,
-# detail), summary.txt, timings.tsv (case, seconds; slowest first, then the total), shots\*.png,
+# test. Results go to Root\out: results.tsv (case, PASS, FAIL or SKIP, check, milliseconds into the
+# case, detail; SKIP for a check whose own step failed before it), summary.txt, timings.tsv (case, seconds; slowest first, then the total), shots\*.png,
 # capture.log, and done.txt last.
 #
 # No AI and no sign-ins: reviews use the built-in rule-based checker (Proofread on English), and the
@@ -28,6 +28,8 @@ New-Item -ItemType Directory -Force $Shots | Out-Null
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 # The helper programs: kept compiled on a prepared test machine, or compiled now (helpers.ps1).
 . "$Root\helpers.ps1"
+# Wait-Until and Look-For, through which everything below waits.
+. "$Root\waits.ps1"
 Add-Type -Path (Helper-Path $Root 'desktop.cs')
 # DPI-aware, so screenshots and window sizes are in physical pixels at any display scaling.
 [Desk]::SetProcessDPIAware() | Out-Null
@@ -102,6 +104,12 @@ function Check($name, $ok, $detail = '') {
   Say ("   $status $name" + $(if ($d) { " - $d" } else { '' }))
   "$script:Case`t$status`t$name`t$([int]$script:CaseClock.Elapsed.TotalMilliseconds)`t$d" | Add-Content "$Out\results.tsv" -Encoding UTF8
 }
+# A check that can't mean anything because a step before it failed: that step's check says so.
+function Not-Run($name, $why) {
+  $d = Flat $why 300
+  Say "   NOT RUN $name - $d"
+  "$script:Case`tSKIP`t$name`t$([int]$script:CaseClock.Elapsed.TotalMilliseconds)`t$d" | Add-Content "$Out\results.tsv" -Encoding UTF8
+}
 function Note($text) { Say "   NOTE $(Flat $text 400)" }
 function Wants($name) { -not $Only -or (" $Only " -like "* $name *") }
 function Shot($label) {
@@ -115,28 +123,56 @@ function Shot($label) {
 function Log-Lines { if (Test-Path $Trace) { @(Get-Content $Trace -Encoding UTF8) } else { @() } }
 function Log-Mark { (Log-Lines).Count }
 function Log-Since($mark) { @(Log-Lines | Select-Object -Skip $mark) }
-# The first line after MARK that matches PATTERN, waiting up to SECS; '' when none.
-function Wait-Log($mark, $pattern, $secs) {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  do {
-    $line = Log-Since $mark | Where-Object { $_ -match $pattern } | Select-Object -First 1
-    if ($line) { return "$line" }
-    Start-Sleep -Milliseconds 100
-  } while ($sw.Elapsed.TotalSeconds -lt $secs)
-  ''
+# The first line after MARK that matches PATTERN, usually within SECS; '' when none. -Plain waits SECS
+# and no more, for a line that may not come.
+function Wait-Log($mark, $pattern, $secs, [switch]$Plain) {
+  $line = { Log-Since $mark | Where-Object { $_ -match $pattern } | Select-Object -First 1 }
+  "$(if ($Plain) { Look-For $secs $line } else { Wait-Until "a capture.log line matching '$pattern'" $secs $line })"
 }
 # A log line without its timestamp.
 function Bare($line) { "$line" -replace '^\d+\.\d+ ', '' }
 
+# What waits look at ------------------------------------------------------------------------
+
+# Windows' crash reporter at work on SuperEditr, whose process stays until it's done; '' when none.
+function App-Crash {
+  $app = @(Get-Process supereditr -ErrorAction SilentlyContinue | ForEach-Object Id)
+  $report = Get-CimInstance Win32_Process -Filter "Name='WerFault.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { "$($_.CommandLine)" -match ' -p (\d+)' -and $app -contains [int]$Matches[1] } | Select-Object -First 1
+  if ($report) { "Windows is reporting a crash of SuperEditr: $($report.CommandLine)" } else { '' }
+}
+function App-Alive { [bool](Get-Process supereditr -ErrorAction SilentlyContinue) -and -not (App-Crash) }
+function Process-Alive($name) { [bool](Get-Process $name -ErrorAction SilentlyContinue) }
+# A process's instances, its visible windows and the window in front, as lines for Wait-Until.
+function Process-Saw($name) {
+  $procs = @(Get-Process $name -ErrorAction SilentlyContinue | ForEach-Object {
+    $since = try { $_.StartTime.ToString('HH:mm:ss') } catch { '?' }
+    "$($_.Id) (started $since, $([int]$_.CPU) s of CPU, $(if ($_.Responding) { 'responding' } else { 'not responding' }))"
+  })
+  "${name}.exe: $(if ($procs.Count) { "running as $($procs -join ', ')" } else { "isn't running" })"
+  $windows = @([Desk]::Windows($name, '') | ForEach-Object { "'$([Desk]::Title($_))' ($([Desk]::Class($_)))" })
+  "its windows: $(if ($windows.Count) { $windows -join ', ' } else { 'none' }); in front: $(Describe-Foreground)"
+}
+# The same for SuperEditr, with its log's last lines.
+function App-Saw {
+  Process-Saw supereditr
+  $crash = App-Crash
+  if ($crash) { $crash }
+  $log = @(Log-Lines)
+  if ($log.Count) { $log | Select-Object -Last 6 | ForEach-Object { "capture.log: $_" } } else { 'capture.log: none, or empty (it is off until the first run ends)' }
+}
+
 # The clipboard ------------------------------------------------------------------------------
 
+# Runs DO until it doesn't throw: another process can hold the clipboard open. Whether it worked.
+function Clip-Try($do) {
+  [bool](Wait-Until 'the clipboard to open' 2 { try { & $do; $true } catch { $false } } -waitCeiling 30 -waitAlive { $true } -waitSaw { })
+}
 function Clip-Set($text) {
-  for ($i = 0; $i -lt 20; $i++) { try { [Windows.Forms.Clipboard]::SetText($text); return } catch { Start-Sleep -Milliseconds 100 } }
-  Note "couldn't set the clipboard"
+  if (-not (Clip-Try { [Windows.Forms.Clipboard]::SetText($text) })) { Note "couldn't set the clipboard" }
 }
 function Clip-Text {
-  for ($i = 0; $i -lt 20; $i++) { try { return [Windows.Forms.Clipboard]::GetText() } catch { Start-Sleep -Milliseconds 100 } }
-  '(clipboard unreadable)'
+  if (Clip-Try { $script:ClipText = [Windows.Forms.Clipboard]::GetText() }) { $script:ClipText } else { '(clipboard unreadable)' }
 }
 # A copy with three formats, as a browser's or an editor's is: text, HTML Format (CF_HTML, its offsets
 # counted in UTF-8 bytes) and a format of the copying app's own.
@@ -152,25 +188,21 @@ function Clip-SetRich($text) {
   $data.SetData([Windows.Forms.DataFormats]::UnicodeText, $text)
   $data.SetData('HTML Format', [IO.MemoryStream]::new($utf8.GetBytes($html + [char]0)))
   $data.SetData('SuperEditr smoke private', [IO.MemoryStream]::new($utf8.GetBytes("Kyndal's private data for $text")))
-  for ($i = 0; $i -lt 20; $i++) { try { [Windows.Forms.Clipboard]::SetDataObject($data, $true); return } catch { Start-Sleep -Milliseconds 100 } }
-  Note "couldn't set the clipboard"
+  if (-not (Clip-Try { [Windows.Forms.Clipboard]::SetDataObject($data, $true) })) { Note "couldn't set the clipboard" }
 }
 # The formats Clip-SetRich puts on the clipboard, each with a hash of its contents, for comparing a
 # clipboard before and after. Formats Windows makes from others (CF_TEXT, CF_LOCALE) are left out.
 function Clip-Digest {
-  for ($i = 0; $i -lt 20; $i++) {
-    try {
-      $data = [Windows.Forms.Clipboard]::GetDataObject()
-      $parts = foreach ($format in @('UnicodeText', 'HTML Format', 'SuperEditr smoke private')) {
-        if (-not $data.GetDataPresent($format, $false)) { "$format absent"; continue }
-        $value = $data.GetData($format, $false)
-        $bytes = if ($value -is [IO.MemoryStream]) { $value.ToArray() } else { [Text.Encoding]::UTF8.GetBytes("$value") }
-        "$format=$([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Substring(0, 11))"
-      }
-      return ($parts -join ' ')
-    } catch { Start-Sleep -Milliseconds 100 }
+  $read = Clip-Try {
+    $data = [Windows.Forms.Clipboard]::GetDataObject()
+    $script:ClipParts = foreach ($format in @('UnicodeText', 'HTML Format', 'SuperEditr smoke private')) {
+      if (-not $data.GetDataPresent($format, $false)) { "$format absent"; continue }
+      $value = $data.GetData($format, $false)
+      $bytes = if ($value -is [IO.MemoryStream]) { $value.ToArray() } else { [Text.Encoding]::UTF8.GetBytes("$value") }
+      "$format=$([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Substring(0, 11))"
+    }
   }
-  '(clipboard unreadable)'
+  if ($read) { $script:ClipParts -join ' ' } else { '(clipboard unreadable)' }
 }
 
 # Windows and UI Automation ------------------------------------------------------------------
@@ -226,15 +258,24 @@ function Clear-Notification($window) {
   $true
 }
 
+# One try at bringing WINDOW to the front, in each way there is; whether it got there.
+function Take-Foreground($window, $label) {
+  if ([Desk]::Front($window)) { return $true }
+  if ((Clear-Notification $window) -and [Desk]::GetForegroundWindow() -eq $window) { return $true }
+  if ([Desk]::ClickCaption($window) -and [Desk]::GetForegroundWindow() -eq $window) { Note "$label came to the front through its title bar"; return $true }
+  $false
+}
+# The same, tried again while the window is there: a busy machine can take seconds over it.
+function Wait-Foreground($window, $label) {
+  [bool](Wait-Until "$label to come to the front" 5 { Take-Foreground $window $label } -waitEvery 500 -waitCeiling 30 `
+    -waitAlive { [Desk]::IsWindowVisible($window) } -waitSaw { "in front: $(Describe-Foreground)" })
+}
+
 # Brings a fixture window to the front before a case drives it, putting away a notification that
 # holds the foreground. When the window still can't come to the front, the case fails here, naming
 # what has the foreground, and stops: every key it would send next would go to that window instead.
 function Bring-Front($window, $label) {
-  if ($window -ne [IntPtr]::Zero) {
-    if ([Desk]::Front($window)) { return }
-    if ((Clear-Notification $window) -and [Desk]::GetForegroundWindow() -eq $window) { return }
-    if ([Desk]::ClickCaption($window) -and [Desk]::GetForegroundWindow() -eq $window) { Note "$label came to the front through its title bar"; return }
-  }
+  if ($window -ne [IntPtr]::Zero -and (Wait-Foreground $window $label)) { return }
   $why = if ($window -eq [IntPtr]::Zero) { 'there is no such window' } else { "the foreground is $(Describe-Foreground)" }
   Check "$label comes to the front" $false $why
   throw [InvalidOperationException]::new("Case stopped: $label can't come to the front; $why")
@@ -250,12 +291,7 @@ function Assert-FixtureForeground($window, $label) {
 # Only the fixture setup can restore focus. Once it sends a review key, focus belongs to the app.
 function Focus-Fixture($window, $label) {
   if ($window -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -ne $window) {
-    [Desk]::Front($window) | Out-Null
-    if ([Desk]::GetForegroundWindow() -ne $window) { Clear-Notification $window | Out-Null }
-    if ([Desk]::GetForegroundWindow() -ne $window -and [Desk]::ClickCaption($window) -and
-        [Desk]::GetForegroundWindow() -eq $window) {
-      Note "$label regained foreground through its title bar"
-    }
+    Wait-Foreground $window $label | Out-Null
   }
   Assert-FixtureForeground $window $label
 }
@@ -273,58 +309,55 @@ function Set-FixtureSelection($window, $label, $select) {
   }
 }
 
+# The milliseconds until PROBE says the fixture's field is ready, usually within SECONDS.
 function Wait-FixtureField($window, $label, $seconds, $probe, $sw = [Diagnostics.Stopwatch]::StartNew()) {
-  while ($sw.Elapsed.TotalSeconds -lt $seconds) {
+  $ready = Wait-Until "UI Automation to report a ready field for $label" $seconds {
     Assert-FixtureForeground $window $label
-    $ready = & $probe
+    $field = & $probe
     Assert-FixtureForeground $window $label
-    $elapsed = $sw.ElapsedMilliseconds
-    if ($ready -and $elapsed -lt $seconds * 1000) { return $elapsed }
-    Start-Sleep -Milliseconds 100
-  }
-  throw "Fixture precondition failed for $label. UI Automation did not report a ready field within $seconds seconds."
+    $field
+  } -waitAlive { [Desk]::IsWindowVisible($window) } -waitSaw { "in front: $(Describe-Foreground)" }
+  if (-not $ready) { throw "Fixture precondition failed for $label. UI Automation did not report a ready field; it usually does within $seconds seconds." }
+  $sw.ElapsedMilliseconds
 }
 
 function Panel { [Desk]::Exact('supereditr', 'SuperEditr') }
 function Panel-Text { Ui-Text (Panel) }
-# Milliseconds until the panel shows while FRONT stays the foreground window, or -1. The keyboard
-# hook hands the panel its keys, so the reviewed window keeps the keyboard focus throughout.
+# Milliseconds until the panel shows while FRONT stays the foreground window, usually within SECS, or
+# -1. The keyboard hook hands the panel its keys, so the reviewed window keeps the keyboard focus
+# throughout.
 function Wait-Panel($secs, $front = [Desk]::GetForegroundWindow()) {
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  do {
+  $open = Wait-Until 'the panel to open with the reviewed window in front' $secs {
     $p = Panel
-    if ($p -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($p) -and [Desk]::GetForegroundWindow() -eq $front) { return [int]$sw.Elapsed.TotalMilliseconds }
-    Start-Sleep -Milliseconds 30
-  } while ($sw.Elapsed.TotalSeconds -lt $secs)
-  -1
+    $p -ne [IntPtr]::Zero -and [Desk]::IsWindowVisible($p) -and [Desk]::GetForegroundWindow() -eq $front
+  } -waitEvery 30
+  if ($open) { [int]$sw.Elapsed.TotalMilliseconds } else { -1 }
 }
-# The panel's text once it matches PATTERN, or its last text.
-function Wait-PanelText($pattern, $secs) {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  do {
-    $t = Panel-Text
-    if ($t -match $pattern) { return $t }
-    Start-Sleep -Milliseconds 200
-  } while ($sw.Elapsed.TotalSeconds -lt $secs)
-  $t
+# The panel's text once it matches PATTERN, usually within SECS, or its last text. -Plain waits SECS
+# and no more.
+function Wait-PanelText($pattern, $secs, [switch]$Plain) {
+  $script:PanelSaid = ''
+  $says = { $script:PanelSaid = Panel-Text; $script:PanelSaid -match $pattern }
+  if ($Plain) { Look-For $secs $says 200 | Out-Null } else { Wait-Until "the panel to show '$pattern'" $secs $says 200 | Out-Null }
+  $script:PanelSaid
 }
-function Wait-Closed($secs) {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  do { if ((Panel) -eq [IntPtr]::Zero) { return $true }; Start-Sleep -Milliseconds 50 } while ($sw.Elapsed.TotalSeconds -lt $secs)
-  $false
+# Whether the panel closes, usually within SECS. -Plain waits SECS and no more.
+function Wait-Closed($secs, [switch]$Plain) {
+  $closed = { (Panel) -eq [IntPtr]::Zero }
+  [bool]$(if ($Plain) { Look-For $secs $closed 50 } else { Wait-Until 'the panel to close' $secs $closed 50 })
 }
-function Wait-Window($process, $prefix, $secs) {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  do {
-    $w = @([Desk]::Windows($process, $prefix))
-    if ($w.Count) { return $w[0] }
-    Start-Sleep -Milliseconds 300
-  } while ($sw.Elapsed.TotalSeconds -lt $secs)
-  [IntPtr]::Zero
+# The first window of PROCESS whose title starts with PREFIX, usually there within SECS, or zero.
+# -Plain waits SECS and no more.
+function Wait-Window($process, $prefix, $secs, [switch]$Plain) {
+  $shown = { [Desk]::Windows($process, $prefix) | Select-Object -First 1 }
+  $w = if ($Plain) { Look-For $secs $shown 300 }
+  else { Wait-Until "a window of $process to show" $secs $shown 300 -waitAlive { Process-Alive $process } -waitSaw { Process-Saw $process } }
+  if ($w) { $w } else { [IntPtr]::Zero }
 }
 function Close-App($name) {
   Get-Process $name -ErrorAction SilentlyContinue | Stop-Process -Force
-  for ($i = 0; $i -lt 30 -and (Get-Process $name -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
+  Wait-Until "$name to end" 6 { -not (Process-Alive $name) } -waitEvery 200 -waitCeiling 60 -waitAlive { $true } -waitSaw { Process-Saw $name } | Out-Null
 }
 function Key($chord) { [Desk]::Press($chord); Start-Sleep -Milliseconds 150 }
 
@@ -333,36 +366,29 @@ function Key($chord) { [Desk]::Press($chord); Start-Sleep -Milliseconds 150 }
 function App-Start { Start-Process $App | Out-Null }
 function App-Quit { Close-App supereditr }
 # Starts SuperEditr again, after App-Quit, and waits until it takes shortcuts: 5 s at least, then
-# until its keyboard hook is installed, for 30 s more at most. On a busy test machine the hook was
-# once installed about 20 s after the start, and a double press made before it never reached
+# until its keyboard hook is installed, usually within 30 s more. On a busy test machine the hook
+# was once installed about 20 s after the start, and a double press made before it never reached
 # SuperEditr.
 function App-Restart {
   $mark = Log-Mark
   App-Start
   Start-Sleep 5
   $line = Wait-Log $mark 'keyboard hook installed' 30
-  if (-not $line) { Note "SuperEditr's keyboard hook wasn't installed within 35 s of starting" }
+  if (-not $line) { Note "SuperEditr's keyboard hook wasn't installed after it started" }
 }
 function Settings-Window { [Desk]::Exact('supereditr', 'SuperEditr Settings') }
-# Presses a button in Settings by its name, waiting for the page to show it.
+# Presses a button in Settings by its name, once the page shows it, usually within SECS.
 function Settings-Press($pattern, $secs = 10) {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  do {
-    $b = Ui-Find (Settings-Window) $pattern $ButtonType
-    if ($b) { return (Ui-Invoke $b) }
-    Start-Sleep -Milliseconds 500
-  } while ($sw.Elapsed.TotalSeconds -lt $secs)
+  $b = Wait-Until "Settings to show the button '$pattern'" $secs { Ui-Find (Settings-Window) $pattern $ButtonType } 500
+  if ($b) { return (Ui-Invoke $b) }
   Note "no button '$pattern' in Settings"
   $false
 }
+# Settings' text once it is like PATTERN, usually within SECS, or its last text.
 function Wait-SettingsText($pattern, $secs) {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  do {
-    $t = Ui-Text (Settings-Window)
-    if ($t -like $pattern) { return $t }
-    Start-Sleep -Milliseconds 500
-  } while ($sw.Elapsed.TotalSeconds -lt $secs)
-  $t
+  $script:SettingsSaid = ''
+  Wait-Until "Settings to show '$pattern'" $secs { $script:SettingsSaid = Ui-Text (Settings-Window); $script:SettingsSaid -like $pattern } 500 | Out-Null
+  $script:SettingsSaid
 }
 
 # review LABEL IMAGE SHOT [apply|copy]: presses the review shortcut over the selection in the window
@@ -380,7 +406,7 @@ function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $b
   Key 'ctrl+shift+f2'
   $ms = Wait-Panel 6 $front
   Check "${label}: the review shortcut opens the panel and the reviewed window stays in front" ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
-  $script:Read = Bare (Wait-Log $mark " shortcut ${img}: " 4)
+  $script:Read = Bare (Wait-Log $mark " shortcut ${img}: " 4 -Plain:($ms -lt 0))
   if ($ms -lt 0) { Shot "$shot-no-panel"; return }
   $text = Wait-PanelText '\d+ changes?' 15
   $script:Shown = $text
@@ -406,7 +432,8 @@ function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $b
     # anyway says so between the app's name and the colon (log_lines.rs, Replaced).
     $script:Result = Bare (Wait-Log $mark " replace ${img}( anyway[^:]*)?: |^\d+\.\d+ focus not back" 6)
   }
-  Wait-Closed 3 | Out-Null
+  # An outcome that isn't applied leaves the panel open, so this is no check.
+  Wait-Closed 3 -Plain | Out-Null
   Start-Sleep -Milliseconds 400
 }
 
@@ -443,17 +470,17 @@ function Install-Case {
 function FirstRun-Case {
   Begin-Case first-run 'first launch, Settings with no AI, Find my AI accounts, and the next start'
   App-Start
-  $s = [IntPtr]::Zero
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  while ($s -eq [IntPtr]::Zero -and $sw.Elapsed.TotalSeconds -lt 20) { Start-Sleep -Milliseconds 300; $s = Settings-Window }
+  Wait-Until 'the first launch to open Settings' 20 { (Settings-Window) -ne [IntPtr]::Zero } 300 | Out-Null
+  $s = Settings-Window
+  $done = $false
   Check 'the first launch opens Settings' ($s -ne [IntPtr]::Zero) "after $([int]$sw.Elapsed.TotalMilliseconds) ms"
   if ($s -ne [IntPtr]::Zero) {
     [Desk]::Front($s) | Out-Null
     Settings-Press 'Styles' 20 | Out-Null
     $t = Wait-SettingsText '*Styles other than Proofread need an AI*' 10
     # On a slow first launch the page's text can show a moment before its button.
-    $setUp = $null
-    for ($i = 0; $i -lt 20 -and -not $setUp; $i++) { $setUp = Ui-Find $s 'Set up AI' $ButtonType; if (-not $setUp) { Start-Sleep -Milliseconds 250 } }
+    $setUp = Wait-Until 'Settings to show Set up AI' 5 { Ui-Find $s 'Set up AI' $ButtonType } 250
     Check 'with no AI, Styles says only Proofread works, and offers Set up AI' ($t -like '*Styles other than Proofread need an AI*' -and $setUp) $(if ($t -like '*need an AI*') { 'Styles other than Proofread need an AI.' } else { $t })
     Shot 'styles-no-ai'
     Settings-Press 'Get Started' | Out-Null
@@ -468,7 +495,7 @@ function FirstRun-Case {
     Check "Models finds the Claude app's own Claude Code" ($t -like '*Claude Code from the Claude app*') $(if ($t -like '*Claude Code from the Claude app*') { 'Claude Code from the Claude app' } else { $t })
     Settings-Press 'Use' | Out-Null
     $t = Wait-SettingsText '*signed in to your Claude account*' 20
-    $signIn = Ui-Find $s 'Sign in to Claude' $ButtonType
+    $signIn = Wait-Until 'Settings to show Sign in to Claude' 5 { Ui-Find $s 'Sign in to Claude' $ButtonType } 250
     Check "the found Claude Code's card says it isn't signed in" ($t -like '*signed in to your Claude account*') $(if ($t -like '*signed in to your Claude*') { ($t -split ' \| ' | Where-Object { $_ -like '*signed in to your Claude*' } | Select-Object -First 1) } else { $t })
     Check 'the card offers Sign in to Claude' ([bool]$signIn) $(if ($signIn) { "button '$($signIn.Current.Name)'" } else { '' })
     Shot 'models-claude-sign-in-card'
@@ -477,7 +504,8 @@ function FirstRun-Case {
     # Done on Get Started ends the first run.
     Settings-Press 'Get Started' | Out-Null
     Start-Sleep 1
-    Check "Get Started's Done can be pressed" (Settings-Press 'Done')
+    $done = Settings-Press 'Done'
+    Check "Get Started's Done can be pressed" $done
     Start-Sleep 1
   }
   # The tests need Windows Terminal reviewed (copy-only) rather than skipped as an excluded app, and
@@ -495,10 +523,22 @@ function FirstRun-Case {
   }
   New-Item -ItemType Directory -Force (Split-Path $Settings) | Out-Null
   [IO.File]::WriteAllText($Settings, ($j | ConvertTo-Json -Depth 50), (New-Object Text.UTF8Encoding $false))
-  App-Start
-  Start-Sleep 6
+  # Settings opens by itself until Done is pressed. SuperEditr's log says what it decided; a window
+  # it opened anyway gets two seconds more to show.
+  $mark = Log-Mark
+  App-Restart
+  $next = 'the next start doesn''t open Settings'
+  if ($done) {
+    Wait-Until 'SuperEditr to decide about Settings' 10 {
+      (Settings-Window) -ne [IntPtr]::Zero -or (Log-Since $mark | Where-Object { $_ -match 'start: Settings ' })
+    } | Out-Null
+    Start-Sleep 2
+    $decided = Bare (Log-Since $mark | Where-Object { $_ -match 'start: Settings ' } | Select-Object -First 1)
+    Check $next ((Settings-Window) -eq [IntPtr]::Zero -and $decided -match 'start: Settings stays closed') $(if ($decided) { $decided } else { 'no line saying so' })
+  } else {
+    Not-Run $next 'the first run never got as far as Done, so Settings opens again'
+  }
   $s = Settings-Window
-  Check 'the next start doesn''t open Settings' ($s -eq [IntPtr]::Zero)
   if ($s -ne [IntPtr]::Zero) { [Desk]::Close($s) }
   End-Case
 }
@@ -514,7 +554,7 @@ function Notepad-Open($text) {
   # there was, and the case stops if that shows nothing either.
   $sw = [Diagnostics.Stopwatch]::StartNew()
   Start-Process notepad -ArgumentList "$Root\smoke-sample.txt"
-  $w = Wait-Window notepad 'smoke-sample' 25
+  $w = Wait-Window notepad 'smoke-sample' 25 -Plain
   if ($w -eq [IntPtr]::Zero) {
     Note "Notepad's window didn't show in 25 s; starting it again. $(Describe-Notepad)"
     Shot 'notepad-missing'
@@ -528,8 +568,7 @@ function Notepad-Open($text) {
   Start-Sleep 1
   Bring-Front $w 'Notepad'
   # Its document answers UI Automation once it has loaded: until then a review's read times out.
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  while ((Notepad-Text $w) -ne $text -and $sw.Elapsed.TotalSeconds -lt 10) { Start-Sleep -Milliseconds 250 }
+  Wait-Until "Notepad's document to load" 10 { (Notepad-Text $w) -eq $text } 250 -waitAlive { [Desk]::IsWindowVisible($w) } -waitSaw { "its text: $(Notepad-Text $w)" } | Out-Null
   $w
 }
 
@@ -593,9 +632,9 @@ function Notepad-Case {
   Bring-Front $w 'Notepad'
   Key 'ctrl+z'
   Start-Sleep -Milliseconds 500
-  # A slow undo gets three seconds more; a second Ctrl+Z is never pressed.
+  # A slow undo is waited for; a second Ctrl+Z is never pressed.
+  Wait-Until 'Notepad to undo the fix' 3 { (Notepad-Text $w) -eq $Sample } 250 | Out-Null
   $t = Notepad-Text $w
-  for ($i = 0; $i -lt 12 -and $t -ne $Sample; $i++) { Start-Sleep -Milliseconds 250; $t = Notepad-Text $w }
   Check 'Notepad: one Ctrl+Z puts the original back' ($t -eq $Sample) $t
   Shot 'notepad-undone'
   # The footer's replace key is a button: a click on it does what Alt+Enter does.
@@ -608,8 +647,8 @@ function Notepad-Case {
   if ($replace) {
     $box = $replace.Current.BoundingRectangle
     [Desk]::Click([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2))
-    $t = ''
-    for ($i = 0; $i -lt 20 -and $t -notlike "*They're going*"; $i++) { Start-Sleep -Milliseconds 250; $t = Notepad-Text $w }
+    Wait-Until 'Notepad to hold the fix' 5 { (Notepad-Text $w) -like "*They're going*" } 250 | Out-Null
+    $t = Notepad-Text $w
     Check 'clicking the replace key: the document holds the fix' ($t -like "*They're going*" -and $t -like '*tomorrow*') $t
     Check 'clicking the replace key closes the panel' (Wait-Closed 3)
     Shot 'notepad-replace-key'
@@ -617,7 +656,7 @@ function Notepad-Case {
     Key 'ctrl+z'
     Start-Sleep -Milliseconds 500
   }
-  if ((Panel) -ne [IntPtr]::Zero) { Key 'esc'; Wait-Closed 3 | Out-Null }
+  Panel-Close
   End-Case
 }
 
@@ -671,24 +710,25 @@ function Keys-Case {
   Check '1 runs Proofread again and shows a fix' ($text -match '\d+ changes?') $text
   Shot 'keys-digit-1'
   Key 'slash'
-  Start-Sleep -Milliseconds 500
-  $edit = Ui-Find (Panel) '*' $EditType
+  $edit = Wait-Until 'the instruction box to open' 3 { Ui-Find (Panel) '*' $EditType }
   Check '/ opens the instruction box' ([bool]$edit) $(if ($edit) { $edit.Current.Name })
   [Desk]::Type('make it shorter')
-  Start-Sleep -Milliseconds 400
-  $typed = try { $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { '' }
+  $script:Typed = ''
+  Wait-Until 'the instruction box to hold what was typed' 3 {
+    $script:Typed = try { $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { '' }
+    $script:Typed -eq 'make it shorter'
+  } | Out-Null
+  $typed = $script:Typed
   Check 'typing goes into the instruction box' ($typed -eq 'make it shorter') "box holds '$typed'"
   Shot 'keys-typing-instruction'
   # The instruction box going away is SuperEditr's answer to Esc. The panel is looked at after it,
   # and no sooner than 600 ms after the key, time enough for the panel to have closed had Esc closed it.
   Key 'esc'
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  do {
+  Wait-Until 'the instruction box to go away' 3 {
     $panel = Panel
-    $edit = if ($panel -ne [IntPtr]::Zero) { Ui-Find $panel '*' $EditType }
-    if ($panel -eq [IntPtr]::Zero -or -not $edit) { break }
-    Start-Sleep -Milliseconds 100
-  } while ($sw.Elapsed.TotalSeconds -lt 3)
+    $panel -eq [IntPtr]::Zero -or -not (Ui-Find $panel '*' $EditType)
+  } | Out-Null
   $left = 600 - 150 - $sw.ElapsedMilliseconds
   if ($left -gt 0) { Start-Sleep -Milliseconds $left }
   $panel = Panel
@@ -748,7 +788,7 @@ function Double-Case {
     Key 'ctrl+e'
     $ms = Wait-Panel 6 $w
     Check 'Ctrl+E pressed twice opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
-    Note "capture.log: $(Bare (Wait-Log $mark ' shortcut ' 4))"
+    Note "capture.log: $(Bare (Wait-Log $mark ' shortcut ' 4 -Plain))"
     $text = Wait-PanelText '\d+ changes?' 15
     Check 'the panel shows a fix' ($text -match '\d+ changes?') $text
     Shot 'double-press-review'
@@ -779,15 +819,12 @@ function Hook-Case {
     $mark = Log-Mark
     Key 'f24'
     # Input the removed hook doesn't see, as a person's typing would be, until SuperEditr says it
-    # installed the hook again. It checks at most once per $HookProbeEveryMs ms, so this goes on for
-    # three of those and some more.
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    do {
+    # installed the hook again. It checks at most once per $HookProbeEveryMs ms, so this usually
+    # takes no more than three of those and some more.
+    $line = Wait-Until 'SuperEditr to install its keyboard hook again' (3 * $HookProbeEveryMs / 1000 + 10) {
       Key 'shift'
-      Start-Sleep -Milliseconds 350
-      $line = Wait-Log $mark 'keyboard hook installed again' 0
-    } while (-not $line -and $sw.ElapsedMilliseconds -lt 3 * $HookProbeEveryMs + 5000)
-    if (-not $line) { $line = Wait-Log $mark 'keyboard hook installed again' 5 }
+      Wait-Log $mark 'keyboard hook installed again' 0 -Plain
+    } 350
     Check 'the removed hook is noticed and installed again' ([bool]$line) $(if ($line) { Bare $line } else { (Log-Since $mark | ForEach-Object { Bare $_ }) -join '; ' })
     # Notepad is known safe, so Enter applies. Plain Enter reaches the panel only through the hook,
     # unlike Alt+Enter, which is also a registered shortcut while the panel shows; without the hook
@@ -905,8 +942,10 @@ function Browser-Open($name, $exe, $process, $port) {
   Remove-Item -Recurse -Force $prof -ErrorAction SilentlyContinue
   $url = 'file:///' + ($Root -replace '\\', '/') + '/fields.html'
   Start-Process $exe -ArgumentList "--remote-debugging-port=$port", "--user-data-dir=$prof", '--no-first-run', '--no-default-browser-check', '--disable-sync', '--remote-allow-origins=*', $url
-  $ready = ''
-  for ($i = 0; $i -lt 60 -and $ready -ne 'complete'; $i++) { Start-Sleep -Milliseconds 500; $ready = Cdp 'document.readyState' }
+  $script:Ready = ''
+  Wait-Until "$name to load the test page" 30 { $script:Ready = Cdp 'document.readyState'; $script:Ready -eq 'complete' } 500 `
+    -waitAlive { Process-Alive $process } -waitSaw { "the page: $script:Ready"; Process-Saw $process } | Out-Null
+  $ready = $script:Ready
   $w = Wait-Window $process 'SuperEditr smoke fields' 15
   Check "$name opens the test page" ($ready -eq 'complete' -and $w -ne [IntPtr]::Zero) "page $ready; window $([Desk]::Title($w))"
   Start-Sleep 2
@@ -970,21 +1009,22 @@ function Browser-Case($name, $exe, $process, $image, $port) {
   End-Case
 }
 
-# Whether SuperEditr decided to show no suggestion for a selection made after MARK, and shows none.
-# DECISION is the pattern of SuperEditr's line saying why, waited for for 5 s at most. Then, and no
-# sooner than 2.5 s after the call (more than a selection's settle and a read), no panel shows and
-# the log has no suggestion shown in the app IMG (a pattern). '' when SuperEditr decided and none
-# showed; otherwise what went wrong. Without the line it fails: nothing shows SuperEditr decided.
-function Automatic-Shown($mark, $img, $decision) {
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  $decided = Wait-Log $mark $decision 5
-  $left = 2500 - $sw.ElapsedMilliseconds
-  if ($left -gt 0) { Start-Sleep -Milliseconds $left }
+# What shows although SuperEditr decided to show no suggestion for a selection made after MARK: '' when
+# no panel shows and the log has no suggestion shown in the app IMG (a pattern), 2.5 s on (more than a
+# selection's settle and a read). Called once SuperEditr's line saying why is in the log.
+function Automatic-Shown($mark, $img) {
+  Start-Sleep -Milliseconds 2500
   if ((Panel) -ne [IntPtr]::Zero) { return "a panel shows: $(Flat (Panel-Text) 120)" }
-  if (-not $decided) { return "no line saying why within 5 s; last: $(Automatic-Last $mark)" }
   $line = Log-Since $mark | Where-Object { $_ -match " automatic ${img}: after selection change, shown" } | Select-Object -First 1
   if ($line) { return Bare $line }
   ''
+}
+# Checks that nothing shows, by Automatic-Shown. Without SuperEditr's LINE saying why, whose own check
+# has failed, nothing showing proves nothing, so the check is not run then.
+function Automatic-Nothing($name, $mark, $img, $line) {
+  $shown = Automatic-Shown $mark $img
+  if ($line -or $shown) { Check $name ($shown -eq '') $shown }
+  else { Not-Run $name 'SuperEditr never said it decided to show nothing' }
 }
 # The last automatic line since MARK, for a check's detail.
 function Automatic-Last($mark) { Bare (Log-Since $mark | Where-Object { $_ -match ' automatic' } | Select-Object -Last 1) }
@@ -1079,22 +1119,23 @@ function Automatic-Case {
     # A password field shows nothing, and the log says its selection was seen and not read.
     $mark = Log-Mark
     Select-BrowserField $chrome 'Chrome password' 'password' | Out-Null
-    $line = Wait-Log $mark 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 5
+    $refused = 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields'
+    $silent = 'skipped: the selection couldn.t be read .Google Chrome isn.t responding'
+    $line = Wait-Until 'SuperEditr to skip the password field' 5 { Log-Since $mark | Where-Object { $_ -match $refused -or $_ -match $silent } | Select-Object -First 1 }
     # On a busy test machine Chrome once took over 3 s to answer UI Automation for this field, so
     # SuperEditr couldn't tell it was a password field and read nothing: what this step checks
     # didn't happen. The field is then left and selected once more.
-    if (-not $line -and (Log-Since $mark | Where-Object { $_ -match 'skipped: the selection couldn.t be read .Google Chrome isn.t responding' })) {
+    if ("$line" -match $silent) {
       Note "Chrome didn't answer UI Automation for the password field in time; selecting it again"
       $left = Cdp "(() => { const f = document.getElementById('password'); f.setSelectionRange(0, 0); f.blur(); return document.activeElement !== f; })()"
       if ($left -isnot [bool] -or -not $left) { throw "Fixture precondition failed for Chrome password. The page did not leave the field ($left)." }
       Start-Sleep 1
-      $again = Log-Mark
+      $mark = Log-Mark
       Select-BrowserField $chrome 'Chrome password' 'password' | Out-Null
-      $line = Wait-Log $again 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields' 5
+      $line = Wait-Log $mark $refused 5
     }
-    $shown = Automatic-Shown $(if ($again) { $again } else { $mark }) $img 'skipped: the selection couldn.t be read .SuperEditr doesn.t read password fields'
-    Check 'Chrome: a password field shows nothing' ($shown -eq '') $shown
     Check 'Chrome: the log says the password field was not read' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
+    Automatic-Nothing 'Chrome: a password field shows nothing' $mark $img $line
     Shot 'automatic-chrome-password'
     Panel-Close
 
@@ -1104,10 +1145,9 @@ function Automatic-Case {
     Automatic-Watching $mark 'Chrome excluded'
     $mark = Log-Mark
     Select-BrowserField $chrome 'Chrome rich' 'rich' | Out-Null
-    $shown = Automatic-Shown $mark $img 'skipped: the app is excluded'
-    $line = Wait-Log $mark 'skipped: the app is excluded' 1
+    $line = Wait-Log $mark 'skipped: the app is excluded' 5
     Check 'an excluded app: the selection is skipped' ([bool]$line) $(if ($line) { Bare $line } else { Automatic-Last $mark })
-    Check 'an excluded app shows nothing' ($shown -eq '') $shown
+    Automatic-Nothing 'an excluded app shows nothing' $mark $img $line
     Shot 'automatic-excluded'
   } finally {
     Panel-Close
@@ -1155,6 +1195,15 @@ function Formats-Case($w, $image) {
   }
 }
 
+# The text in a window's elements that hold text, such as a terminal's screen.
+function Terminal-Text($w) {
+  try {
+    $c = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::IsTextPatternAvailableProperty), $true
+    ([Windows.Automation.AutomationElement]::FromHandle($w).FindAll($Tree, $c) | ForEach-Object {
+      try { $_.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(4000) } catch { }
+    }) -join ' | '
+  } catch { '' }
+}
 function Terminal-Case {
   Begin-Case terminal 'Windows Terminal: read with a guarded copy, copy-only'
   $before = @(Get-Process WindowsTerminal -ErrorAction SilentlyContinue | ForEach-Object Id)
@@ -1163,6 +1212,8 @@ function Terminal-Case {
   Start-Sleep 3
   Bring-Front $w 'Windows Terminal'
   Check 'Windows Terminal opens' ($w -ne [IntPtr]::Zero -and [Desk]::GetForegroundWindow() -eq $w) "window '$([Desk]::Title($w))'"
+  # The shell prints the sentence some time after the window shows.
+  if (-not (Look-For 30 { (Terminal-Text $w) -like '*Their going to love this*' } 500)) { Note "Windows Terminal didn't show the sentence; going on" }
   # Windows Terminal's own Select all.
   Key 'ctrl+shift+a'
   Start-Sleep -Milliseconds 500
@@ -1206,7 +1257,7 @@ function Pad-Text($name) {
 }
 function Pad-Close { Close-App racepad }
 function Panel-Close {
-  if ((Panel) -ne [IntPtr]::Zero) { Key 'esc'; Wait-Closed 3 | Out-Null }
+  if ((Panel) -ne [IntPtr]::Zero) { Key 'esc'; Wait-Closed 10 -Plain | Out-Null }
 }
 function Notepad-Pattern($w) {
   $c = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ClassNameProperty), 'RichEditD2DPT'
@@ -1325,8 +1376,7 @@ function Races-Case {
   Check 'late paste: the panel says the change couldn''t be confirmed and offers the suggestion' ($text -match "couldn.t confirm" -and $text -match 'Copy suggestion') $text
   Shot 'race-late-uncertain'
   # The fix showing up in the field is the late paste landing; the clipboard and log are read after it.
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  while (-not (Fixed-Once (Pad-Text 'late')) -and $sw.Elapsed.TotalSeconds -lt 8) { Start-Sleep -Milliseconds 200 }
+  Wait-Until 'the late paste' 8 { Fixed-Once (Pad-Text 'late') } 200 | Out-Null
   Check 'late paste: the late paste brings the fix, once' (Fixed-Once (Pad-Text 'late')) (Pad-Text 'late')
   Check 'late paste: the clipboard still holds the fix, not the old clipboard' (Fixed-Once (Clip-Text)) (Clip-Text)
   $replaces = @(Log-Since $lateMark | Where-Object { $_ -match ' replace racepad\.exe' })
@@ -1347,7 +1397,8 @@ function Races-Case {
     $mark = Log-Mark
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Key 'ctrl+shift+f2'
-    $text = Wait-PanelText 'responding' 6
+    # A time limit of SuperEditr's own, so one this wait doesn't stretch.
+    $text = Wait-PanelText 'responding' 6 -Plain
     $ms = [int]$sw.Elapsed.TotalMilliseconds
     Check "hung $($i): the review says the app isn't responding, within 3 s" ($text -match 'responding' -and $ms -lt 3000) "after $ms ms: $text"
     if ($i -eq 1) { Shot 'race-hung' }
@@ -1419,9 +1470,8 @@ function Webview-Case {
 function Ask($what, $secs) {
   Remove-Item "$Out\answer.txt" -ErrorAction SilentlyContinue
   $what | Set-Content "$Out\ask.txt"
-  $sw = [Diagnostics.Stopwatch]::StartNew()
-  while (-not (Test-Path "$Out\answer.txt") -and $sw.Elapsed.TotalSeconds -lt $secs) { Start-Sleep -Milliseconds 500 }
-  $answer = if (Test-Path "$Out\answer.txt") { (Get-Content "$Out\answer.txt" -Raw).Trim() } else { "(no answer in $secs s)" }
+  Wait-Until "the controller to $what" $secs { Test-Path "$Out\answer.txt" } 500 -waitCeiling (2 * $secs) -waitAlive { $true } -waitSaw { } | Out-Null
+  $answer = if (Test-Path "$Out\answer.txt") { (Get-Content "$Out\answer.txt" -Raw).Trim() } else { '(no answer)' }
   Remove-Item "$Out\ask.txt", "$Out\answer.txt" -ErrorAction SilentlyContinue
   $answer
 }
@@ -1442,6 +1492,7 @@ function Lock-Case {
   $locked = Epoch
   rundll32.exe user32.dll,LockWorkStation
   Start-Sleep 3
+  Wait-Until 'the session to lock' 3 { [Desk]::GetForegroundWindow() -eq [IntPtr]::Zero } | Out-Null
   Check 'the session is locked: no window of it is in front' ([Desk]::GetForegroundWindow() -eq [IntPtr]::Zero) "front: $([Desk]::GetForegroundWindow())"
   # The controller photographs the console, presses the review shortcut there, and unlocks by
   # connecting the session to the console again.

@@ -266,7 +266,10 @@ pub fn on_menu(app: &AppHandle) {
     let Some(state) = app.try_state::<UpdateItem>() else { return };
     if matches!(status(app), Status::Ready { .. }) {
         #[cfg(not(windows))]
-        app.restart();
+        {
+            crate::platform::trace(format_args!("update: restarting"));
+            app.restart();
+        }
         #[cfg(windows)]
         return install(app, true);
     }

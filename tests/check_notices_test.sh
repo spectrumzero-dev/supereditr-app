@@ -4,6 +4,8 @@
 # REGENERATE_NOTICES set an out-of-date one is rewritten with a warning and the check passes. Run by
 # scripts/check.sh.
 set -uo pipefail
+# The caller may be a run that regenerates; each case here sets its own mode.
+unset REGENERATE_NOTICES
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

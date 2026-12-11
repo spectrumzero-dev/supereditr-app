@@ -60,8 +60,11 @@ pub trait Desktop: Send + Sync {
     fn window_class(&self, window: WindowRef) -> String;
     fn elevated(&self, pid: u32) -> bool;
     fn alive(&self, window: WindowRef) -> bool;
-    /// Asks Windows to bring `window` to the front; true when it took the request.
-    fn bring_to_front(&self, window: WindowRef) -> bool;
+    /// Whether `window` is gone, hidden, minimized or visible, for capture.log.
+    fn window_state(&self, window: WindowRef) -> &'static str;
+    /// Asks Windows to bring `window` to the front. Returns each request it made: whether Windows
+    /// took it, and how long that was. None when the window was in front already.
+    fn bring_to_front(&self, window: WindowRef) -> Vec<(bool, Duration)>;
     /// Waits briefly for the user to let go of the shortcut's keys, then releases any still down.
     fn release_modifiers(&self);
     fn send_ctrl(&self, key: Key) -> bool;

@@ -102,7 +102,13 @@ fn written(id: &str) -> String {
         }
         "replace-stale" => replaced("notepad.exe", &ReplaceOutcome::CopyOnly(PlatformError::Stale), ms(40)),
         "replace-in-a-terminal" => replaced("WindowsTerminal.exe", &ReplaceOutcome::Applied, ms(300)),
-        "focus-not-back" => FocusReturned { back: false, took: ms(1500) }.to_string(),
+        "focus-not-back" => {
+            let why = "in front: SuperEditr (Tauri Window); the reviewed window is visible; bringing it forward: refused in 2ms, \
+                       then refused in 1ms; notepad.exe: returning focus to the field: 0 \
+                       UI Automation calls in 3ms, the slowest 0ns; 0 timed out, 0 \
+                       found UI Automation still waiting on an earlier call; the last: never asked";
+            FocusReturned { why_not: Some(why), took: ms(3) }.to_string()
+        }
         "applied-in-place" => AppliedInPlace {
             app: "com.google.Chrome",
             edits: 2,

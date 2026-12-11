@@ -18,7 +18,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
     GA_ROOTOWNER, GUITHREADINFO, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowThreadProcessId, IsWindow,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
 };
 use windows::core::PWSTR;
 
@@ -58,6 +58,21 @@ pub fn alive(window: WindowRef) -> bool {
     // SAFETY: `pid` is a live local; a window destroyed meanwhile makes the call fail, leaving it 0.
     unsafe { GetWindowThreadProcessId(handle, Some(&mut pid)) };
     pid == window.pid
+}
+
+/// Whether `window` is gone, hidden, minimized or visible, for capture.log.
+pub fn state(window: WindowRef) -> &'static str {
+    let handle = hwnd(window.hwnd);
+    if !alive(window) {
+        "gone"
+    // SAFETY: here and below, the calls accept any handle value, valid or not.
+    } else if !unsafe { IsWindowVisible(handle) }.as_bool() {
+        "hidden"
+    } else if unsafe { IsIconic(handle) }.as_bool() {
+        "minimized"
+    } else {
+        "visible"
+    }
 }
 
 /// The window's class name, such as `Chrome_WidgetWin_1` or `ConsoleWindowClass`.

@@ -637,6 +637,12 @@ impl World {
         capture::capture(&self.services(), allow_copy)
     }
 
+    /// Gives focus back to the captured field, as before a replacement.
+    pub fn hand_back(&self, capture: &Capture) -> Result<(), String> {
+        let (window, field) = (capture.window.unwrap(), capture.field.as_ref().unwrap());
+        replace::hand_back(&self.services(), &capture.bundle_id, window, field)
+    }
+
     pub fn replace(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
         self.clear_keys();
         replace::replace(
@@ -856,13 +862,11 @@ impl Fields for World {
         Ok(doc.text.clone())
     }
 
-    fn focused_is(&self, token: u64, limit: Duration) -> bool {
+    fn focused_is(&self, token: u64, limit: Duration) -> Result<bool, ReadError> {
         let takes = self.next_focus_check_takes.lock().unwrap().take();
-        if self.call(limit, takes).is_err() {
-            return false;
-        }
+        self.call(limit, takes)?;
         let stored = *self.stored.lock().unwrap();
-        self.app_in_front() && stored.is_some_and(|s| s.0 == token && s.1 == self.doc.lock().unwrap().element)
+        Ok(self.app_in_front() && stored.is_some_and(|s| s.0 == token && s.1 == self.doc.lock().unwrap().element))
     }
 
     fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
@@ -921,16 +925,19 @@ impl Desktop for World {
     fn alive(&self, window: WindowRef) -> bool {
         window == self.app
     }
-    fn bring_to_front(&self, window: WindowRef) -> bool {
+    fn window_state(&self, window: WindowRef) -> &'static str {
+        if self.alive(window) { "visible" } else { "gone" }
+    }
+    fn bring_to_front(&self, window: WindowRef) -> Vec<(bool, Duration)> {
         self.focus_requests.fetch_add(1, Ordering::SeqCst);
         if self.refusing_focus.load(Ordering::SeqCst) {
-            return false;
+            return vec![(false, Duration::ZERO)];
         }
         *self.foreground.lock().unwrap() = Some(window);
         if let Some(selection) = self.on_focus.lock().unwrap().take() {
             self.doc.lock().unwrap().selection = selection;
         }
-        true
+        vec![(true, Duration::ZERO)]
     }
     fn release_modifiers(&self) {
         let act = self.on_release.lock().unwrap().take();

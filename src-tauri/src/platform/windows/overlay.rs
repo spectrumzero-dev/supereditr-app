@@ -403,14 +403,28 @@ pub fn show(window: &WebviewWindow, take_focus: bool) {
 /// True when Windows took the request; the window may come to the front a moment later, so callers
 /// that must know poll the foreground window.
 pub fn bring_to_front(hwnd: HWND) -> bool {
-    // SAFETY: the calls take their arguments by value.
-    unsafe {
-        if GetForegroundWindow() == hwnd || SetForegroundWindow(hwnd).as_bool() {
-            return true;
-        }
-        input::nudge();
-        SetForegroundWindow(hwnd).as_bool()
+    request_front(hwnd).last().is_none_or(|&(took_it, _)| took_it)
+}
+
+/// [`bring_to_front`], returning each request: whether Windows took it, and how long it was about
+/// it. None when the window was in front already.
+pub fn request_front(hwnd: HWND) -> Vec<(bool, Duration)> {
+    let request = || {
+        let started = Instant::now();
+        // SAFETY: takes its argument by value.
+        let took_it = unsafe { SetForegroundWindow(hwnd) }.as_bool();
+        (took_it, started.elapsed())
+    };
+    // SAFETY: takes no arguments.
+    if unsafe { GetForegroundWindow() } == hwnd {
+        return Vec::new();
     }
+    let first = request();
+    if first.0 {
+        return vec![first];
+    }
+    input::nudge();
+    vec![first, request()]
 }
 
 /// Waits up to `limit` for `hwnd` to be the foreground window.

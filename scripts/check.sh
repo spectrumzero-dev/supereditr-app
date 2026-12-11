@@ -6,7 +6,7 @@ cd "$ROOT"
 [ -d ui/node_modules ] || npm --prefix ui ci
 # CI's Linux job sets REQUIRE_SHELLCHECK, so the scripts are checked on every change there.
 if command -v shellcheck > /dev/null; then
-  shellcheck -S warning scripts/*.sh tests/ui/linux/*.sh tests/ui/windows/*.sh
+  shellcheck -S warning scripts/*.sh tests/*.sh tests/ui/linux/*.sh tests/ui/windows/*.sh
 elif [[ -n "${REQUIRE_SHELLCHECK:-}" ]]; then
   echo "shellcheck isn't installed." >&2
   exit 1
@@ -27,17 +27,9 @@ if [[ "$(uname)" == MINGW* ]]; then
   python=python
 fi
 "$python" -I tests/third_party_notices_test.py
-notices=ui/src/settings/third-party-notices.json
+tests/check_notices_test.sh
+scripts/check-notices.sh
 mkdir -p target
-fresh="$(mktemp -d target/third-party-notices.XXXXXX)"
-trap 'rm -rf "$fresh"' EXIT
-"$python" -I scripts/third-party-notices.py --output "$fresh/third-party-notices.json"
-if ! git diff --no-index --stat --exit-code -- "$notices" "$fresh/third-party-notices.json"; then
-  echo "$notices is out of date. Run $python -I scripts/third-party-notices.py." >&2
-  exit 1
-fi
-rm -rf "$fresh"
-trap - EXIT
 # The live UI tests run only on a Mac with a display (scripts/ui-smoke.sh); here they must compile.
 if [[ "$(uname)" == Darwin ]]; then xcrun swiftc -typecheck tests/ui/smoke.swift; fi
 cargo fmt --all --check

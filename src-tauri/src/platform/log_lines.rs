@@ -98,16 +98,21 @@ impl Display for Replaced<'_> {
     }
 }
 
-/// Whether focus came back to the field before a replacement (Windows): `focus back in 40ms`.
+/// Whether focus came back to the field before a replacement (Windows): `focus back in 40ms`, or
+/// `focus not back in 250ms; ` and what kept it.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub struct FocusReturned {
-    pub back: bool,
+pub struct FocusReturned<'a> {
+    /// What kept focus from coming back: windows, programs and timings, none of the user's text.
+    pub why_not: Option<&'a str>,
     pub took: Duration,
 }
 
-impl Display for FocusReturned {
+impl Display for FocusReturned<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "focus {} in {:?}", if self.back { "back" } else { "not back" }, self.took)
+        match self.why_not {
+            None => write!(f, "focus back in {:?}", self.took),
+            Some(why) => write!(f, "focus not back in {:?}; {why}", self.took),
+        }
     }
 }
 

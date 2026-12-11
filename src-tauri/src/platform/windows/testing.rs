@@ -263,6 +263,8 @@ pub struct World {
     /// of its text; each answers at once when None.
     next_read_takes: Mutex<Option<Duration>>,
     next_read_back_takes: Mutex<Option<Duration>>,
+    /// How long the app takes to answer the next question of whether the field has focus.
+    next_focus_check_takes: Mutex<Option<Duration>>,
     /// How long the app takes to answer each read back of its text that `next_read_back_takes`
     /// doesn't cover.
     read_backs_take: Mutex<Option<Duration>>,
@@ -325,6 +327,7 @@ impl World {
             on_read: Mutex::new(None),
             next_read_takes: Mutex::new(None),
             next_read_back_takes: Mutex::new(None),
+            next_focus_check_takes: Mutex::new(None),
             read_backs_take: Mutex::new(None),
             reads_hang: AtomicBool::new(false),
             read_backs_hang: AtomicBool::new(false),
@@ -408,6 +411,23 @@ impl World {
     /// The app takes `takes` to answer the next read back of its text, after a paste.
     pub fn read_back_takes(&self, takes: Duration) {
         *self.next_read_back_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app takes `takes` to answer the next question of whether the field has focus, as a busy
+    /// browser can while it's in front all along.
+    pub fn focus_check_takes(&self, takes: Duration) {
+        *self.next_focus_check_takes.lock().unwrap() = Some(takes);
+    }
+
+    /// The app never answers whether the field has focus.
+    pub fn focus_check_never_answers(&self) {
+        self.focus_check_takes(HANG);
+    }
+
+    /// UI Automation is inside another call to the app from now on, which the app answers `after`
+    /// that.
+    pub fn busy_with_another_call(&self, after: Duration) {
+        *self.busy_until.lock().unwrap() = Some(Instant::now() + after);
     }
 
     /// The app takes `takes` to answer every read back of its text.
@@ -615,6 +635,12 @@ impl World {
 
     pub fn capture(&self, allow_copy: bool) -> Result<Capture, PlatformError> {
         capture::capture(&self.services(), allow_copy)
+    }
+
+    /// Gives focus back to the captured field, as before a replacement.
+    pub fn hand_back(&self, capture: &Capture) -> Result<(), String> {
+        let (window, field) = (capture.window.unwrap(), capture.field.as_ref().unwrap());
+        replace::hand_back(&self.services(), &capture.bundle_id, window, field)
     }
 
     pub fn replace(&self, capture: &Capture, text: &str) -> ReplaceOutcome {
@@ -836,12 +862,11 @@ impl Fields for World {
         Ok(doc.text.clone())
     }
 
-    fn focused_is(&self, token: u64, limit: Duration) -> bool {
-        if self.call(limit, None).is_err() {
-            return false;
-        }
+    fn focused_is(&self, token: u64, limit: Duration) -> Result<bool, ReadError> {
+        let takes = self.next_focus_check_takes.lock().unwrap().take();
+        self.call(limit, takes)?;
         let stored = *self.stored.lock().unwrap();
-        self.app_in_front() && stored.is_some_and(|s| s.0 == token && s.1 == self.doc.lock().unwrap().element)
+        Ok(self.app_in_front() && stored.is_some_and(|s| s.0 == token && s.1 == self.doc.lock().unwrap().element))
     }
 
     fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
@@ -900,16 +925,19 @@ impl Desktop for World {
     fn alive(&self, window: WindowRef) -> bool {
         window == self.app
     }
-    fn bring_to_front(&self, window: WindowRef) -> bool {
+    fn window_state(&self, window: WindowRef) -> &'static str {
+        if self.alive(window) { "visible" } else { "gone" }
+    }
+    fn bring_to_front(&self, window: WindowRef) -> Vec<(bool, Duration)> {
         self.focus_requests.fetch_add(1, Ordering::SeqCst);
         if self.refusing_focus.load(Ordering::SeqCst) {
-            return false;
+            return vec![(false, Duration::ZERO)];
         }
         *self.foreground.lock().unwrap() = Some(window);
         if let Some(selection) = self.on_focus.lock().unwrap().take() {
             self.doc.lock().unwrap().selection = selection;
         }
-        true
+        vec![(true, Duration::ZERO)]
     }
     fn release_modifiers(&self) {
         let act = self.on_release.lock().unwrap().take();

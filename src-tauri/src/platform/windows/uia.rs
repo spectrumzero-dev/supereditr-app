@@ -320,13 +320,22 @@ impl std::fmt::Display for Calls {
 fn outcome<T>(result: &Result<T, ReadError>) -> &'static str {
     match result {
         Ok(_) => "answered",
-        Err(ReadError::Password) => "a password field",
-        Err(ReadError::NoText) => "no text",
-        Err(ReadError::Gone) => "the element is gone",
-        Err(ReadError::Call(CallError::Timeout)) => "timed out",
-        Err(ReadError::Call(CallError::Wedged)) => "still waiting on an earlier call",
-        Err(ReadError::Call(CallError::Unavailable)) => "UI Automation unavailable",
-        Err(ReadError::Failed(_)) => "failed",
+        Err(error) => error.summary(),
+    }
+}
+
+impl ReadError {
+    /// The error in a word or two, for capture.log.
+    pub fn summary(&self) -> &'static str {
+        match self {
+            ReadError::Password => "a password field",
+            ReadError::NoText => "no text",
+            ReadError::Gone => "the element is gone",
+            ReadError::Call(CallError::Timeout) => "timed out",
+            ReadError::Call(CallError::Wedged) => "still waiting on an earlier call",
+            ReadError::Call(CallError::Unavailable) => "UI Automation unavailable",
+            ReadError::Failed(_) => "failed",
+        }
     }
 }
 
@@ -341,7 +350,7 @@ pub trait Fields: Send + Sync {
     /// old text after a paste of the same length.
     fn document(&self, token: u64, limit: Duration) -> Result<Vec<u16>, ReadError>;
     /// Whether the stored element has keyboard focus again.
-    fn focused_is(&self, token: u64, limit: Duration) -> bool;
+    fn focused_is(&self, token: u64, limit: Duration) -> Result<bool, ReadError>;
     /// Selects units `start..end` of the stored element's document, found by its own search for
     /// the text there, so the selection is where UI Automation counts those units to be.
     fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError>;
@@ -763,9 +772,9 @@ pub mod system {
             text_of(&document).ok_or(ReadError::NoText)
         }
 
-        fn focused_is(&self, token: u64) -> bool {
-            let Ok(stored) = self.stored(token) else { return false };
-            self.focused_element().is_ok_and(|now| self.same(&now, &stored.focused))
+        fn focused_is(&self, token: u64) -> Result<bool, ReadError> {
+            let stored = self.stored(token)?;
+            Ok(self.same(&self.focused_element()?, &stored.focused))
         }
 
         /// The stored editor's text, while the stored element still has focus: Chromium's editor
@@ -1074,8 +1083,8 @@ pub mod system {
         fn document(&self, token: u64, limit: Duration) -> Result<Vec<u16>, ReadError> {
             flatten(self.worker.call(limit, move |uia, _| uia.document(token)))
         }
-        fn focused_is(&self, token: u64, limit: Duration) -> bool {
-            self.worker.call(limit, move |uia, _| uia.focused_is(token)).unwrap_or(false)
+        fn focused_is(&self, token: u64, limit: Duration) -> Result<bool, ReadError> {
+            flatten(self.worker.call(limit, move |uia, _| uia.focused_is(token)))
         }
         fn select(&self, token: u64, start: usize, end: usize, limit: Duration) -> Result<(), ReadError> {
             flatten(self.worker.call(limit, move |uia, _| uia.select(token, start, end)))

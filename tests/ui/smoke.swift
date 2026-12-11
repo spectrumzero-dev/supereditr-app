@@ -851,6 +851,12 @@ try! #"{"onboarded": true, "excluded_apps": ["com.1password.1password"], "diagno
 
 FileManager.default.createFile(atPath: outDir + "/supereditr.log", contents: nil)
 appLog = FileHandle(forWritingAtPath: outDir + "/supereditr.log") ?? FileHandle.nullDevice
+// What SuperEditr logged about each read, write and restart (app IDs, timings and lengths, no text),
+// copied once the run ends.
+cleanups.append {
+    try? FileManager.default.removeItem(atPath: outDir + "/capture.log")
+    try? FileManager.default.copyItem(atPath: captureLogPath, toPath: outDir + "/capture.log")
+}
 var app = launch(appPath, home: home)
 cleanups.append { stop(app) }
 cleanups.append { opened.forEach(quitOpened) }
@@ -1852,10 +1858,10 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
         // The load is for those applies only: left on, it slows every later step, screenshots most.
         load.forEach { $0.terminate() }
         load.removeAll()
-        func byDOMIdentifier(_ element: AXUIElement, _ id: String, depth: Int = 0) -> AXUIElement? {
-            if (attribute(element, "AXDOMIdentifier") as? String) == id { return element }
-            guard depth < 40, let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] else { return nil }
-            return children.lazy.compactMap { byDOMIdentifier($0, id, depth: depth + 1) }.first
+        func byDOMIdentifier(_ element: AXUIElement, _ id: String) -> AXUIElement? {
+            // `findElement` loops. `children.lazy.compactMap { … }.first` would search a child it found
+            // something in twice: at every level, that doubles the work, and Chrome's tree is deep.
+            findElement(element) { (attribute($0, "AXDOMIdentifier") as? String) == id }
         }
         // The composer matrix: the same text in an editable div that pastes HTML, a Markdown composer
         // like Claude's desktop app (it pastes from the plain text alone, reads it as Markdown, and pads
@@ -2050,6 +2056,12 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
             screenshot(window: overlay(), to: outDir + "/formats-\(id)-review.png")
             press(keyReturn)
             _ = waitFor(3) { overlay() == nil ? true : nil }
+            // This apply's line, written once it is done: an earlier field's doesn't count. Waited
+            // for before the page is read, which would otherwise catch the edits half made.
+            let path = waitFor(3) { () -> String? in
+                let now = appliedPath("com.google.Chrome", since: reviewMark)
+                return now == "none" ? nil : now
+            } ?? "none"
             let after = waitFor(3) { () -> (structure: String, text: String)? in
                 let state = formatsState(id)
                 return ["Secend", "realy", "you you"].contains(where: state.text.contains) ? nil : state
@@ -2058,11 +2070,6 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
             check(fixed, "\(name): the fixes land", "the field holds \(String(reflecting: after.text))")
             check(after.structure == before.structure, "\(name): every structure and the code survive the fix",
                   "before \(before.structure); after \(after.structure)")
-            // This apply's line, written once it is done: an earlier field's doesn't count.
-            let path = waitFor(3) { () -> String? in
-                let now = appliedPath("com.google.Chrome", since: reviewMark)
-                return now == "none" ? nil : now
-            } ?? "none"
             log("NOTE \(name): \(path)")
             formatsRows.append("\(editor): \(fixed ? "fixed" : "NOT fixed"), \(after.structure == before.structure ? "structure kept" : "STRUCTURE LOST"), \(path.contains("applied in place:") ? "in place" : "whole")")
             screenshot(window: nil, rect: windows(bundleID: chrome).first?.frame, to: outDir + "/formats-\(id)-applied.png")
@@ -2603,8 +2610,6 @@ if let settings = waitFor(8, { settingsWindow() }) {
     check(false, "a second launch opens Settings for the no-AI checks", "SuperEditr windows: \(describeWindows())")
 }
 stop(app)
-// What SuperEditr logged about each read and write (app IDs, timings and lengths, no text).
-try? FileManager.default.copyItem(atPath: home + "/Library/Logs/SuperEditr/capture.log", toPath: outDir + "/capture.log")
 
 section("7")
 // 7. The Accessibility guide card, when this build has it, sits beside System Settings' window, off
@@ -2784,12 +2789,30 @@ func updateWindowClosed() -> Bool { waitFor(5) { updateWindow() == nil ? true : 
 func screenshotUpdate(_ name: String) {
     if let window = updateWindow() { screenshot(window: Window(frame: frame(of: window)), to: outDir + "/update-\(name).png") }
 }
-func pressUpdateButton(_ label: String) {
-    if let window = updateWindow(), let found = button(in: window, containing: label) {
-        AXUIElementPerformAction(found, kAXPressAction as CFString)
-    } else {
-        log("     no \(label) button in: \(updateText())")
+/// Presses a button in the update window, and says how that went.
+@discardableResult
+func pressUpdateButton(_ label: String) -> String {
+    guard let window = updateWindow(), let found = button(in: window, containing: label) else {
+        let problem = "no \(label) button in: \(updateText())"
+        log("     \(problem)")
+        return problem
     }
+    let box = frame(of: found)
+    let result = AXUIElementPerformAction(found, kAXPressAction as CFString)
+    return "pressed \(label) at \(box), " + (result == .success ? "accepted" : "AXError \(result.rawValue)")
+}
+/// What a tool prints, stopped after `seconds` so it can't hold up the run.
+func toolOutput(_ path: String, _ arguments: [String], within seconds: Double) -> String {
+    let file = work + "/tool-output.txt"
+    FileManager.default.createFile(atPath: file, contents: nil)
+    let tool = Process()
+    tool.executableURL = URL(fileURLWithPath: path)
+    tool.arguments = arguments
+    tool.standardOutput = FileHandle(forWritingAtPath: file) ?? FileHandle.nullDevice
+    tool.standardError = FileHandle.nullDevice
+    guard (try? tool.run()) != nil else { return "" }
+    if waitFor(seconds, { tool.isRunning ? nil : true }) == nil { tool.terminate() }
+    return (try? String(contentsOfFile: file, encoding: .utf8)) ?? ""
 }
 
 // In the home folder: Tauri refuses to update an app whose path has a symlink, and the temporary
@@ -2824,12 +2847,53 @@ if let updatePort {
         }
         pump(1)
     }
-    /// Waits for the restart: the old copy gone, and a new one running from the same place.
-    func restarted(from old: pid_t) -> Bool {
+    /// Waits for the restart: the old copy gone, and a new one running from the same place. Nil when
+    /// it happened; otherwise everything that tells apart a press that did nothing, a SuperEditr that
+    /// hung while restarting, and a new copy that never started, quit or came from elsewhere.
+    /// `action` says what asked for the restart, and `mark` is where capture.log ended before it.
+    func restartProblem(from old: pid_t, after action: String, since mark: LogMark) -> String? {
         let wanted = URL(fileURLWithPath: updateApp).resolvingSymlinksInPath().path
-        return waitFor(20) {
-            running(superEditr).contains { $0.processIdentifier != old && $0.bundleURL?.resolvingSymlinksInPath().path == wanted } && !running(superEditr).contains { $0.processIdentifier == old } ? true : nil
-        } ?? false
+        let began = Date()
+        var seen: [String] = [], last = ""
+        let restarted = waitFor(20) { () -> Bool? in
+            let copies = running(superEditr)
+            let now = copies.map { "\($0.processIdentifier)\($0.processIdentifier == old ? " (the old copy)" : "") from \($0.bundleURL?.path ?? "no path")" }
+                .sorted().joined(separator: " and ")
+            if now != last || seen.isEmpty {
+                seen.append(String(format: "%.1f s: ", Date().timeIntervalSince(began)) + (now.isEmpty ? "none" : now))
+                last = now
+            }
+            return copies.contains { $0.processIdentifier != old && $0.bundleURL?.resolvingSymlinksInPath().path == wanted }
+                && !copies.contains { $0.processIdentifier == old } ? true : nil
+        }
+        if restarted != nil { return nil }
+        // Where an old copy that is still there is stuck, such as waiting for the `open` it runs.
+        if kill(old, 0) == 0 {
+            _ = toolOutput("/usr/bin/sample", ["\(old)", "1", "-file", outDir + "/update-restart-sample.txt"], within: 15)
+        }
+        screenshot(window: nil, to: outDir + "/update-restart-failed.png")
+        let processes = toolOutput("/bin/ps", ["-axww", "-o", "pid=,ppid=,stat=,etime=,command="], within: 5).split(separator: "\n")
+            .filter { $0.lowercased().contains("supereditr") && ($0.contains("/Contents/MacOS/") || $0.contains("/usr/bin/open ")) }
+        let reports = NSHomeDirectory() + "/Library/Logs/DiagnosticReports"
+        let crashes = ((try? FileManager.default.contentsOfDirectory(atPath: reports)) ?? []).filter { name in
+            let made = (try? FileManager.default.attributesOfItem(atPath: reports + "/" + name))?[.creationDate] as? Date
+            return name.lowercased().hasPrefix("supereditr") && (made ?? .distantPast) >= testStart
+        }
+        let window = updateText()
+        let lines = logSince(mark).suffix(10), errors = logFile(outDir + "/supereditr.log").lines.suffix(5)
+        func list<S: Sequence>(_ items: S) -> String where S.Element: StringProtocol {
+            let text = items.map { "\n       " + $0 }.joined()
+            return text.isEmpty ? " none" : text
+        }
+        return """
+        not within 20 s, after: \(action)
+             SuperEditr copies seen, from \(wanted) wanted:\(list(seen))
+             processes now:\(list(processes))
+             update window: \(window.isEmpty ? "none" : window)
+             capture.log since:\(list(lines))
+             supereditr.log's last lines:\(list(errors))
+             crash reports: \(crashes.isEmpty ? "none" : crashes.sorted().joined(separator: ", "))
+        """
     }
 
     app = launch(updateApp, home: home, environment: updateEnvironment)
@@ -2884,9 +2948,11 @@ if let updatePort {
     pressUpdateButton("Later")
     check(updateWindowClosed() && app.isRunning, "Later closes the window and SuperEditr keeps running", "window: \(updateText())")
     if inVirtualMachine() {
+        let menuMark = logMark()
         let offered = chooseFromMenu("Restart to Update to \(newVersion)", screenshotTo: outDir + "/update-menu-restart.png")
         check(offered != nil, "the menu offers the restart", "item: \(offered ?? "none")")
-        check(restarted(from: firstCopy), "choosing it restarts SuperEditr from the same place")
+        let menuProblem = restartProblem(from: firstCopy, after: "chose \(offered ?? "nothing")", since: menuMark)
+        check(menuProblem == nil, "choosing it restarts SuperEditr from the same place", menuProblem ?? "")
         quitOpened(superEditr)
         stop(app)
 
@@ -2902,8 +2968,10 @@ if let updatePort {
         let reopened = chooseFromMenu("Downloading SuperEditr")
         check(reopened != nil, "the menu shows the download and reopens the window", "item: \(reopened ?? "none")")
         check(updateSays("SuperEditr \(newVersion) is ready"), "the download finished with the window closed", "window: \(updateText())")
-        pressUpdateButton("Restart Now")
-        check(restarted(from: secondCopy), "Restart Now restarts SuperEditr from the same place")
+        let windowMark = logMark()
+        let pressed = pressUpdateButton("Restart Now")
+        let windowProblem = restartProblem(from: secondCopy, after: pressed, since: windowMark)
+        check(windowProblem == nil, "Restart Now restarts SuperEditr from the same place", windowProblem ?? "")
     } else {
         log("SKIP restarting after an update: only in a virtual machine, because it runs with this Mac's real settings")
     }

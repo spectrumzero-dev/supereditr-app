@@ -500,7 +500,9 @@
         { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "start: Settings " },
         { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "start: Settings stays closed" },
         { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "start: Settings " },
-        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "start: Settings stays closed" }
+        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "start: Settings stays closed" },
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "start: Settings " },
+        { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "regex-ignore-case", "pattern": "start: Settings stays closed" }
       ]
     },
     {

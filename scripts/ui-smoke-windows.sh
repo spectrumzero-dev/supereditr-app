@@ -84,8 +84,8 @@
 # includes a run waiting for a backup to let it roll back.
 #
 # Exit status: 0 when every check passed, 1 otherwise. OUT/summary.txt lists every check, OUT/results.tsv
-# has one line per check (case, PASS or FAIL, check, milliseconds into the case, detail), OUT/timings.tsv
-# the seconds each case took (case, seconds; slowest first, then the total), OUT/shots holds the
+# has one line per check (case, PASS, FAIL or SKIP, check, milliseconds into the case, detail; SKIP for
+# a check whose own step failed before it), OUT/timings.tsv the seconds each case took (case, seconds; slowest first, then the total), OUT/shots holds the
 # screenshots and OUT/capture.log SuperEditr's log.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -323,7 +323,7 @@ lock_wait || exit 1
 
 say "Copying the tests${INSTALLER:+ and the installer}"
 vm "Remove-Item -Recurse -Force $REMOTE -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force $REMOTE\\out | Out-Null" > /dev/null
-copy_to "$ROOT/tests/ui/windows/"{driver.ps1,admin.ps1,helpers.ps1,desktop.cs,fake-claude.cs,racepad.cs} "$ROOT/tests/ui/linux/fields.html" \
+copy_to "$ROOT/tests/ui/windows/"{driver.ps1,admin.ps1,helpers.ps1,waits.ps1,desktop.cs,fake-claude.cs,racepad.cs} "$ROOT/tests/ui/linux/fields.html" \
   "$ROOT/tests/ui/composers/composers.bundle.js" "$VM:C:/SmokeWin/" || { say "Couldn't copy the tests"; exit 1; }
 if [[ "$PREPARE" == 1 ]]; then
   SAC_OFF=1 ONLY=warm-up

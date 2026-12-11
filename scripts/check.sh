@@ -64,4 +64,6 @@ node --test tests/omarchy/model.test.mjs tests/versions.test.mjs
 # test machine, where PowerShell is installed (on Windows; elsewhere they skip).
 tests/ui/windows/lock-test.sh
 tests/ui/windows/smoke-lock-test.sh
+# How the Windows smoke tests wait, and that their scripts parse, where PowerShell is installed.
+tests/ui/windows/waits-test.sh
 echo "All checks passed."

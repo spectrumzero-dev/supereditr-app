@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { subscriptions } from "../lib/subscriptions";
   import { onMount } from "svelte";
   import type { BuiltinAi, Config, ProviderCheck } from "../lib/types";
   import { watchBuiltinAi } from "./builtin";
@@ -72,14 +73,14 @@
     const timer = setInterval(async () => {
       if (!trusted && (await api.accessibility(false))) granted();
     }, 1500);
-    let stop: (() => void) | undefined;
-    api.on("settings:accessibility-granted", granted).then((s) => (stop = s));
+    const { listen, close } = subscriptions(api.on);
+    listen("settings:accessibility-granted", granted);
     return () => {
       observer.disconnect();
       api.fitHeight(STANDARD_HEIGHT);
       clearInterval(timer);
       unwatch();
-      stop?.();
+      close();
     };
   });
 </script>

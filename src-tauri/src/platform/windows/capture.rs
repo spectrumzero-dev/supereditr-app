@@ -752,6 +752,19 @@ mod tests {
     }
 
     #[test]
+    fn a_chrome_fallback_that_cannot_save_the_clipboard_never_sends_copy() {
+        let world = World::new("chrome.exe").with_field(field("Their going")).never_answering().copying("Their going");
+        world.clipboard_owner_stalls(Duration::from_secs(3));
+        let Err(PlatformError::Other(message)) = world.capture(true) else { panic!("expected a clipboard timeout") };
+        assert!(message.contains("Google Chrome"), "{message}");
+        assert!(message.contains("Your clipboard couldn’t be put aside in time"), "{message}");
+        assert!(world.clipboard_reads() > 0);
+        assert!(world.keys_sent().is_empty());
+        assert!(world.clipboard_is_free());
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
     fn an_automatic_read_the_app_never_answers_says_so_without_copying() {
         // A smoke run's automatic read of a Chrome password field timed out, and its log said
         // "Select some text first", as if the field had been read and found empty.

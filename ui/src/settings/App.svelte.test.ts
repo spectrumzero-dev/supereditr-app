@@ -39,6 +39,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("unsubscribes even when Settings closes before registration completes", async () => {
+  const stop = vi.fn();
+  let finish!: () => void;
+  const pending = new Promise<() => void>((resolve) => { finish = () => resolve(stop); });
+  const registrations = vi.spyOn(api, "on").mockReturnValue(pending);
+  const app = render(App);
+  expect(registrations.mock.calls.map(([name]) => name)).toEqual(
+    expect.arrayContaining(["settings:section", "settings:reload"]),
+  );
+  app.unmount();
+  finish();
+  await pending;
+  expect(stop).toHaveBeenCalledTimes(registrations.mock.calls.length);
+});
+
 it.each([
   ["Get Started", "No AI set up"],
   ["Styles", "Styles other than Proofread need an AI."],

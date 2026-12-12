@@ -176,11 +176,15 @@
   }
 
   async function alwaysKeep(word: string) {
+    if (!session) return;
+    const id = session.id;
     try {
       const isNew = await ipc.addWord(word);
+      if (session?.id !== id) return;
       added = new Set([...added, word]);
       showFlash(isNew === false ? `“${word}” is already in your dictionary` : `Added “${word}” to your dictionary`);
     } catch {
+      if (session?.id !== id) return;
       // The offer stays, so the author can try again.
       showFlash(`Couldn’t save “${word}”. Try again.`);
     }

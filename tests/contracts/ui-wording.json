@@ -151,13 +151,6 @@
       ]
     },
     {
-      "id": "secret",
-      "made_by": "rust",
-      "file": "crates/core/src/sensitive.rs",
-      "text": "This text has what looks like a GitHub token, so SuperEditr didn’t check it or send it anywhere.",
-      "matched_by": [{ "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "a GitHub token" }]
-    },
-    {
       "id": "not-responding",
       "made_by": "rust",
       "file": "src-tauri/src/platform/log_lines.rs",

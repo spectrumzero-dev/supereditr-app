@@ -30,23 +30,44 @@ monitors_case() {
   end_case
 }
 
+xwayland_failure() {
+  vm 'shot 65-xwayland-setup'
+  check "$1" 0 "active window: $(vm d_active)"
+  vm 'editor_quit'
+  end_case
+}
+
 xwayland_case() {
   begin_case xwayland "gnome-text-editor through XWayland"
   local e win pid value
   e="$(start_editor GDK_BACKEND=x11 smoke-x11.txt | tail -1)"
   win="$(vm d_active)"
   pid="$(jq -r .pid <<< "$win")"
-  check "the editor runs under XWayland" "$(ok has "$win" '"xwayland":true')" "$win"
+  if ! jq -e --arg editor "$e" '.xwayland == true and .address == $editor and (.pid > 0)' <<< "$win" > /dev/null; then
+    xwayland_failure "the editor runs under XWayland"
+    return
+  fi
+  check "the editor runs under XWayland" 1 "$win"
   # Under XWayland, GTK 4 gives the text view keyboard focus only once it's clicked, as a person
   # would before selecting; the first click after the window opens only activates it.
-  local tries
+  local tries focused=0
   for tries in 1 2 3; do
     click "$(jq -r '.at[0] + .size[0] / 2 | floor' <<< "$win")" "$(jq -r '.at[1] + .size[1] / 2 | floor' <<< "$win")"
     sleep 0.4
-    vm "field $pid | jq -e .chars" > /dev/null && break
+    if vm "field $pid | jq -e '.chars > 0'" > /dev/null; then
+      focused=1
+      break
+    fi
   done
+  if [[ "$focused" == 0 ]]; then
+    xwayland_failure "XWayland: the text view has focus after three clicks"
+    return
+  fi
   note "the text view took focus after $tries clicks"
-  vm "select_all $e"
+  if ! vm "select_all $e"; then
+    xwayland_failure "XWayland: the text is selected before review"
+    return
+  fi
   # An XWayland window's class is the program's name.
   review_and_apply "XWayland" "$e" gnome-text-editor 65-xwayland
   check "XWayland: read through AT-SPI, pasting allowed" "$(ok has "$REVIEW_READ" "via AT-SPI.*pasting allowed")" "${REVIEW_READ#* }"

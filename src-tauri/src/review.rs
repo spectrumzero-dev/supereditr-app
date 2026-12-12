@@ -483,21 +483,20 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         current.task = Some(self.host.start_run(job, asked));
     }
 
-    /// The engine sent `event` for run `asked`: a finished result is kept, to show again, and the
-    /// event goes to the panel while its run is still the review's latest. Cancelling a run doesn't
-    /// stop an event its task is already handing on, and a review dismissed from here leaves the
-    /// panel holding it, hidden, so the panel can't be relied on to drop it.
+    /// Only the current run may update the cache or the panel. A cancelled task can still
+    /// deliver an answer it was already handing on.
     fn engine_event(&self, asked: &Asked, event: Event) {
-        if let Event::Done(outcome) = &event {
-            let review = Finished::new(asked.capture.clone(), asked.job.clone(), outcome.clone(), self.host.now());
-            self.state.last_review.remember(asked.generation, review);
-        }
-        // An event checked just before a dismissal is emitted after it, as if it had come a moment
-        // earlier: the panel is hidden either way.
-        let current = self.state.review.lock().unwrap().current(asked.id).is_some_and(|s| s.run == asked.run);
-        if !current {
+        // Keep the check and cache write together so a newer run can't finish between them.
+        // As in run and apply, take the review lock first and release it before emitting.
+        let review = self.state.review.lock().unwrap();
+        if review.current(asked.id).is_none_or(|s| s.run != asked.run) {
             return;
         }
+        if let Event::Done(outcome) = &event {
+            let finished = Finished::new(asked.capture.clone(), asked.job.clone(), outcome.clone(), self.host.now());
+            self.state.last_review.remember(asked.generation, finished);
+        }
+        drop(review);
         self.shell.emit(
             "overlay",
             "overlay:engine",

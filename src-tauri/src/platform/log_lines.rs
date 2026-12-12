@@ -368,6 +368,18 @@ impl Display for HotkeyPressed<'_> {
     }
 }
 
+/// The main thread replied late, before the watchdog could sample the blocked thread.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct MainThreadLate {
+    pub took: Duration,
+}
+
+impl Display for MainThreadLate {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "main thread answered late after {:.1} s", self.took.as_secs_f64())
+    }
+}
+
 /// The main thread went a while without answering (Linux's watchdog).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub struct MainThreadSilent<'a> {

@@ -901,7 +901,7 @@ vm 'cat "${LOG%.log}.old.log" "$LOG" 2> /dev/null' > "$OUT/capture.log" || true
 # SuperEditr's watchdog logs each time its main thread goes 5 s without answering.
 begin_case watchdog "SuperEditr's main thread kept answering"
 check "the app wrote a diagnostic log after opt-in" "$(ok test -s "$OUT/capture.log")"
-stalls="$(grep -F "main thread hasn’t answered" "$OUT/capture.log" || true)"
+stalls="$(grep -F -e "main thread hasn’t answered" -e "main thread answered late" "$OUT/capture.log" || true)"
 check "the main thread never went 5 s without answering" "$(ok [ -z "$stalls" ])" "${stalls:0:400}"
 end_case
 timings

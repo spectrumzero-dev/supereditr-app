@@ -1492,12 +1492,11 @@ pressCommandEE()
 let cleanPanel = waitFor(5) { overlay() }
 check(cleanPanel != nil, "⌘E E reviews the clean draft", "no overlay within 5 s")
 if cleanPanel != nil {
-    pump(1.5)  // the rule-based checker's result
-    screenshot(window: overlay(), to: outDir + "/no-changes.png")
     let footer = waitFor(3) { () -> String? in
         let text = panelText()
         return text.contains("No changes") ? text : nil
     }
+    screenshot(window: overlay(), to: outDir + "/no-changes.png")
     check(footer.map { !$0.contains("⌥↩") } ?? false, "no changes hides the replace key", "panel text: \(footer ?? panelText())")
     // Minimising the reviewed window closes the panel, as Esc would.
     let minimised = mainWindow("com.apple.TextEdit").map {
@@ -1542,16 +1541,27 @@ section("6a-3")
 // 6a-3. While the AI is answering, the footer shows a spinner where the replace key goes, and names
 // the key only once the answer is in; the footer is the same height either way. Every other check
 // here gets its answer at once from the rule-based checker, so a local server stands in for a slow
-// AI: it speaks Ollama's chat API and answers after a pause.
+// AI: it speaks Ollama's chat API and waits until the driver has measured the spinner.
 final class SlowModel {
     private let queue = DispatchQueue(label: "slow-model")
     private var listener: NWListener?
-    let pause: Double
-    let answer: String
+    private let answer: String
+    // Only the model queue touches these. The panel can open before the request arrives.
+    private var released = false
+    private var pending: NWConnection?
 
-    init(answer: String, pause: Double) {
+    init(answer: String) {
         self.answer = answer
-        self.pause = pause
+    }
+
+    func releaseAnswer() {
+        queue.async {
+            self.released = true
+            if let connection = self.pending {
+                self.pending = nil
+                self.answerChat(connection)
+            }
+        }
     }
 
     /// Starts listening and returns the port, or nil if it can't.
@@ -1569,7 +1579,13 @@ final class SlowModel {
         return waitFor(5) { listener.port.flatMap { $0.rawValue == 0 ? nil : $0.rawValue } }
     }
 
-    func stop() { listener?.cancel() }
+    func stop() {
+        listener?.cancel()
+        queue.sync {
+            pending?.cancel()
+            pending = nil
+        }
+    }
 
     /// Reads the whole request, body included, before answering: closing with part of it unread
     /// resets the connection.
@@ -1590,24 +1606,35 @@ final class SlowModel {
         }
     }
 
+    private func send(_ connection: NWConnection, _ status: String, _ body: String) {
+        let reply = Data("HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
+        connection.send(content: reply, completion: .contentProcessed { _ in connection.cancel() })
+    }
+
+    private func answerChat(_ connection: NWConnection) {
+        let words = try! JSONSerialization.data(withJSONObject: ["message": ["content": answer], "done": false])
+        send(connection, "200 OK", String(decoding: words, as: UTF8.self) + "\n{\"done\":true}\n")
+    }
+
     private func respond(on connection: NWConnection, to request: String) {
-        func send(_ status: String, _ body: String, after delay: Double) {
-            let reply = Data("HTTP/1.1 \(status)\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)".utf8)
-            queue.asyncAfter(deadline: .now() + delay) {
-                connection.send(content: reply, completion: .contentProcessed { _ in connection.cancel() })
-            }
-        }
         if request.hasPrefix("POST /api/chat") {
-            let words = try! JSONSerialization.data(withJSONObject: ["message": ["content": answer], "done": false])
-            send("200 OK", String(decoding: words, as: UTF8.self) + "\n{\"done\":true}\n", after: pause)
+            if released { return answerChat(connection) }
+            pending?.cancel()
+            pending = connection
+            queue.asyncAfter(deadline: .now() + 15) {
+                if self.pending === connection {
+                    self.pending = nil
+                    connection.cancel()
+                }
+            }
         } else if request.hasPrefix("GET /api/tags") {
-            send("200 OK", #"{"models":[{"name":"slow"}]}"#, after: 0)
+            send(connection, "200 OK", #"{"models":[{"name":"slow"}]}"#)
         } else {
-            send("404 Not Found", "{}", after: 0)
+            send(connection, "404 Not Found", "{}")
         }
     }
 }
-let slowModel = SlowModel(answer: "We meet tomorrow at noon.", pause: 4)
+let slowModel = SlowModel(answer: "We meet tomorrow at noon.")
 if let slowPort = slowModel.start() {
     stop(app)
     try! #"{"onboarded": true, "excluded_apps": ["com.1password.1password"], "auto_popup": false, "diagnostic_log": true, "providers": [{"id": "ollama", "kind": "ollama", "label": "Ollama", "base_url": "http://127.0.0.1:PORT", "model": "slow"}], "active_provider": "ollama"}"#
@@ -1643,6 +1670,7 @@ if let slowPort = slowModel.start() {
               "the footer doesn't name the replace key while the AI is answering", "panel text: \(waiting)")
         let spinnerAt = spinner.flatMap(aboveBottom)
         screenshot(window: overlay(), to: outDir + "/slow-ai-waiting.png")
+        slowModel.releaseAnswer()
         let key = waitFor(10) { inPanel { (attribute($0, kAXRoleAttribute) as? String) == kAXButtonRole && allText($0).contains("⌥↩") } }
         check(key != nil, "the footer names ⌥↩ replace once the answer is in", "panel text: \(panelText())")
         check(inPanel { (attribute($0, kAXDescriptionAttribute) as? String) == "Working" } == nil, "the spinner is gone once the answer is in")
@@ -1676,25 +1704,6 @@ let twiceDraft = work + "/twice.txt"
 try! "We meet tommorow, or tommorow at noon.".write(toFile: twiceDraft, atomically: true, encoding: .utf8)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: twiceDraft), "TextEdit opens the draft with a word twice")
 checkMovedSelection("TextEdit", word: "tommorow", fix: "tomorrow", screenshotTo: outDir + "/moved-selection-textedit.png")
-quitOpened("com.apple.TextEdit")
-
-section("6b")
-// 6b. A selection holding a secret isn't reviewed: ⌘E E says why instead of opening a review. The
-// token is assembled from pieces so the source holds no secret-shaped string.
-let secretDraft = work + "/secret.txt"
-try! "Deploy with \("ghp_" + "Ab3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF2hJ4") before Friday."
-    .write(toFile: secretDraft, atomically: true, encoding: .utf8)
-check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: secretDraft), "TextEdit opens the draft with a token")
-check(selectAll(), "the token draft's text is selected")
-pressCommandEE()
-let refusal = waitFor(5) { () -> String? in
-    let text = panelText()
-    return text.contains("a GitHub token") ? text : nil
-}
-check(refusal != nil, "a selected token is refused, not reviewed", "no message naming a GitHub token within 5 s")
-check(refusal.map { !$0.contains("Ab3dE5gH7jK9") } ?? true, "the refusal doesn't show the token")
-screenshot(window: overlay(), to: outDir + "/secret-refused.png")
-press(keyEscape)
 quitOpened("com.apple.TextEdit")
 
 section("6c")

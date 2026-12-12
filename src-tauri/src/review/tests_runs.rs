@@ -304,6 +304,24 @@ fn the_shortcut_reads_the_selection_and_opens_a_review_of_it() {
 }
 
 #[test]
+fn the_shortcut_refuses_a_sensitive_selection_without_showing_or_reviewing_it() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    let text = format!("Deploy with {}{} before Friday.", "ghp_", "Ab3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF2hJ4");
+    select(&fake, Ok(capture(&text, false)));
+    let id = state.next_id.load(Ordering::Relaxed);
+    block_on(fake.controller().start_manual(None));
+
+    let message = "This text has what looks like a GitHub token, so SuperEditr didn’t check it or send it anywhere.";
+    let expected = [
+        vec![WarmConnection, ReadSelection { allow_clipboard: true, select_sentence: true }],
+        notice_shown(id, message, None, true),
+    ];
+    assert_eq!(fake.take(), expected.concat());
+    assert!(state.review.lock().unwrap().session().is_none());
+}
+
+#[test]
 fn the_shortcut_in_supereditrs_settings_asks_try_it_now_to_review() {
     let state = test_state();
     let mut fake = Fake::new(&state);

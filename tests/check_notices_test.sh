@@ -5,7 +5,7 @@
 # scripts/check.sh.
 set -uo pipefail
 # The caller may be a run that regenerates; each case here sets its own mode.
-unset REGENERATE_NOTICES
+unset REGENERATE_NOTICES NOTICES_CHECKED_SEPARATELY
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -35,7 +35,11 @@ contains "and says how to fix it" "$out" "third-party-notices.json is out of dat
 check "and is left as it was" "$(cat "$notices")" '{"current": false}'
 check "and leaves no temporary files" "$(ls "$TMP/target")" ""
 
-out="$(REGENERATE_NOTICES=1 run)"; status=$?
+out="$(NOTICES_CHECKED_SEPARATELY=1 run)"; status=$?
+check "a platform job leaves the comparison to the notices job" "$status" 0
+check "and keeps the committed file" "$(cat "$notices")" '{"current": false}'
+
+out="$(NOTICES_CHECKED_SEPARATELY=1 REGENERATE_NOTICES=1 run)"; status=$?
 check "REGENERATE_NOTICES passes an out-of-date file" "$status" 0
 check "and rewrites it" "$(cat "$notices")" '{"current": true}'
 contains "and warns" "$out" "the committed file is out of date"

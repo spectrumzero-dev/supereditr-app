@@ -212,6 +212,8 @@ const NEEDS_AI: &str =
     "Connect an AI in Settings, such as Ollama on this computer, to rewrite or check non-English text.";
 
 #[cfg(test)]
+mod preview;
+#[cfg(test)]
 mod routing;
 
 /// Only the provider operations needed during a review.

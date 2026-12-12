@@ -492,10 +492,10 @@ pub fn replace(capture: &Capture, text: &str, proofread: bool, mode: super::Repl
 }
 
 /// Puts a suggestion on the clipboard, marked sensitive so clipboard history skips it.
-pub fn copy_to_clipboard(text: &str) {
-    if let Err(error) = clipboard::copy_text(&clipboard::Wayland, text) {
-        eprintln!("SuperEditr: couldn’t copy to the clipboard: {error}");
-    }
+pub fn copy_to_clipboard(text: &str) -> bool {
+    clipboard::copy_text(&clipboard::Wayland, text)
+        .inspect_err(|error| eprintln!("SuperEditr: couldn’t copy to the clipboard: {error}"))
+        .is_ok()
 }
 
 pub fn mouse_location() -> (f64, f64) {

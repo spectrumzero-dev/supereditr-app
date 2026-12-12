@@ -31,8 +31,8 @@ fn with_pasteboard<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// As `with_pasteboard`, or `None` once `wait` passes: a snapshot worker stalled on a promised
-/// representation holds the lock until its provider answers, and a copy made on the main thread
-/// mustn't wait that long.
+/// representation holds the lock until its provider answers. A panel copy must report failure
+/// promptly so the user can retry.
 fn with_pasteboard_within<T>(wait: Duration, f: impl FnOnce() -> T) -> Option<T> {
     let deadline = Instant::now() + wait;
     let _appkit = loop {
@@ -58,15 +58,14 @@ pub fn read_string() -> Option<String> {
     with_pasteboard(|| general().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string()))
 }
 
-/// Puts `text` on the clipboard, or leaves it as it was and returns `None` when an earlier
-/// clipboard read is still waiting on another app after `SNAPSHOT_TIMEOUT`.
-pub fn write_string(text: &str) -> Option<isize> {
+/// Returns true only if we acquired the pasteboard and AppKit accepted the text.
+pub fn copy_to_clipboard(text: &str) -> bool {
     with_pasteboard_within(SNAPSHOT_TIMEOUT, || {
         let pb = general();
         pb.clearContents();
-        pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
-        pb.changeCount()
+        pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString })
     })
+    .unwrap_or(false)
 }
 
 /// Writes text marked transient so clipboard managers skip it (nspasteboard.org convention),
@@ -407,6 +406,8 @@ mod tests {
             });
             assert!(matches!(first, Err(SnapshotError::TimedOut)));
             entered_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+            // A panel copy reports a timeout without attempting a write while the read holds the lock.
+            assert_eq!(with_pasteboard_within(Duration::ZERO, || panic!("attempted to write")), None::<bool>);
             for _ in 0..3 {
                 assert_eq!(bounded_read(&SLOT, Duration::from_secs(1), |_| Ok(())), Err(SnapshotError::Busy));
             }

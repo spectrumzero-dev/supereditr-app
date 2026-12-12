@@ -253,9 +253,11 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
     /// Says what became of a replacement that didn't apply: a copy-only one puts the suggestion on
     /// the clipboard; an uncertain one, or one that couldn't put the clipboard aside, leaves the
     /// clipboard alone and offers the suggestion to copy.
-    fn show_outcome(&self, outcome: ReplaceOutcome, suggestion: String) -> Option<String> {
-        if copies_suggestion(&outcome) {
-            self.host.copy_to_clipboard(&suggestion);
+    async fn show_outcome(&self, outcome: ReplaceOutcome, suggestion: String) -> Option<String> {
+        if copies_suggestion(&outcome) && !self.host.copy_to_clipboard(suggestion.clone()).await {
+            let message = "Nothing was replaced. Couldn’t copy the suggestion to the clipboard. Try copying it again.";
+            self.show_notice(message.into(), Some(suggestion));
+            return Some(message.into());
         }
         match outcome {
             ReplaceOutcome::Applied | ReplaceOutcome::Cancelled => None,
@@ -583,7 +585,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         drop(ended);
         match result {
             None => Ok("No changes needed.".into()),
-            Some(outcome) => match self.show_outcome(outcome, suggestion) {
+            Some(outcome) => match self.show_outcome(outcome, suggestion).await {
                 None => Ok("Replaced.".into()),
                 Some(error) => Err(error),
             },
@@ -769,7 +771,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         match result {
             Ok(ReplaceOutcome::Cancelled) => self.quick_fix_timed_out(run),
             Ok(result) => {
-                self.show_outcome(result, revised);
+                self.show_outcome(result, revised).await;
             }
             Err(error) => self.show_error(error),
         }

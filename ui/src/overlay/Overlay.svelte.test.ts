@@ -1,3 +1,4 @@
+import "../lib/tests/animation";
 import { act, fireEvent, render, screen } from "@testing-library/svelte";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiffView, EngineEvent, SessionPayload } from "../lib/types";
@@ -14,7 +15,7 @@ vi.mock("./ipc", () => ({
     apply: vi.fn(async () => undefined),
     checkProtectedTokens: vi.fn(async () => [] as string[]),
     dismiss: vi.fn(),
-    copy: vi.fn(async () => undefined),
+    copy: vi.fn(async () => true),
     resize: vi.fn(),
     focus: vi.fn(),
     typing: vi.fn(async () => undefined),
@@ -100,6 +101,60 @@ describe("the review panel", () => {
     expect(spinner()).toBeNull();
     expect(replaceKey()).not.toBeNull();
     expect(screen.getByText("1 change")).toBeTruthy();
+  });
+
+  it("reports a failed copy and lets the author copy the same fix again", async () => {
+    await openReview({ ...session, canApply: false });
+    await engine("proofread", 0, done(fixes));
+    const button = screen.getByRole("button", { name: /copy$/ });
+    vi.mocked(ipc.copy).mockResolvedValueOnce(false);
+    await fireEvent.click(button);
+    expect(screen.getByRole("alert").textContent).toContain("Couldn’t copy");
+    expect(screen.queryByText("Copied")).toBeNull();
+    await fireEvent.click(button);
+    expect(vi.mocked(ipc.copy).mock.calls).toEqual(Array(2).fill(["Rhyan met Brynlee at QuillPoint."]));
+    expect(screen.getByText("Copied")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not say Copied for text changed while the clipboard was busy", async () => {
+    await openReview({ ...session, canApply: false });
+    await engine("proofread", 0, done(fixes));
+    let finish!: (ok: boolean) => void;
+    vi.mocked(ipc.copy).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    await fireEvent.click(screen.getByRole("button", { name: /copy$/ }));
+    await fireEvent.click(screen.getByTitle(/click to keep original/));
+    await act(() => finish(true));
+    expect(screen.queryByText("Copied")).toBeNull();
+  });
+
+  it("waits for the pending copy and leaves a newer notice open when it finishes", async () => {
+    await openReview();
+    const show = (id: number) => act(() => app.handlers!.status({ id, kind: "notice", message: "Copy the suggestion.", copy: "Brynlee" }));
+    await show(8);
+    let finish!: (ok: boolean) => void;
+    vi.mocked(ipc.copy).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const button = screen.getByRole("button", { name: "Copy suggestion" });
+    await fireEvent.click(button);
+    await fireEvent.click(button);
+    expect(ipc.copy).toHaveBeenCalledOnce();
+    await show(9);
+    await act(() => finish(true));
+    expect(ipc.dismiss).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Copy suggestion" })).toBeTruthy();
+  });
+
+  it("keeps a notice and its suggestion until copying succeeds", async () => {
+    await openReview();
+    await act(() => app.handlers!.status({ id: 8, kind: "notice", message: "Copy the suggestion.", copy: "Brynlee" }));
+    const button = screen.getByRole("button", { name: "Copy suggestion" });
+    vi.mocked(ipc.copy).mockRejectedValueOnce(new Error());
+    await fireEvent.click(button);
+    expect(screen.getByRole("alert").textContent).toContain("Couldn’t copy");
+    expect(ipc.dismiss).not.toHaveBeenCalled();
+    await fireEvent.click(button);
+    expect(vi.mocked(ipc.copy).mock.calls).toEqual([["Brynlee"], ["Brynlee"]]);
+    expect(ipc.dismiss).toHaveBeenCalledOnce();
   });
 
   it("offers no replace key when there is nothing to fix", async () => {

@@ -148,6 +148,7 @@ pub(super) struct Fake<'a> {
     pub(super) written: Mutex<Option<Result<Option<ReplaceOutcome>, String>>>,
     /// What else happens while the text is being written.
     pub(super) while_writing: Option<Meanwhile>,
+    copy_fails: bool,
     /// What quick fix's replacement comes to; applied by default.
     pub(super) replaced: Mutex<Option<Result<ReplaceOutcome, String>>>,
     /// The events quick fix's engine run sends.
@@ -177,6 +178,7 @@ impl<'a> Fake<'a> {
             while_sleeping: None,
             written: Mutex::default(),
             while_writing: None,
+            copy_fails: false,
             replaced: Mutex::default(),
             events: Mutex::default(),
             pending_events: Mutex::default(),
@@ -324,8 +326,9 @@ impl Host for Fake<'_> {
         }
         std::future::ready(self.written.lock().unwrap().take().unwrap_or(Ok(None)))
     }
-    fn copy_to_clipboard(&self, text: &str) {
-        self.record(Copy(text.into()));
+    async fn copy_to_clipboard(&self, text: String) -> bool {
+        self.record(Copy(text));
+        !self.copy_fails
     }
 }
 
@@ -851,6 +854,22 @@ fn a_replacement_that_wrote_nothing_copies_the_fix_and_says_so() {
     assert_eq!(
         fake.take(),
         [closes(), vec![written(), Copy(FIXED.into())], notice_shown(id, &message, None, true)].concat()
+    );
+}
+
+#[test]
+fn a_failed_fallback_copy_keeps_the_suggestion_for_retry() {
+    let state = test_state();
+    let mut fake = Fake::new(&state);
+    fake.copy_fails = true;
+    *fake.written.lock().unwrap() = Some(Ok(Some(ReplaceOutcome::CopyOnly(PlatformError::FocusNotReturned))));
+    open(&state, 7, true);
+    let id = state.next_id.load(Ordering::Relaxed);
+    let message = block_on(fake.controller().apply(7, FIXED.into(), false)).unwrap_err();
+    assert!(message.contains("Couldn’t copy"));
+    assert_eq!(
+        fake.take(),
+        [closes(), vec![written(), Copy(FIXED.into())], notice_shown(id, &message, Some(FIXED), true)].concat()
     );
 }
 

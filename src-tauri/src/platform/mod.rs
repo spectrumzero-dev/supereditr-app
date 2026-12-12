@@ -46,6 +46,15 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Waits for the actual clipboard write off the panel and async runtime threads.
+pub async fn copy_suggestion(text: String) -> bool {
+    let copied = tauri::async_runtime::spawn_blocking(move || copy_to_clipboard(&text)).await.unwrap_or(false);
+    if !copied {
+        trace(format_args!("copy: couldn’t write the suggestion to the clipboard"));
+    }
+    copied
+}
+
 pub mod gesture;
 pub mod log_lines;
 #[cfg_attr(not(windows), allow(dead_code))]

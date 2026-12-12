@@ -21,6 +21,41 @@ pub fn how(shortcut: bool) -> &'static str {
     if shortcut { "shortcut" } else { "automatic" }
 }
 
+/// Windows smoke logs retain only these timings, a format number and a known owner category.
+/// The owner is observed after stopping the reader and may already have changed.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub struct ClipboardTimeout<'a> {
+    pub owner: Option<&'a str>,
+    pub format: u32,
+    pub opened: Option<Duration>,
+    pub reading: Option<Duration>,
+    pub waited: Duration,
+    pub stopping: Duration,
+}
+
+impl Display for ClipboardTimeout<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let owner = match self.owner {
+            Some("PowerShell") => "powershell",
+            Some("Google Chrome") => "chrome",
+            Some("Microsoft Edge") => "edge",
+            Some(name) if name.eq_ignore_ascii_case("SuperEditr") => "supereditr",
+            Some(_) => "other",
+            None => "unknown",
+        };
+        let ms = |at: Option<Duration>| at.map_or_else(|| "-".into(), |d| d.as_millis().to_string());
+        write!(
+            f,
+            "clipboard timeout: owner={owner} format={} opened_ms={} reading_ms={} waited_ms={} stop_ms={}",
+            self.format,
+            ms(self.opened),
+            ms(self.reading),
+            self.waited.as_millis(),
+            self.stopping.as_millis()
+        )
+    }
+}
+
 /// A selection read: `shortcut com.example.quillpoint: read 42 characters via AT-SPI in 12ms;
 /// pasting allowed`.
 pub struct Read<'a> {

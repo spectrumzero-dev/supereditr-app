@@ -7,6 +7,14 @@
   },
   "lines": [
     {
+      "id": "clipboard-timeout",
+      "writer": "ClipboardTimeout",
+      "text": "clipboard timeout: owner=powershell format=13 opened_ms=26 reading_ms=30 waited_ms=1026 stop_ms=9",
+      "matched_by": [
+        { "driver": "windows", "file": "scripts/ui-smoke-windows.sh", "kind": "regex", "pattern": "^[0-9]+[.][0-9]+ clipboard timeout: owner=(chrome|edge|powershell|supereditr|other|unknown) format=[0-9]+ opened_ms=([0-9]+|-) reading_ms=([0-9]+|-) waited_ms=[0-9]+ stop_ms=[0-9]+$" }
+      ]
+    },
+    {
       "id": "read-accessibility",
       "writer": "Read",
       "text": "shortcut com.google.Chrome: read 42 characters of 42 in the field via Accessibility in 12ms; replacing allowed",

@@ -62,6 +62,15 @@ fn written(id: &str) -> String {
     };
     let replaced = |app, outcome: &ReplaceOutcome, took| Replaced { app, anyway: false, outcome, took }.to_string();
     match id {
+        "clipboard-timeout" => ClipboardTimeout {
+            owner: Some("PowerShell"),
+            format: 13,
+            opened: Some(ms(26)),
+            reading: Some(ms(30)),
+            waited: ms(1026),
+            stopping: ms(9),
+        }
+        .to_string(),
         "read-accessibility" => {
             read("com.google.Chrome", 42, Some(42), "Accessibility", "", ms(12), "replacing allowed")
         }
@@ -259,6 +268,20 @@ fn pattern(matcher: &Value) -> String {
         }
     }
     pattern
+}
+
+#[test]
+fn a_late_reader_reports_no_format_or_times_and_keeps_unknown_owner_names_private() {
+    let line = ClipboardTimeout {
+        owner: Some("QuillPoint Notes"),
+        format: 0,
+        opened: None,
+        reading: None,
+        waited: Duration::from_millis(3500),
+        stopping: Duration::ZERO,
+    }
+    .to_string();
+    assert_eq!(line, "clipboard timeout: owner=other format=0 opened_ms=- reading_ms=- waited_ms=3500 stop_ms=0");
 }
 
 #[test]

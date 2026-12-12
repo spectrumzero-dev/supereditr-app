@@ -61,6 +61,7 @@ export const demo = {
       if (!args?.fresh && !args?.steer && answered.has(presetId)) setTimeout(() => handlers?.engine(1, presetId, run, finished, true), 0);
       else play(presetId, run, !args?.steer);
     }
+    if (cmd === "copy_text") return navigator.clipboard?.writeText(String(args?.text)).then(() => true);
     if (cmd === "add_word") return true;
     // ?anyway previews the panel after a replacement that couldn't put the clipboard aside.
     if (cmd === "apply_text" && !args?.anyway && new URLSearchParams(location.search).has("anyway")) {

@@ -69,6 +69,8 @@ webview2-com = "0.39"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 async-trait = "0.1"
+# Set the timeout on Hyprland's command socket before connecting.
+socket2 = { version = "0.6", features = ["all"] }
 # Reads the selection in other apps over the accessibility bus.
 atspi = { version = "0.30", default-features = false, features = ["proxies", "wrappers", "tokio"] }
 # Not through atspi's "connection" feature, which turns on p2p. That starts a task that calls every

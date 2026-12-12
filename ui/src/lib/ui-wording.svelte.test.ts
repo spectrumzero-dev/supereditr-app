@@ -1,3 +1,4 @@
+import "./tests/animation";
 // tests/contracts/ui-wording.json lists the words in SuperEditr's windows that the end-to-end UI
 // drivers look for. This renders the components that show the `ui` entries, on each platform whose
 // driver looks, and checks that they show the fixture's text. src-tauri/src/ui_wording_contract.rs
@@ -35,7 +36,7 @@ vi.mock("../overlay/ipc", () => ({
     runPreset: vi.fn(),
     apply: vi.fn(async () => undefined),
     dismiss: vi.fn(),
-    copy: vi.fn(async () => undefined),
+    copy: vi.fn(async () => true),
     resize: vi.fn(),
     focus: vi.fn(),
     typing: vi.fn(async () => undefined),
@@ -83,13 +84,6 @@ globalThis.ResizeObserver ??= class {
   observe() {}
   unobserve() {}
   disconnect() {}
-};
-// Nor Web Animations, which Svelte's transitions use: the panel's confirmation row slides in. Here
-// every animation finishes at once.
-Element.prototype.animate ??= function () {
-  const animation = { onfinish: null as (() => void) | null, cancel() {}, finish() {}, currentTime: 0 };
-  queueMicrotask(() => animation.onfinish?.());
-  return animation as unknown as Animation;
 };
 
 const session: SessionPayload = {

@@ -140,7 +140,9 @@ pub fn replace(_capture: &Capture, _text: &str, _proofread: bool, _mode: super::
     ReplaceOutcome::CopyOnly(PlatformError::ReplaceFailed)
 }
 
-pub fn copy_to_clipboard(_text: &str) {}
+pub fn copy_to_clipboard(_text: &str) -> bool {
+    false
+}
 
 pub fn mouse_location() -> (f64, f64) {
     (0.0, 0.0)

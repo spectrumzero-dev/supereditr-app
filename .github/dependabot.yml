@@ -20,6 +20,12 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+    # Move these to a new minor version together with the Rust tauri crate.
+    ignore:
+      - dependency-name: "@tauri-apps/api"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "@tauri-apps/cli"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: github-actions
     directory: /

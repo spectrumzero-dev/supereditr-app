@@ -375,33 +375,12 @@ fn replace_with(
     replace::replace(&services(), capture, text, proofread, clip, mode)
 }
 
-/// Puts `text` on the clipboard for the user to paste. The copy is made on a thread of its own, one
-/// at a time and between clipboard transactions: emptying the clipboard waits up to 5 s for an owner
-/// that isn't answering, and the panel's Ctrl+C would otherwise wait on the main thread.
-pub fn copy_to_clipboard(text: &str) {
-    static COPIES: LazyLock<Option<std::sync::mpsc::Sender<String>>> = LazyLock::new(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let copier = std::thread::Builder::new().name("clipboard copy".into()).spawn(move || {
-            for text in rx {
-                let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                if !CLIPBOARD.copy(&text) {
-                    trace(format_args!("copy: the clipboard stayed open in another app"));
-                }
-            }
-        });
-        copier.is_ok().then_some(tx)
-    });
+/// Puts `text` on the clipboard between clipboard transactions. The caller runs this on a worker:
+/// emptying the clipboard can wait up to 5 s for its owner.
+pub fn copy_to_clipboard(text: &str) -> bool {
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    let text = match COPIES.as_ref() {
-        Some(copies) => match copies.send(text) {
-            Ok(()) => return,
-            Err(unsent) => unsent.0,
-        },
-        None => text,
-    };
-    if !CLIPBOARD.copy(&text) {
-        trace(format_args!("copy: the clipboard stayed open in another app"));
-    }
+    let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    CLIPBOARD.copy(&text)
 }
 
 /// The program's clipboard-snapshot mode ([`CLIPBOARD_SNAPSHOT_COMMAND`]): reads the clipboard

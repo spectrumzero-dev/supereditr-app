@@ -7144,6 +7144,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "socket2",
  "supereditr-core",
  "tauri",
  "tauri-build",

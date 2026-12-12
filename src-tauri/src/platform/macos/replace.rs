@@ -10,7 +10,7 @@ use super::ax::{AXUIElementCreateApplication, AXValueCreate, CFRange, Element, k
 use super::keys::post_key;
 use super::seam::{Clock, Desktop, Field, Pasteboard, Services, System};
 use super::text::{html_with_code, is_invisible, is_line_break, markdown_with_code};
-use super::{Capture, accessibility_trusted, pasteboard, trace};
+use super::{Capture, accessibility_trusted, trace};
 use crate::platform::{PlatformError, ReplaceMethod, ReplaceMode, ReplaceOutcome, log_lines};
 use core_foundation::base::{CFType, TCFType};
 use core_graphics::event::{CGEvent, CGEventFlags};
@@ -582,12 +582,6 @@ pub(super) fn key_window_state(pid: i32) -> String {
         flag("AXMain"),
         flag("AXFocused")
     )
-}
-
-pub fn copy_to_clipboard(text: &str) {
-    if pasteboard::write_string(text).is_none() {
-        trace(format_args!("copy skipped: an earlier clipboard read is still waiting on another app"));
-    }
 }
 
 #[cfg(test)]

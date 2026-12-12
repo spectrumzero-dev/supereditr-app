@@ -3,6 +3,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+node --test tests/versions.test.mjs
 [ -d ui/node_modules ] || npm --prefix ui ci
 # CI's Linux job sets REQUIRE_SHELLCHECK, so the scripts are checked on every change there.
 if command -v shellcheck > /dev/null; then
@@ -51,7 +52,7 @@ fi
 npm --prefix ui run check
 npm --prefix ui test
 npm --prefix ui run build
-node --test tests/omarchy/model.test.mjs tests/versions.test.mjs
+node --test tests/omarchy/model.test.mjs
 # The Windows smoke tests' lock, and the smoke script's use of it against a pretend Proxmox host and
 # test machine, where PowerShell is installed (on Windows; elsewhere they skip).
 tests/ui/windows/lock-test.sh

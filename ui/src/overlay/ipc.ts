@@ -32,7 +32,7 @@ export const ipc = {
   apply: (id: number, text: string, anyway = false) => invoke<string>("apply_text", { id, text, anyway }),
   checkProtectedTokens: (id: number, text: string) => invoke<string[]>("check_protected_tokens", { id, text }),
   dismiss: (id: number | null) => invoke("dismiss", { id }),
-  copy: (text: string) => invoke("copy_text", { text }),
+  copy: (text: string) => invoke<boolean>("copy_text", { text }),
   resize: (height: number) => invoke("resize_overlay", { height }),
   focus: () => invoke("focus_overlay"),
   /** The instruction box opened or closed: the panel takes keyboard focus only while it's open. */

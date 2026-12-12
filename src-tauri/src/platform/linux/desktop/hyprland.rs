@@ -14,6 +14,7 @@ use super::{Capabilities, Desktop, DesktopError, SetupCheck, Shortcut, Subscript
 use crate::platform::Rect;
 use async_trait::async_trait;
 use serde_json::Value;
+use socket2::{Domain, SockAddr, Socket, Type};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -212,9 +213,12 @@ fn request(commands: &Path, command: &str) -> Result<String, DesktopError> {
         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => DesktopError::Timeout,
         _ => DesktopError::Failed(format!("Hyprland’s socket: {error}")),
     };
-    let mut socket = UnixStream::connect(commands).map_err(failed)?;
-    socket.set_read_timeout(Some(REQUEST_LIMIT)).map_err(failed)?;
+    // Linux uses the send timeout even during connect when the listener's queue is full.
+    let socket = Socket::new(Domain::UNIX, Type::STREAM, None).map_err(failed)?;
     socket.set_write_timeout(Some(REQUEST_LIMIT)).map_err(failed)?;
+    socket.connect(&SockAddr::unix(commands).map_err(failed)?).map_err(failed)?;
+    let mut socket = UnixStream::from(socket);
+    socket.set_read_timeout(Some(REQUEST_LIMIT)).map_err(failed)?;
     socket.write_all(command.as_bytes()).map_err(failed)?;
     let started = Instant::now();
     let mut answer = Vec::new();
@@ -416,6 +420,27 @@ impl Desktop for HyprlandDesktop {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_command_socket_queue_times_out_before_sending() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("commands.sock");
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+        // Linux allows one queued connection with a backlog of zero. Never accept it.
+        listener.listen(0).unwrap();
+        let _queued = UnixStream::connect(&path).unwrap();
+
+        // A regression would hang in connect until the listener is dropped.
+        let (send, receive) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let _ = send.send(request(&path, "j/version"));
+        });
+        let result = receive.recv_timeout(Duration::from_secs(3));
+        drop(listener);
+        worker.join().unwrap();
+        assert!(matches!(result, Ok(Err(DesktopError::Timeout))));
+    }
 
     /// `hyprctl -j activewindow` on Omarchy 4.0.6's Hyprland 0.56.2, with SuperEditr's Settings in
     /// front.

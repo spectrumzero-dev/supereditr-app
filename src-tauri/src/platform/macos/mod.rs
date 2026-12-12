@@ -32,7 +32,8 @@ pub use keys::{
     take_escape_key, take_review_keys,
 };
 pub(in crate::platform) use log::log_dir;
-pub use replace::{copy_to_clipboard, replace};
+pub use pasteboard::copy_to_clipboard;
+pub use replace::replace;
 pub use settings_window::{SettingsWindow, own_bundle, system_settings_window};
 pub use watch::{
     mouse_button_down, mouse_location, pressed_on_window, selection_app_switched, start_app_switch_watcher,

@@ -20,6 +20,16 @@
   let notice = $state("");
   /** A suggestion the notice offers to copy: one that may or may not have gone into the app. */
   let noticeCopy = $state<string | null>(null);
+  let copyError = $state("");
+  let copyAttempt = 0;
+  let copying = $state(false);
+
+  function resetCopy() {
+    copyAttempt++;
+    copyError = "";
+    if (flash === "Copied") flash = "";
+  }
+
   let rejected = $state(new Set<number>());
   let focusedId = $state<number | null>(null);
   /** The panel takes the review keys: a review the user opened, or "use keyboard". */
@@ -68,6 +78,7 @@
   }
 
   function reset(next: SessionPayload) {
+    resetCopy();
     session = next;
     presetId = next.presetId;
     run = 0;
@@ -102,6 +113,7 @@
     presetId = id;
     // Numbered before asking, so the replaced run's late events are dropped from here on.
     run += 1;
+    resetCopy();
     review = emptyReview();
     rejected = new Set();
     focusedId = null;
@@ -116,6 +128,7 @@
   }
 
   function toggle(id: number) {
+    resetCopy();
     const next = new Set(rejected);
     next.has(id) ? next.delete(id) : next.add(id);
     rejected = next;
@@ -141,6 +154,7 @@
     }
     const text = result;
     const id = session.id;
+    resetCopy();
     const started = startReplacing(replacing, session);
     replacing = started.state;
     session = null;
@@ -180,16 +194,28 @@
 
   async function copy() {
     if (!panel.usable) return;
-    await ipc.copy(result);
-    showFlash("Copied", 1200);
+    if (await copyText(result)) showFlash("Copied", 1200);
   }
 
   async function copyNotice() {
-    if (noticeCopy !== null) await ipc.copy(noticeCopy);
-    close();
+    if (noticeCopy !== null && await copyText(noticeCopy)) close();
+  }
+
+  async function copyText(text: string) {
+    if (copying) return false;
+    copying = true;
+    const attempt = ++copyAttempt;
+    clearTimeout(flashTimer);
+    flash = "";
+    const copied = await ipc.copy(text).catch(() => false);
+    copying = false;
+    if (attempt !== copyAttempt) return false;
+    copyError = copied ? "" : "Couldn’t copy to the clipboard. Try again.";
+    return copied;
   }
 
   function close() {
+    resetCopy();
     ipc.dismiss(session?.id ?? null);
     session = null;
     notice = "";
@@ -288,6 +314,7 @@
       },
       engine: (id, preset, eventRun, event, fromEarlier) => onEngine(id, preset, eventRun, event, fromEarlier),
       status: (payload: StatusPayload) => {
+        resetCopy();
         session = null;
         notice = payload.message;
         noticeCopy = payload.copy ?? null;
@@ -319,7 +346,7 @@
         <p>{notice}</p>
         <div class="notice-actions">
           {#if noticeCopy !== null}
-            <button class="ghost" onclick={copyNotice}>Copy suggestion</button>
+            <button class="ghost" onclick={copyNotice} disabled={copying}>Copy suggestion</button>
           {:else}
             <button class="ghost" onclick={() => ipc.openSettings()}>Settings</button>
           {/if}
@@ -429,7 +456,7 @@
               {#if session.canApply}
                 <button class="key" class:waiting={panel.action === "working"} onclick={apply}><kbd>{words().applyKey}</kbd> replace</button>
               {:else}
-                <button class="key" class:waiting={panel.action === "working"} onclick={copy}><kbd>{words().copyKey}</kbd> copy</button>
+                <button class="key" class:waiting={panel.action === "working"} onclick={copy} disabled={copying}><kbd>{words().copyKey}</kbd> copy</button>
               {/if}
             </span>
           {/if}
@@ -443,6 +470,9 @@
       {#if flash}
         <div class="flash" role="status" transition:slide={{ duration: 180 }}>{flash}</div>
       {/if}
+    {/if}
+    {#if copyError}
+      <p class="error" role="alert">{copyError}</p>
     {/if}
   </section>
 </main>

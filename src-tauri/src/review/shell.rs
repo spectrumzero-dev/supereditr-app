@@ -94,7 +94,7 @@ pub(crate) trait Host: Engine + Sync {
         proofread: bool,
         run: Arc<QuickFix>,
     ) -> impl Future<Output = Result<ReplaceOutcome, String>> + Send;
-    fn copy_to_clipboard(&self, text: &str);
+    fn copy_to_clipboard(&self, text: String) -> impl Future<Output = bool> + Send;
     fn now(&self) -> Instant;
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
     /// Writes a line to the diagnostic log (`platform::trace`).
@@ -243,8 +243,8 @@ impl Host for Live<'_> {
         async move { replaced.await.map_err(|e| e.to_string()) }
     }
 
-    fn copy_to_clipboard(&self, text: &str) {
-        platform::copy_to_clipboard(text);
+    fn copy_to_clipboard(&self, text: String) -> impl Future<Output = bool> + Send {
+        platform::copy_suggestion(text)
     }
 
     fn now(&self) -> Instant {

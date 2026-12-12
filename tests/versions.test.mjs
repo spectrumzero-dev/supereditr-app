@@ -12,6 +12,16 @@ const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (path) => readFileSync(join(repo, path), "utf8").replaceAll("\r\n", "\n");
 const json = (path) => JSON.parse(read(path));
 
+test("Tauri's Rust crate, API and CLI share a major and minor version", () => {
+  const cargo = read("Cargo.lock").match(/^name = "tauri"\nversion = "(\d+\.\d+)\./m);
+  assert.ok(cargo, "Cargo.lock must contain tauri");
+  const { packages } = json("ui/package-lock.json");
+  for (const name of ["@tauri-apps/api", "@tauri-apps/cli"]) {
+    const version = packages[`node_modules/${name}`].version;
+    assert.ok(version.startsWith(`${cargo[1]}.`), `${name} ${version} must match tauri ${cargo[1]}.x. Update the crate, API and CLI together.`);
+  }
+});
+
 test("every version file names the app's version", () => {
   const cargo = read("Cargo.toml").match(/^\[workspace\.package\]\n(?:[^[\n].*\n)*?version = "([^"]+)"/m);
   assert.ok(cargo, "Cargo.toml's [workspace.package] has a version");

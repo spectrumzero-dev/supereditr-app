@@ -77,8 +77,7 @@ stage ui-check npm --prefix ui run check
 stage ui-tests npm --prefix ui test
 stage ui-build npm --prefix ui run build
 stage omarchy node --test tests/omarchy/model.test.mjs
-# The Windows smoke tests' lock, and the smoke script's use of it against a pretend Proxmox host and
-# test machine, where PowerShell is installed (on Windows; elsewhere they skip).
+# Real lock files need PowerShell. The rollback scenarios run on every platform.
 stage windows-lock tests/ui/windows/lock-test.sh
 stage windows-smoke-lock tests/ui/windows/smoke-lock-test.sh
 # How the Windows smoke tests wait, and that their scripts parse, where PowerShell is installed.

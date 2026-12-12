@@ -2,13 +2,10 @@
 # Runs scripts/ui-smoke-windows.sh against a pretend Proxmox host and test machine, to test how a run
 # holds the test machine's lock around rollbacks: a machine slow to start after a rollback, another
 # run taking the machine during one, the lock taken over or gone while the tests run, and a backup
-# holding the machine locked when it should roll back. Stand-ins for ssh and scp answer as the host
-# and the machine would; the machine's lock is a file in a temporary folder, changed by
-# tests/ui/windows/lock.ps1 run by this computer's PowerShell. Every wait is 50 times shorter. Runs where PowerShell is installed (Windows PowerShell or pwsh), so on
-# Windows by scripts/check.sh, and says it skipped otherwise.
+# holding the machine locked when it should roll back. Fake ssh handles lock ownership and snapshot
+# state here. lock-test.sh covers the real PowerShell file operations and concurrent writers.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-PS="$(command -v powershell || command -v pwsh)" || { echo "smoke-lock-test: no PowerShell here, skipped"; exit 0; }
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 failed=0
@@ -17,13 +14,6 @@ contains() { if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: '
 lacks() { if [[ "$2" != *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: '$2' contains '$3'"; failed=1; fi; }
 
 mkdir "$TMP/bin"
-export PS REAL_SLEEP
-REAL_SLEEP="$(command -v sleep)"
-# Every wait, 50 times shorter.
-cat > "$TMP/bin/sleep" << 'EOF'
-#!/usr/bin/env bash
-exec "$REAL_SLEEP" "$(awk -v s="$1" 'BEGIN { printf "%.2f", s / 50 }')"
-EOF
 # The host's task list, read by the script's Python: no backup and no console open.
 cat > "$TMP/bin/python3" << 'EOF'
 #!/usr/bin/env bash
@@ -51,21 +41,26 @@ cat > "$TMP/bin/ssh" << 'EOF'
 #!/usr/bin/env bash
 while [[ "$1" == -* ]]; do shift 2; done
 host="$1" cmd="$2" F="$FAKE"
-winpath() { if command -v cygpath > /dev/null; then cygpath -w "$1"; else printf '%s' "$1"; fi; }
 foreign() { printf 'feedc0de\t%s\t%s\t%s pid 7' "$(date +%s)" "$(date +%s)" "$1" > "$F/lock"; }
-count() { local n; n=$(($(cat "$F/$1" 2> /dev/null || echo 0) + 1)); echo "$n" > "$F/$1"; echo "$n"; }
+count() {
+  local n=0
+  [[ -f "$F/$1" ]] && read -r n < "$F/$1"
+  echo "$((n + 1))" > "$F/$1"
+  echo "$((n + 1))"
+}
 if [[ "$host" == pve ]]; then
   read -r _ action _ name _ <<< "$cmd"
   case "$cmd" in
-    "qm status "*) echo "status: $(cat "$F/status")" ;;
+    "qm status "*) echo "status: $(<"$F/status")" ;;
     "qm start "*)
-      [[ "$(cat "$F/status")" == stopped ]] || { echo "already running" >&2; exit 1; }
+      [[ "$(<"$F/status")" == stopped ]] || { echo "already running" >&2; exit 1; }
       echo running > "$F/status"
       echo "${FAKE_BOOT:-0}" > "$F/down"
       ;;
     "qm rollback "*)
       [[ "$(count requests)" == "${FAKE_BACKUP_AT:-}" ]] && echo "$FAKE_BACKUP" > "$F/backup"
-      left="$(cat "$F/backup" 2> /dev/null || echo 0)"
+      left=0
+      [[ -f "$F/backup" ]] && read -r left < "$F/backup"
       if ((left > 0)); then
         echo $((left - 1)) > "$F/backup"
         echo refused >> "$F/events"
@@ -95,23 +90,48 @@ if [[ "$host" == pve ]]; then
   esac
   exit 0
 fi
-left="$(cat "$F/down" 2> /dev/null || echo 0)"
+left=0
+[[ -f "$F/down" ]] && read -r left < "$F/down"
 if ((left > 0)); then echo $((left - 1)) > "$F/down"; exit 255; fi
-[[ "$(cat "$F/status")" == running ]] || exit 255
+[[ "$(<"$F/status")" == running ]] || exit 255
 case "$cmd" in
   *-EncodedCommand*)
     # Another run that took the lock during the rollback lets go after FAKE_INTRUDE requests.
     if [[ -f "$F/intrude" ]]; then
-      n=$(($(cat "$F/intrude") - 1))
+      read -r n < "$F/intrude"
+      n=$((n - 1))
       if ((n > 0)); then echo "$n" > "$F/intrude"; else rm -f "$F/intrude" "$F/lock"; fi
     fi
     script="$(printf '%s' "${cmd##* }" | base64 -d | iconv -f UTF-16LE -t UTF-8)"
-    [[ -f "$F/refusing" && "$script" == *"\$Action='refresh'"* ]] && echo refresh >> "$F/events"
-    old='C:\SmokeWin.lock' new="$(winpath "$F/lock")"
-    # The path appears once. Split around it: a replacement in ${script//...} treats quotes and
-    # backslashes differently from one bash version to the next.
-    script="${script%%"$old"*}$new${script#*"$old"}"
-    "$PS" -NoProfile -NonInteractive -EncodedCommand "$(printf '%s' "$script" | iconv -f UTF-8 -t UTF-16LE | base64 | tr -d '\n')"
+    # Read the four quoted inputs on lock_ps's first line. Only the token proves ownership.
+    IFS="'" read -r _ action _ path _ token _ holder _ <<< "$script"
+    [[ "$path" == 'C:\SmokeWin.lock' && -n "$token" && -n "$holder" ]] || exit 1
+    [[ -f "$F/refusing" && "$action" == refresh ]] && echo refresh >> "$F/events"
+    owner=""
+    if [[ -f "$F/lock" ]]; then
+      IFS=$'\t' read -r owner since seen name < "$F/lock"
+    fi
+    if [[ -n "$owner" && "$owner" != "$token" ]]; then
+      case "$action" in
+        take) reply=held ;;
+        refresh) reply=lost ;;
+        release) reply=not-mine ;;
+        *) exit 1 ;;
+      esac
+      printf '%s\t%s\t%s\t%s\n' "$reply" "$name" "$since" "$seen"
+    elif [[ "$action" == take ]]; then
+      printf '%s\t0\t0\t%s\n' "$token" "$holder" > "$F/lock"
+      echo taken
+    elif [[ -z "$owner" ]]; then
+      echo missing
+    elif [[ "$action" == refresh ]]; then
+      echo refreshed
+    elif [[ "$action" == release ]]; then
+      rm -f "$F/lock"
+      echo released
+    else
+      exit 1
+    fi
     ;;
   *admin.ps1\ state*)
     n="$(count states)"
@@ -141,11 +161,14 @@ smoke() {
   F="$TMP/$name"
   mkdir -p "$F/snap"
   echo running > "$F/status"
+  # Unsetting Bash's SECONDS turns it into an ordinary variable. Only waits advance it.
+  # Run the driver in a fresh shell so its exit trap still owns cleanup.
   env PATH="$TMP/bin:$PATH" FAKE="$F" SMOKE_WIN_LOCK_WAIT=60 SMOKE_WIN_LOCK_HOLDER=Rhyan ${env[@]+"${env[@]}"} \
+    bash -c 'unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1)); }; source "$0" "$@"' \
     "$ROOT/scripts/ui-smoke-windows.sh" --vm win --installer "$TMP/setup.exe" --desktop-user Rhyan \
     --proxmox pve --vmid 100 --out "$F/out" "$@" > "$F/said" 2>&1
   rc=$?
-  said="$(cat "$F/said")"
+  said="$(<"$F/said")"
   events="$(paste -sd ';' "$F/events" 2> /dev/null | sed 's/;/; /g')"
 }
 lock_left() { [[ -f "$F/lock" ]] && cut -f4 "$F/lock" | sed 's/ pid .*//'; }
@@ -210,11 +233,11 @@ check "a run whose opening rollback waits for a backup passes" "$rc" 0
 check "and runs the tests once it has rolled back" "$events" "refused; refresh; rollback clean; tests; rollback clean"
 
 # A backup that outlasts the wait: the run fails, naming the backup's lock.
-smoke backup-stays FAKE_BACKUP_AT=2 FAKE_BACKUP=1000 SMOKE_WIN_ROLLBACK_WAIT=2 -- --from-snapshot clean
+smoke backup-stays FAKE_BACKUP_AT=2 FAKE_BACKUP=1000 SMOKE_WIN_ROLLBACK_WAIT=120 -- --from-snapshot clean
 check "a run whose closing rollback a backup blocks too long fails" "$rc" 1
 contains "and names the backup's lock" "$said" "VM 100 is still locked by a backup"
 contains "and says the machine wasn't rolled back" "$said" "The rollback to clean failed"
-lacks "and never rolls back" "$events" "tests; rollback"
+check "and refreshes once per minute until the two-minute deadline" "$events" "rollback clean; tests; refused; refresh; refused; refresh; refused"
 
 # The lock gone while the run waits for a backup: the run stops there, without rolling back.
 smoke backup-gone FAKE_BACKUP_AT=2 FAKE_BACKUP=5 FAKE_BACKUP_TAKE=gone -- --from-snapshot clean

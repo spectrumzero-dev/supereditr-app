@@ -277,6 +277,37 @@ fn an_event_from_a_replaced_run_never_reaches_the_panel() {
     assert_eq!(fake.take(), [engine(id, 1, &done(), false)]);
 }
 
+#[test]
+fn a_late_answer_cannot_replace_the_result_of_a_fresh_run() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    let id = opened(&fake);
+    fake.controller().run(id, 1, proofread(), None, true);
+    send(&fake, 1, done());
+    send(&fake, 0, Event::Done(outcome(TEXT, "An older answer.")));
+    fake.controller().dismiss(None);
+    fake.take();
+
+    let reopened = opened_again(&fake);
+    assert_eq!(fake.take().last(), Some(&engine(reopened, 0, &done(), true)));
+}
+
+#[test]
+fn a_late_answer_for_another_selection_cannot_evict_the_current_result() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    let other = "Another selection.";
+    fake.controller().open(capture(other, false), false, None).unwrap();
+    opened(&fake);
+    send(&fake, 1, done());
+    send(&fake, 0, Event::Done(outcome(other, "Another answer.")));
+    fake.controller().dismiss(None);
+    fake.take();
+
+    let reopened = opened_again(&fake);
+    assert_eq!(fake.take().last(), Some(&engine(reopened, 0, &done(), true)));
+}
+
 // The review shortcut.
 
 #[test]

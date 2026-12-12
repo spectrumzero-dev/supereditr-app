@@ -330,6 +330,81 @@ pub fn empty_lines_shared(mut read: Rich) -> Rich {
 }
 
 #[cfg(test)]
+/// The smoke test's steps document (tests/ui/composers) in an editable div, as Edge's UI Automation
+/// reports it with all of it selected: the selection's text, and the elements. Each paragraph is a
+/// group; the empty paragraph holds a line break, which in the text is also the one line break
+/// between the paragraph before it and the list.
+pub fn edge_steps_document() -> (&'static str, Vec<Element>) {
+    const GROUP: i32 = 50026;
+    let styled = |text: &str, style: Style| Element {
+        control_type: TEXT,
+        content: Content::Text(Leaf { text: text.into(), offset: 0, style }),
+        ..Element::default()
+    };
+    let text = |text: &str| styled(text, Style::default());
+    let named = |control_type: i32, localized: &str, children: Vec<Element>| Element {
+        control_type,
+        localized: localized.into(),
+        content: Content::Children(children),
+        ..Element::default()
+    };
+    let group = |children: Vec<Element>| named(GROUP, "group", children);
+    let item = |marker: &str, children: Vec<Element>| {
+        named(LIST_ITEM, "list item", std::iter::once(text(marker)).chain(children).collect())
+    };
+    let code = Style { code: true, ..Style::default() };
+    let elements = vec![
+        Element {
+            heading: Some(3),
+            ..named(TEXT, "heading", vec![styled("Weekly notes", Style { bold: true, ..Style::default() })])
+        },
+        group(vec![
+            text("We fixed teh "),
+            named(TEXT, "strong", vec![styled("bold", Style { bold: true, ..Style::default() })]),
+            text(" and "),
+            named(TEXT, "emphasis", vec![styled("italic", Style { italic: true, ..Style::default() })]),
+            text(" text and the "),
+            Element { href: Some("https://example.com/notes".into()), ..named(HYPERLINK, "link", vec![text("notes")]) },
+            text(" with "),
+            named(TEXT, "code", vec![styled("make teh", code)]),
+            text(" too."),
+        ]),
+        group(vec![text("\n")]),
+        named(
+            LIST,
+            "list",
+            vec![
+                item("• ", vec![group(vec![text("Apples")])]),
+                item(
+                    "• ",
+                    vec![
+                        group(vec![text("Pears")]),
+                        named(LIST, "list", vec![item("◦ ", vec![group(vec![text("Ripe ones")])])]),
+                    ],
+                ),
+                item("• ", vec![group(vec![text("Plums")])]),
+            ],
+        ),
+        named(
+            LIST,
+            "list",
+            vec![
+                item("1. ", vec![group(vec![text("First step")])]),
+                item("2. ", vec![group(vec![text("Secend step")])]),
+            ],
+        ),
+        named(GROUP, "blockquote", vec![group(vec![text("Quoted line with realy good news for teh team.")])]),
+        group(vec![named(TEXT, "code", vec![styled("let teh = 1;", code)])]),
+        group(vec![text("Line one"), text("\n"), text("Line two after a break.")]),
+        group(vec![text("See you you soon.")]),
+    ];
+    let selected = "Weekly notes\nWe fixed teh bold and italic text and the notes with make teh too.\n• Apples\n• Pears\n\
+                    ◦ Ripe ones\n• Plums\n1. First step\n2. Secend step\nQuoted line with realy good news for teh team.\n\
+                    let teh = 1;\nLine one\nLine two after a break.\nSee you you soon.";
+    (selected, elements)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use supereditr_core::rich::Kind;
@@ -468,7 +543,7 @@ mod tests {
 
     #[test]
     fn an_empty_paragraph_reads_as_edge_reads_it_and_stays_in_the_html() {
-        let (selected, elements) = super::super::testing::edge_steps_document();
+        let (selected, elements) = edge_steps_document();
         // Put together line by line, the empty paragraph is a line of its own; Edge's text holds
         // only its line break.
         assert!(rich_of(&elements).text.contains("too.\n\n• Apples"));
@@ -515,7 +590,7 @@ mod tests {
 
     #[test]
     fn elements_that_dont_read_as_the_selection_say_whether_they_hold_formatting() {
-        let (selected, elements) = super::super::testing::edge_steps_document();
+        let (selected, elements) = edge_steps_document();
         assert!(matches!(read(selected, &elements), (Some(_), false)));
         assert!(matches!(read(&selected.replace("Plums", "Plum"), &elements), (None, true)));
         let plain = vec![paragraph(vec![leaf("Their going")]), paragraph(vec![leaf("See you.")])];

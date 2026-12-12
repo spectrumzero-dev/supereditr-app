@@ -2,6 +2,12 @@
 
 SuperEditr's tests come in layers, from pure functions to the app driving real apps on a real desktop. The lower layers run in seconds on any machine; the top one needs a desktop of its own and is slow.
 
+## Reading check timings
+
+`./scripts/check.sh` writes one wall time per stage to stderr, for example `check ui-tests 4.312s`. A failure also reports elapsed seconds since the script started and the command’s exit status. A successful run ends with the total time. A skipped platform script can return almost immediately, so read its skip message too.
+
+Compare a focused test with a second full run after the same edit and with dependencies installed. For CI, compare the time from the first job starting to the last finishing with the sum of individual job durations. The latter counts overlapping work and differs from billed minutes. Compare desktop smoke sections separately because they include real application and window waits.
+
 ## The rule
 
 Put each check at the lowest layer that can catch the bug. Add a live UI (smoke) check only for something the user sees that no lower layer can prove: how real apps behave, operating-system permissions, windows and focus, and what a paste actually does.

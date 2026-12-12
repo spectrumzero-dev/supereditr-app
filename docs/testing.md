@@ -49,6 +49,12 @@ A notification on screen takes the foreground when the window in front closes, a
 
 A browser with a fresh profile builds its accessibility tree when a client first asks, and its first answers can take seconds. A browser busy with the page, as after a paste, can answer as slowly. Before each field's review the driver asks for the focused field until an answer takes under 250 ms, up to nine times, and notes the answers when it asked more than once.
 
+## Testing Windows smoke rollback and locking
+
+Run `tests/ui/windows/smoke-lock-test.sh` on any platform to check when the Windows smoke script may roll back a machine. It runs the driver against fake SSH and file-copy commands. The fake host keeps the lock with each snapshot and replies to lock requests by owner token. A simulated clock advances on each sleep, including the one-minute waits between backup retries.
+
+Run `tests/ui/windows/lock-test.sh` with PowerShell installed to exercise the actual lock file, stale takeover, ownership and two eight-process races. Only the controller’s polling clock is simulated. Both suites run through `scripts/check.sh`, which reports their times separately.
+
 ## How the Windows smoke tests wait
 
 A check fails because SuperEditr did the wrong thing or stopped making progress, never because the test machine is slow. Every wait that decides a check goes through `Wait-Until` in `tests/ui/windows/waits.ps1`. It has a usual time, and goes on past it, for two minutes at most, while SuperEditr (or the app the wait is about) is running and hasn't crashed. Once a run is 25 minutes old its waits end at their usual times, so a build that fails everything still finishes.

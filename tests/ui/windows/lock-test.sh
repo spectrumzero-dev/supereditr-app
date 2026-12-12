@@ -19,13 +19,19 @@ say() { printf '%s\n' "$*" >&2; }
 # connections after `down N` (a machine still starting).
 vm() {
   [[ "${UNREACHABLE:-0}" == 1 ]] && return 255
-  local left
-  left="$(cat "$TMP/down" 2> /dev/null || echo 0)"
+  local left=0
+  [[ -f "$TMP/down" ]] && read -r left < "$TMP/down"
   ((left > 0)) && { echo $((left - 1)) > "$TMP/down"; return 255; }
   "$PS" -NoProfile -NonInteractive -EncodedCommand "${1##* }" | tr -d '\r'
 }
 # shellcheck source=tests/ui/windows/lock.sh
 source "$HERE/lock.sh"
+# Unsetting SECONDS removes Bash's real clock. Polling advances both the wait
+# deadline and the timestamps sent to PowerShell without sleeping.
+unset SECONDS
+SECONDS=0
+sleep() { SECONDS=$((SECONDS + $1)); }
+lock_now() { echo $((1700000000 + SECONDS)); }
 LOCK_POLL=1
 lockfile() { local p="$TMP/$1.lock"; command -v cygpath > /dev/null && p="$(cygpath -w "$p")"; printf '%s' "$p"; }
 # run HOLDER COMMAND...: runs the commands as another run, in a subshell with its own token.
@@ -51,20 +57,26 @@ check "a missing lock's release" "$(lock_ps release)" missing
 LOCK_PATH="$(lockfile wait)"
 run "Brynlee at QuillPoint" lock_ps take > /dev/null
 start=$SECONDS
-out="$(LOCK_WAIT=3 lock_wait 2>&1)"
+LOCK_WAIT=3 lock_wait 2> "$TMP/said"
 rc=$?
+out="$(<"$TMP/said")"
 check "waiting on a held lock fails" "$rc" 1
 contains "and names the holder" "$out" "still in use by Brynlee at QuillPoint, who took it 0 min ago"
-check "after the wait" "$((SECONDS - start >= 3))" 1
+check "at the three-second deadline" "$((SECONDS - start))" 3
 
 # A waiter gets the lock once its holder releases it.
 LOCK_PATH="$(lockfile handover)"
-hold_then_release() { lock_ps take > /dev/null; sleep 3; lock_ps release > /dev/null; }
-run Kyndal hold_then_release &
-for _ in $(seq 200); do [[ -f "$TMP/handover.lock" ]] && break; sleep 0.1; done
-out="$(LOCK_WAIT=20 lock_wait 2>&1)"
+# Release with the other owner's token on the first poll. Keep this sleep override
+# local to the waiter. The races below still run eight real processes at once.
+LOCK_TOKEN=feedc0de LOCK_HOLDER=Kyndal lock_ps take > /dev/null
+out="$(
+  sleep() {
+    SECONDS=$((SECONDS + $1))
+    LOCK_TOKEN=feedc0de lock_ps release > /dev/null
+  }
+  LOCK_WAIT=20 lock_wait 2>&1
+)"
 rc=$?
-wait
 check "a waiter takes the lock once it's released" "$rc" 0
 contains "and said whom it waited for" "$out" "Waiting for the test machine: in use by Kyndal"
 check "and holds it" "$(lock_ps refresh)" refreshed
@@ -72,7 +84,7 @@ check "and holds it" "$(lock_ps refresh)" refreshed
 # A lock its holder stopped marking is taken over, and that is said.
 LOCK_PATH="$(lockfile stale)"
 # take_at AGE: takes the lock as if AGE seconds ago.
-take_at() { AGE=$1; lock_now() { echo $(($(date +%s) - AGE)); }; lock_ps take; }
+take_at() { SECONDS=$((SECONDS - $1)); lock_ps take; }
 run Rhyan take_at 1000 > /dev/null
 check "a stale lock isn't taken over early" "$(LOCK_STALE=2000 lock_ps take | cut -f1)" held
 out="$(LOCK_STALE=900 lock_wait 2>&1)"
@@ -92,7 +104,7 @@ rm -f "$TMP/gone.lock"
 LOCK_HELD=1
 lock_refresh 2> "$TMP/said"
 check "a refresh that finds the lock gone fails" "$?" 1
-contains "and says so" "$(cat "$TMP/said")" "This run's lock is gone from the test machine"
+contains "and says so" "$(<"$TMP/said")" "This run's lock is gone from the test machine"
 check "and the run no longer holds it" "$LOCK_HELD" 0
 check "and nothing put it back" "$([[ -f "$TMP/gone.lock" ]] && echo there)" ""
 
@@ -130,9 +142,10 @@ contains "and says so" "$out" "Couldn't reach the test machine to take its lock 
 # waiting as if another run held it.
 LOCK_PATH="$(lockfile no-such-folder/x)"
 start=$SECONDS
-out="$(LOCK_WAIT=60 lock_wait 2>&1)"
+LOCK_WAIT=60 lock_wait 2> "$TMP/said"
 check "a lock file that can't be created fails the wait" "$?" 1
-check "at once" "$((SECONDS - start < 30))" 1
+out="$(<"$TMP/said")"
+check "without polling" "$((SECONDS - start))" 0
 contains "and says why" "$out" "couldn't create its lock file"
 
 # A lock file whose writer stopped before writing to it.

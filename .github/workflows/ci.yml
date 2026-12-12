@@ -120,6 +120,7 @@ jobs:
           save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Run platform checks
         env:
+          OVERLAP_SMOKE_LOCK: '1'
           NOTICES_CHECKED_SEPARATELY: '1'
         run: ./scripts/check.sh
 

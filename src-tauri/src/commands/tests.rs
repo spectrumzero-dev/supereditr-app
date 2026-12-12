@@ -138,11 +138,18 @@ fn switching_back_to_the_built_in_ai_shows_its_status() {
 }
 
 #[test]
+fn changing_only_the_dialect_rebuilds_the_offline_checker() {
+    let old = Config::default();
+    let new = Config { dialect: "British English".into(), ..old.clone() };
+    assert_eq!(settings_effects(&old, &new), SettingsEffects { prepare_checker: true, ..Default::default() });
+}
+
+#[test]
 fn a_changed_word_list_rebuilds_the_offline_checker() {
     let old = Config::default();
     let mut new = old.clone();
     new.words.push("Brynlee".into());
-    assert_eq!(settings_effects(&old, &new), SettingsEffects { prepare_words: true, ..Default::default() });
+    assert_eq!(settings_effects(&old, &new), SettingsEffects { prepare_checker: true, ..Default::default() });
 }
 
 #[test]
@@ -191,7 +198,7 @@ fn a_save_reports_what_changed_since_the_settings_in_use() {
     config.words.push("Rhyan".into());
     let (saved_at, effects) = save_from_settings(&state, config, Some(revision)).unwrap().unwrap();
     assert_eq!(saved_at, revision + 1);
-    assert_eq!(effects, SettingsEffects { prepare_words: true, ..Default::default() });
+    assert_eq!(effects, SettingsEffects { prepare_checker: true, ..Default::default() });
     assert_eq!(state.config().words, ["Rhyan"]);
 }
 

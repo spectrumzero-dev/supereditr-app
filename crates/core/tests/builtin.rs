@@ -58,7 +58,7 @@ fn done_source(events: &[Event]) -> String {
 async fn apple_intelligence_is_the_default_and_the_backup() {
     // SAFETY: the only test in this binary, so nothing reads the environment concurrently.
     unsafe { std::env::set_var("SUPEREDITR_FM_HELPER", mock_helper()) };
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
 
     let events = review(&engine, None).await;
     assert_eq!(done_source(&events), "Apple Intelligence", "no AI chosen: the built-in one reviews");

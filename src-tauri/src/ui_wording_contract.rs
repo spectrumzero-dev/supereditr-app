@@ -59,13 +59,6 @@ fn made(id: &str) -> String {
         "unconfirmed" => PlatformError::Unverified.to_string(),
         "stale" => PlatformError::Stale.to_string(),
         "password-field" => PlatformError::SecureField.to_string(),
-        // Built from pieces, so no complete token is in the source.
-        "secret" => supereditr_core::sensitive::find(&format!(
-            "Deploy with {}{} before Friday.",
-            "ghp_", "Ab3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF2hJ4"
-        ))
-        .expect("the token is found")
-        .message(),
         "not-responding" => crate::platform::log_lines::not_responding("RacePad").to_string(),
         "panel-title" => window_title("overlay"),
         "settings-title" => window_title("settings"),

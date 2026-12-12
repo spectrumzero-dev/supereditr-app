@@ -93,14 +93,22 @@ describe("the review panel", () => {
     await engine("proofread", 0, { type: "partial", view: fixes, firstTokenMs: 300, source: "claude-haiku-5-5" });
     expect(spinner()).not.toBeNull();
     expect(screen.getByText("claude-haiku-5-5…")).toBeTruthy();
-  });
+    expect(replaceKey()).toBeNull();
 
-  it("offers the replace key once the result is in", async () => {
-    await openReview();
     await engine("proofread", 0, done(fixes));
     expect(spinner()).toBeNull();
     expect(replaceKey()).not.toBeNull();
     expect(screen.getByText("1 change")).toBeTruthy();
+  });
+
+  it("shows a refusal without offering to apply or copy the selection", async () => {
+    await openReview();
+    const message = "This text has what looks like a GitHub token, so SuperEditr didn’t check it or send it anywhere.";
+    await act(() => app.handlers!.status({ id: 8, kind: "notice", message }));
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(screen.queryByText(session.text)).toBeNull();
+    expect(replaceKey()).toBeNull();
+    expect(screen.queryByRole("button", { name: /copy/i })).toBeNull();
   });
 
   it("reports a failed copy and lets the author copy the same fix again", async () => {

@@ -20,11 +20,18 @@ cat > "$TMP/bin/python3" << 'EOF'
 cat > /dev/null
 echo 0
 EOF
-# Copies nothing, but fetching the results brings back one passed check.
+# Fetch one passed check and, when requested, a Windows capture log.
 cat > "$TMP/bin/scp" << 'EOF'
 #!/usr/bin/env bash
 dest="${*: -1}"
-[[ "$dest" == */vm ]] && mkdir -p "$dest" && printf 'case\tPASS\tcheck\t0\t\n' > "$dest/results.tsv"
+if [[ "$dest" == */vm ]]; then
+  mkdir -p "$dest"
+  printf 'case\tPASS\tcheck\t0\t\n' > "$dest/results.tsv"
+  if [[ -n "$FAKE_TIMING" ]]; then
+    printf '%s\r\n' "$FAKE_TIMING" "${FAKE_TIMING/owner=other/owner=QuillPoint}" \
+      "${FAKE_TIMING/format=13/format=QuillPoint}" "$FAKE_TIMING extra" 'unrelated capture line' > "$dest/capture.log"
+  fi
+fi
 exit 0
 EOF
 # ssh [-o OPTION | -i FILE]... HOST COMMAND, as the host "pve" or the test machine "win". $FAKE holds
@@ -173,7 +180,11 @@ smoke() {
 }
 lock_left() { [[ -f "$F/lock" ]] && cut -f4 "$F/lock" | sed 's/ pid .*//'; }
 
-smoke plain -- --from-snapshot clean
+# The job log keeps only bounded clipboard timings from the Windows capture log.
+timing='123.456 clipboard timeout: owner=other format=13 opened_ms=2 reading_ms=- waited_ms=500 stop_ms=4'
+smoke plain FAKE_TIMING="$timing" -- --from-snapshot clean
+check "one complete timing survives Windows line endings" "$(grep 'clipboard timeout:' "$F/said")" "$timing"
+lacks "and unrelated capture lines stay private" "$said" "unrelated capture line"
 check "a run from a snapshot passes" "$rc" 0
 check "and rolls back before and after the tests" "$events" "rollback clean; tests; rollback clean"
 check "and leaves no lock" "$(lock_left)" ""

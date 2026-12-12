@@ -894,6 +894,23 @@ mod tests {
     }
 
     #[test]
+    fn copy_only_diagnostics_explain_the_source_without_selected_text() {
+        for (world, reason) in [
+            (notes().not_settable(), "focused value settable: no"),
+            (notes().hiding_its_selection(), "copied text has no field"),
+        ] {
+            let clipboard = world.clipboard_text();
+            let read = world.read_by_shortcut().unwrap();
+            assert!(!read.capture.editable);
+            let (app, pid) = world.focused_app().unwrap();
+            let diagnostic = why_copy_only(&world, &app, &read, pid);
+            assert!(diagnostic.contains(reason), "{diagnostic}");
+            assert!(!diagnostic.contains(&read.capture.text));
+            assert!(!diagnostic.contains(&clipboard));
+        }
+    }
+
+    #[test]
     fn a_copy_fallback_reads_the_copied_text_and_puts_the_clipboard_back() {
         let world = notes().hiding_its_selection();
         let read = world.read_by_shortcut().unwrap();

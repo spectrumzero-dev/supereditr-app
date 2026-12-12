@@ -1,6 +1,7 @@
 <script lang="ts">
   // One choice of AI. Choosing one opens its setup; it becomes the one in use only once it
   // passes a check (key saved, server answers), so a misconfigured AI never takes over reviews.
+  import { subscriptions } from "../lib/subscriptions";
   import { onMount } from "svelte";
   import type { BuiltinAi, Candidate, CheckCode, Config, ProviderCheck, ProviderKind, ProviderProfile } from "../lib/types";
   import { watchBuiltinAi } from "./builtin";
@@ -346,15 +347,12 @@
   }
 
   onMount(() => {
-    let stop: (() => void) | undefined;
-    let mounted = true;
-    api
-      .on("settings:pull", ({ requestId, progress }) => {
-        if (requestId !== pullRequest || !pulling) return;
-        const { status, completed, total } = progress;
-        pulling = { ...pulling, status, pct: total ? Math.round((completed / total) * 100) : pulling.pct };
-      })
-      .then((s) => { if (mounted) stop = s; else s(); });
+    const { listen, close } = subscriptions(api.on);
+    listen("settings:pull", ({ requestId, progress }) => {
+      if (requestId !== pullRequest || !pulling) return;
+      const { status, completed, total } = progress;
+      pulling = { ...pulling, status, pct: total ? Math.round((completed / total) * 100) : pulling.pct };
+    });
     const unwatch = watchBuiltinAi(api.builtinAi, (b) => (builtin = b));
     // Catch a key that stopped working or a server that's down before the next review does.
     for (const k of kinds) {
@@ -372,8 +370,7 @@
       }, 300);
     }
     return () => {
-      mounted = false;
-      stop?.();
+      close();
       unwatch();
       clearTimeout(startScan);
     };

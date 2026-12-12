@@ -2,6 +2,7 @@
   // "Try it now": the real suggestion panel, opened over this box the way it opens over text in any
   // app. ⌘E E here is caught by SuperEditr's shortcut watcher, which reports it as
   // `settings:review-shortcut`; applying sends the text back as `settings:playground-apply`.
+  import { subscriptions } from "../lib/subscriptions";
   import { onMount } from "svelte";
   import { keycaps } from "../lib/accelerator";
   import type { Config } from "../lib/types";
@@ -32,18 +33,16 @@
   }
 
   onMount(() => {
-    const stops: (() => void)[] = [];
-    api.on("settings:review-shortcut", () => document.activeElement === box && review()).then((s) => stops.push(s));
-    api
-      .on("settings:playground-apply", (revised) => {
-        if (text !== reviewed) {
-          notice = "The text changed while it was being reviewed. Review it again.";
-          return;
-        }
-        text = text.slice(0, range[0]) + revised + text.slice(range[1]);
-      })
-      .then((s) => stops.push(s));
-    return () => stops.forEach((stop) => stop());
+    const { listen, close } = subscriptions(api.on);
+    listen("settings:review-shortcut", () => document.activeElement === box && review());
+    listen("settings:playground-apply", (revised) => {
+      if (text !== reviewed) {
+        notice = "The text changed while it was being reviewed. Review it again.";
+        return;
+      }
+      text = text.slice(0, range[0]) + revised + text.slice(range[1]);
+    });
+    return close;
   });
 </script>
 

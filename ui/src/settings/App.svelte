@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { subscriptions } from "../lib/subscriptions";
   import { onMount } from "svelte";
   import type { Config, SettingsPayload } from "../lib/types";
   import Dictionary from "./Dictionary.svelte";
@@ -192,21 +193,19 @@
     reload().then(() => {
       if (payload?.config.onboarded) section = "models";
     });
-    let stop: (() => void) | undefined;
-    api.on("settings:section", (s) => {
+    const { listen, close } = subscriptions(api.on);
+    listen("settings:section", (s) => {
       if (s === "privacy") section = payload?.config.onboarded ? "privacy" : "welcome";
       else if (nav.some((n) => n.id === s)) section = s as Section;
       reload();
-    }).then((s) => (stop = s));
+    });
     // A word added from the panel ("Always keep").
-    let stopReload: (() => void) | undefined;
-    api.on("settings:reload", () => reload()).then((s) => (stopReload = s));
+    listen("settings:reload", () => reload());
     const refresh = () => reload();
     window.addEventListener("focus", refresh);
     return () => {
       clearTimeout(timer);
-      stop?.();
-      stopReload?.();
+      close();
       window.removeEventListener("focus", refresh);
     };
   });

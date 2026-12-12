@@ -1,3 +1,4 @@
+import { subscriptions } from "../lib/subscriptions";
 import type { Command, EventName, EventPayloads } from "../lib/ipc-names";
 import type { EngineEvent, PanelKeyPayload, SessionPayload, StatusPayload } from "../lib/types";
 import type { RunRequest } from "./review";
@@ -44,18 +45,18 @@ export const ipc = {
   hideTips: () => invoke("hide_tips"),
   listen(handlers: Handlers): () => void {
     if (!inTauri) return demo.listen(handlers);
-    const stops: Array<() => void> = [];
-    import("@tauri-apps/api/event").then(({ listen: tauriListen }) => {
-      const listen = <E extends EventName>(event: E, handler: (payload: EventPayloads[E]) => void) =>
-        tauriListen<EventPayloads[E]>(event, (e) => handler(e.payload)).then((u) => stops.push(u));
-      listen("overlay:session", (payload) => handlers.session(payload));
-      listen("overlay:engine", (p) => handlers.engine(p.id, p.presetId, p.run, p.event, p.remembered));
-      listen("overlay:status", (payload) => handlers.status(payload));
-      listen("overlay:focus", () => handlers.focus());
-      listen("overlay:command", (command) => handlers.command(command));
-      listen("overlay:key", (key) => handlers.key(key));
-      listen("overlay:replace-anyway", (id) => handlers.anyway(id));
+    const events = import("@tauri-apps/api/event");
+    const { listen, close } = subscriptions(async <E extends EventName>(event: E, handler: (payload: EventPayloads[E]) => void) => {
+      const tauri = await events;
+      return tauri.listen<EventPayloads[E]>(event, (e) => handler(e.payload));
     });
-    return () => stops.forEach((stop) => stop());
+    listen("overlay:session", (payload) => handlers.session(payload));
+    listen("overlay:engine", (p) => handlers.engine(p.id, p.presetId, p.run, p.event, p.remembered));
+    listen("overlay:status", (payload) => handlers.status(payload));
+    listen("overlay:focus", () => handlers.focus());
+    listen("overlay:command", (command) => handlers.command(command));
+    listen("overlay:key", (key) => handlers.key(key));
+    listen("overlay:replace-anyway", (id) => handlers.anyway(id));
+    return close;
   },
 };

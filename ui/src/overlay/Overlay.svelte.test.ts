@@ -165,6 +165,23 @@ describe("the review panel", () => {
     expect(ipc.dismiss).toHaveBeenCalledOnce();
   });
 
+  it.each([true, false])("keeps late dictionary feedback out of the next session (saved %s)", async (saved) => {
+    await openReview();
+    const offer = { ...done(fixes), kept: [0], learnable: ["brynlee"] };
+    await engine("proofread", 0, offer);
+    let finish!: () => void;
+    vi.mocked(ipc.addWord).mockReturnValueOnce(new Promise<boolean>((resolve, reject) => {
+      finish = () => saved ? resolve(true) : reject(new Error());
+    }));
+    await fireEvent.click(screen.getByRole("button", { name: /Always keep/ }));
+    expect(ipc.addWord).toHaveBeenCalledWith("brynlee");
+    await act(() => app.handlers!.session({ ...session, id: 8 }));
+    await act(() => app.handlers!.engine(8, "proofread", 0, offer, false));
+    await act(() => finish());
+    expect(screen.getByRole("button", { name: /Always keep/ })).toBeTruthy();
+    expect(screen.queryByText(/Added “brynlee”|Couldn’t save “brynlee”/)).toBeNull();
+  });
+
   it("offers no replace key when there is nothing to fix", async () => {
     await openReview();
     await engine("proofread", 0, done({ segments: [{ type: "equal", text: session.text }], pending: "", changeCount: 0 }));

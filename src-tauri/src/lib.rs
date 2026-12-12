@@ -427,6 +427,21 @@ fn watch_webview(app: &AppHandle, window: &tauri::WebviewWindow) {
     });
 }
 
+#[cfg(any(windows, test))]
+struct Remakes(Vec<(String, std::time::Instant)>);
+
+#[cfg(any(windows, test))]
+impl Remakes {
+    fn allow(&mut self, label: &str, now: std::time::Instant) -> bool {
+        self.0.retain(|(_, at)| now.duration_since(*at) < std::time::Duration::from_secs(600));
+        if self.0.iter().filter(|(window, _)| window == label).count() >= 3 {
+            return false;
+        }
+        self.0.push((label.to_owned(), now));
+        true
+    }
+}
+
 /// Makes a window again from its configuration, on a thread of its own: the old one is destroyed
 /// first, and its label is free only once the main thread has done that. A window that keeps failing
 /// is made again at most a few times in ten minutes, so a broken WebView2 doesn't make SuperEditr
@@ -434,14 +449,9 @@ fn watch_webview(app: &AppHandle, window: &tauri::WebviewWindow) {
 #[cfg(windows)]
 fn remake_window(app: &AppHandle, label: &str) {
     use std::time::{Duration, Instant};
-    static REMADE: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
-    {
-        let mut remade = REMADE.lock().unwrap_or_else(|p| p.into_inner());
-        remade.retain(|(_, at)| at.elapsed() < Duration::from_secs(600));
-        if remade.iter().filter(|(l, _)| l == label).count() >= 3 {
-            return platform::trace(format_args!("webview: not making the {label} window again: it keeps failing"));
-        }
-        remade.push((label.to_string(), Instant::now()));
+    static REMADE: std::sync::Mutex<Remakes> = std::sync::Mutex::new(Remakes(Vec::new()));
+    if !REMADE.lock().unwrap_or_else(|p| p.into_inner()).allow(label, Instant::now()) {
+        return platform::trace(format_args!("webview: not making the {label} window again: it keeps failing"));
     }
     let Some(config) = app.config().app.windows.iter().find(|w| w.label == label).cloned() else { return };
     let (app, label) = (app.clone(), label.to_string());
@@ -744,6 +754,21 @@ pub fn run() {
 mod tests {
     use super::{OLD_IDENTIFIER, copy_old_settings};
     use crate::platform::lasting_app_path;
+
+    #[test]
+    fn each_window_can_be_remade_three_times_in_a_rolling_ten_minutes() {
+        let mut remakes = super::Remakes(Vec::new());
+        let start = std::time::Instant::now();
+        let at = |seconds| start + std::time::Duration::from_secs(seconds);
+        for second in [0, 10, 20] {
+            assert!(remakes.allow("overlay", at(second)));
+        }
+        assert!(!remakes.allow("overlay", at(599)));
+        assert!(remakes.allow("settings", at(599)));
+        assert!(remakes.allow("overlay", at(600)));
+        assert!(!remakes.allow("overlay", at(609)));
+        assert!(remakes.allow("overlay", at(610)));
+    }
 
     #[test]
     fn an_update_keeps_the_settings_from_the_old_folder() {

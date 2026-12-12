@@ -311,8 +311,12 @@ impl ReplaceMode<'_> {
 
     /// Check on the worker, where a newer review can have arrived while this write was queued.
     pub fn check(self) -> Result<(), PlatformError> {
+        self.check_at(Instant::now())
+    }
+
+    fn check_at(self, now: Instant) -> Result<(), PlatformError> {
         if let Self::QuickFix(run) = self
-            && (run.is_cancelled() || run.expired())
+            && (run.is_cancelled() || run.expired_at(now))
         {
             return Err(PlatformError::Cancelled);
         }
@@ -349,8 +353,8 @@ impl QuickFix {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    pub fn expired(&self) -> bool {
-        Instant::now() >= self.deadline
+    pub fn expired_at(&self, now: Instant) -> bool {
+        now >= self.deadline
     }
 
     pub async fn cancelled(&self) {
@@ -400,6 +404,19 @@ impl From<Result<ReplaceMethod, PlatformError>> for ReplaceOutcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_quick_fixes_expire_at_the_deadline_or_on_cancellation() {
+        let deadline = Instant::now();
+        let before = deadline - std::time::Duration::from_nanos(1);
+        let run = QuickFix::new(deadline);
+        let queued = ReplaceMode::QuickFix(&run);
+        assert!(queued.check_at(before).is_ok());
+        assert!(matches!(queued.check_at(deadline), Err(PlatformError::Cancelled)));
+        run.cancel();
+        assert!(matches!(queued.check_at(before), Err(PlatformError::Cancelled)));
+        assert!(ReplaceMode::Apply.check_at(deadline).is_ok());
+    }
 
     #[test]
     fn a_lock_poisoned_by_a_panic_is_still_usable() {

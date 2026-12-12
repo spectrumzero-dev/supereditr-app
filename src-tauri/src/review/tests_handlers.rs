@@ -294,14 +294,14 @@ impl Host for Fake<'_> {
         proofread: bool,
         run: Arc<crate::platform::QuickFix>,
     ) -> impl Future<Output = Result<ReplaceOutcome, String>> + Send {
-        if run.is_cancelled() || run.expired() {
+        if run.is_cancelled() || run.expired_at(self.now()) {
             return std::future::ready(Ok(ReplaceOutcome::Cancelled));
         }
         self.record(Replace { text, proofread });
         std::future::ready(self.replaced.lock().unwrap().take().unwrap_or(Ok(ReplaceOutcome::Applied)))
     }
     fn now(&self) -> Instant {
-        Instant::now() + *self.ahead.lock().unwrap()
+        tokio::time::Instant::now().into_std() + *self.ahead.lock().unwrap()
     }
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send {
         self.record(Sleep(duration));

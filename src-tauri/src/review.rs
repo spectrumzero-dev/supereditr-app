@@ -384,7 +384,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         let replaced = {
             let mut review = state.review.lock().unwrap();
             if let Some(run) = quick_fix {
-                if run.is_cancelled() || run.expired() {
+                if run.is_cancelled() || run.expired_at(self.host.now()) {
                     return Err(AutoOutcome::Superseded);
                 }
             } else if !auto {
@@ -654,20 +654,15 @@ pub fn quick_fix(app: &AppHandle) {
 impl<S: Shell, H: Host> Controller<'_, S, H> {
     #[cfg(test)]
     async fn quick_fix(&self) {
-        self.quick_fix_with_timeout(QUICK_FIX_TIMEOUT).await;
-    }
-
-    #[cfg(test)]
-    async fn quick_fix_with_timeout(&self, timeout: Duration) {
-        self.execute_quick_fix(self.reserve_quick_fix(timeout)).await;
+        self.execute_quick_fix(self.reserve_quick_fix(QUICK_FIX_TIMEOUT)).await;
     }
 
     fn reserve_quick_fix(&self, timeout: Duration) -> Arc<platform::QuickFix> {
-        self.state.review.lock().unwrap().start_quick_fix(std::time::Instant::now() + timeout)
+        self.state.review.lock().unwrap().start_quick_fix(self.host.now() + timeout)
     }
 
     async fn execute_quick_fix(&self, run: Arc<platform::QuickFix>) {
-        if run.expired() {
+        if run.expired_at(self.host.now()) {
             self.quick_fix_timed_out(&run);
         } else if !run.is_cancelled() {
             self.run_quick_fix(&run).await;
@@ -745,7 +740,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         if run.is_cancelled() {
             return;
         }
-        if run.expired() {
+        if run.expired_at(self.host.now()) {
             return self.quick_fix_timed_out(run);
         }
         if !outcome.changed_tokens.is_empty() {

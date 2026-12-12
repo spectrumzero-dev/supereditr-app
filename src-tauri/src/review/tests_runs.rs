@@ -635,22 +635,37 @@ fn a_quick_fix_whose_task_starts_late_never_touches_the_selection() {
     assert!(fake.take().is_empty(), "a superseded task never starts capture");
 }
 
-#[test]
-fn a_timed_out_quick_fix_drops_the_engine_and_the_next_request_can_write() {
+#[tokio::test(start_paused = true)]
+async fn the_deadline_beats_ready_work_and_cancellation_suppresses_the_notice() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    let controller = fake.controller();
+    let run = controller.reserve_quick_fix(QUICK_FIX_TIMEOUT);
+    let id = state.next_id.load(Ordering::Relaxed);
+    tokio::time::advance(QUICK_FIX_TIMEOUT).await;
+    assert_eq!(controller.until_quick_fix_deadline(&run, std::future::ready(42)).await, None);
+    assert_eq!(fake.take(), notice_shown(id, "Quick Fix took too long. Try again.", None, false));
+    run.cancel();
+    assert_eq!(controller.until_quick_fix_deadline(&run, std::future::ready(42)).await, None);
+    assert!(fake.take().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_timed_out_quick_fix_drops_the_engine_and_the_next_request_can_write() {
     let state = test_state();
     let fake = Fake::new(&state);
     select(&fake, Ok(capture(TEXT, false)));
     let (send, events) = tokio::sync::oneshot::channel();
     *fake.pending_events.lock().unwrap() = Some(events);
     let id = state.next_id.load(Ordering::Relaxed);
-    block_on(fake.controller().quick_fix_with_timeout(Duration::from_millis(30)));
+    fake.controller().quick_fix().await;
     let calls = fake.take();
     assert!(calls.contains(&RunToEnd(TEXT.into())));
     assert_eq!(calls[3..], notice_shown(id, "Quick Fix took too long. Try again.", None, false));
     assert!(send.send(vec![done()]).is_err(), "the pending engine future was dropped");
     select(&fake, Ok(capture(TEXT, false)));
     *fake.events.lock().unwrap() = vec![done()];
-    block_on(fake.controller().quick_fix());
+    fake.controller().quick_fix().await;
     assert_eq!(fake.take().last(), Some(&Replace { text: FIXED.into(), proofread: true }));
 }
 

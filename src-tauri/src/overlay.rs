@@ -138,6 +138,51 @@ fn drifted(wanted: Rect, actual: Rect) -> bool {
     short || moved
 }
 
+#[cfg(any(target_os = "linux", test))]
+struct PlacementChecks {
+    placement: u64,
+    wanted: Rect,
+    next: usize,
+    corrections: u8,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, PartialEq)]
+enum PlacementAction {
+    Superseded,
+    Wait,
+    Correct,
+    GiveUp,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl PlacementChecks {
+    fn new(placement: u64, wanted: Rect) -> Self {
+        Self { placement, wanted, next: 0, corrections: 0 }
+    }
+
+    fn next_wait_ms(&mut self) -> Option<u64> {
+        let wait = *[40, 80, 150, 300, 600, 1200].get(self.next)?;
+        self.next += 1;
+        Some(wait)
+    }
+
+    fn observe(&mut self, current: u64, actual: Rect) -> PlacementAction {
+        if current != self.placement {
+            return PlacementAction::Superseded;
+        }
+        if !drifted(self.wanted, actual) {
+            return PlacementAction::Wait;
+        }
+        if self.corrections >= 6 {
+            return PlacementAction::GiveUp;
+        }
+        self.corrections += 1;
+        self.next = 0;
+        PlacementAction::Correct
+    }
+}
+
 /// Checks a few times that the panel is where it was just put, at the size it was given, and puts
 /// it there again when it isn't.
 ///
@@ -150,24 +195,22 @@ fn drifted(wanted: Rect, actual: Rect) -> bool {
 #[cfg(target_os = "linux")]
 fn keep_placed(wanted: Rect, placement: u64) {
     use std::time::Duration;
-    /// Milliseconds between checks. They start again after a correction.
-    const WAITS: [u64; 6] = [40, 80, 150, 300, 600, 1200];
-    const MOST_CORRECTIONS: u32 = 6;
     tauri::async_runtime::spawn(async move {
-        let (mut corrections, mut next) = (0, 0);
-        while let Some(wait) = WAITS.get(next) {
-            next += 1;
-            tokio::time::sleep(Duration::from_millis(*wait)).await;
+        let mut checks = PlacementChecks::new(placement, wanted);
+        while let Some(wait) = checks.next_wait_ms() {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
             if PLACEMENT.load(Ordering::Relaxed) != placement {
                 return;
             }
             // Not on screen yet, or on a desktop that can't say where its windows are. Asked off the
             // async runtime's workers, as the placing below is: both wait on the compositor.
             let Ok(Some(actual)) = tauri::async_runtime::spawn_blocking(platform::overlay_rect).await else { continue };
-            if !drifted(wanted, actual) {
-                continue;
-            }
-            let again = corrections < MOST_CORRECTIONS;
+            let again = match checks.observe(PLACEMENT.load(Ordering::Relaxed), actual) {
+                PlacementAction::Superseded => return,
+                PlacementAction::Wait => continue,
+                PlacementAction::Correct => true,
+                PlacementAction::GiveUp => false,
+            };
             platform::trace(format_args!(
                 "panel is at {:.0},{:.0}, {:.0}×{:.0}, not where it was put: {}",
                 actual.x,
@@ -179,7 +222,6 @@ fn keep_placed(wanted: Rect, placement: u64) {
             if !again {
                 return;
             }
-            corrections += 1;
             // Checked again where it is sent: the panel may have been placed anew, or hidden, while
             // the compositor answered or this waited its turn.
             let _ = tauri::async_runtime::spawn_blocking(move || {
@@ -189,7 +231,6 @@ fn keep_placed(wanted: Rect, placement: u64) {
                 }
             })
             .await;
-            next = 0;
         }
     });
 }
@@ -496,6 +537,36 @@ pub fn hide(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steady_or_missing_measurements_use_up_the_placement_schedule() {
+        let wanted = Rect { x: 590.0, y: 297.0, width: WIDTH, height: 531.0 };
+        let mut checks = PlacementChecks::new(7, wanted);
+        for ms in [40, 80, 150, 300, 600, 1200] {
+            assert_eq!(checks.next_wait_ms(), Some(ms));
+            if ms != 40 {
+                assert_eq!(checks.observe(7, wanted), PlacementAction::Wait);
+            }
+        }
+        assert_eq!(checks.next_wait_ms(), None);
+    }
+
+    #[test]
+    fn a_hide_during_measurement_stops_corrections_and_drift_restarts_only_six_times() {
+        let wanted = Rect { x: 590.0, y: 297.0, width: WIDTH, height: 531.0 };
+        let moved = Rect { x: 600.0, ..wanted };
+        let mut hidden = PlacementChecks::new(7, wanted);
+        assert_eq!(hidden.next_wait_ms(), Some(40));
+        assert_eq!(hidden.observe(8, moved), PlacementAction::Superseded);
+
+        let mut checks = PlacementChecks::new(7, wanted);
+        for _ in 0..6 {
+            assert_eq!(checks.next_wait_ms(), Some(40));
+            assert_eq!(checks.observe(7, moved), PlacementAction::Correct);
+        }
+        assert_eq!(checks.next_wait_ms(), Some(40));
+        assert_eq!(checks.observe(7, moved), PlacementAction::GiveUp);
+    }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]

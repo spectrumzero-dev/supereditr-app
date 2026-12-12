@@ -32,6 +32,7 @@ semver = "1"
 # The tests write the TypeScript definitions of the IPC payloads to ui/src/lib/generated (the
 # directory is set in .cargo/config.toml); scripts/check.sh fails when the committed ones are stale.
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tauri = { version = "2.12", features = ["test"] }
 ts-rs = "12"
 supereditr-core = { workspace = true, features = ["ts"] }

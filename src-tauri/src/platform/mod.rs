@@ -60,6 +60,12 @@ pub mod log_lines;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod selection_reports;
 
+// The UI Automation tree is plain data. Exercise its conversion even without Windows.
+#[cfg(all(test, not(windows)))]
+#[path = "windows/formatting.rs"]
+#[allow(dead_code)]
+mod formatting;
+
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 mod diagnostic_log;
 

@@ -74,16 +74,32 @@ pub fn diff(original: &str, revised: &str) -> DiffView {
 /// Everything up to the last run of matching text is stable. Original text after it is
 /// reported as `pending` instead of as deletions, so the overlay never flashes false removals.
 pub fn stream_view(original: &str, partial: &str) -> DiffView {
-    let old = tokens(original);
-    let new = tokens(partial);
-    let ops = capture_diff_slices(Algorithm::Patience, &old, &new);
-    let Some(last_equal) = ops.iter().rposition(|op| matches!(op, DiffOp::Equal { .. })) else {
-        return DiffView { segments: vec![], pending: original.to_string(), change_count: 0 };
-    };
-    let stable = &ops[..=last_equal];
-    let consumed = stable.last().map(|op| op.old_range().end).unwrap_or(0);
-    let pending: String = old[consumed..].concat();
-    finish(build_segments(&old, &new, stable), pending)
+    StreamPreview::new(original).view(partial)
+}
+
+/// Borrow the immutable source for one review. Revised text changes on every frame.
+pub(crate) struct StreamPreview<'a> {
+    original: &'a str,
+    old: Vec<&'a str>,
+}
+
+impl<'a> StreamPreview<'a> {
+    pub(crate) fn new(original: &'a str) -> Self {
+        Self { original, old: tokens(original) }
+    }
+
+    pub(crate) fn view(&self, partial: &str) -> DiffView {
+        let old = &self.old;
+        let new = tokens(partial);
+        let ops = capture_diff_slices(Algorithm::Patience, old, &new);
+        let Some(last_equal) = ops.iter().rposition(|op| matches!(op, DiffOp::Equal { .. })) else {
+            return DiffView { segments: vec![], pending: self.original.to_string(), change_count: 0 };
+        };
+        let stable = &ops[..=last_equal];
+        let consumed = stable.last().map(|op| op.old_range().end).unwrap_or(0);
+        let pending: String = old[consumed..].concat();
+        finish(build_segments(old, &new, stable), pending)
+    }
 }
 
 fn finish(segments: Vec<Segment>, pending: String) -> DiffView {

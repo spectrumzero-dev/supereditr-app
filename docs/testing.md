@@ -6,7 +6,7 @@ SuperEditr's tests come in layers, from pure functions to the app driving real a
 
 `./scripts/check.sh` writes one wall time per stage to stderr, for example `check ui-tests 4.312s`. A failure also reports elapsed seconds since the script started and the command’s exit status. A successful run ends with the total time. A skipped platform script can return almost immediately, so read its skip message too.
 
-In Windows CI the simulated rollback tests (`windows-smoke-lock`) run alongside Clippy while Cargo prepares dependencies. Both must pass before Rust tests start. Their stage times overlap, so use the script total for elapsed time. Set `OVERLAP_SMOKE_LOCK=1` to exercise this schedule locally.
+In Windows CI the simulated rollback tests (`windows-smoke-lock`) run alongside Clippy while Cargo prepares dependencies. Both must pass before Rust tests start. After generated types are verified, the PowerShell lock tests (`windows-lock`) run alongside the UI checks. Both must pass before the wait tests start. Stage times overlap, so use the script total for elapsed time. Set `OVERLAP_SMOKE_LOCK=1` to exercise this schedule locally.
 
 Compare a focused test with a second full run after the same edit and with dependencies installed. For CI, compare the time from the first job starting to the last finishing with the sum of individual job durations. The latter counts overlapping work and differs from billed minutes. Compare desktop smoke sections separately because they include real application and window waits.
 

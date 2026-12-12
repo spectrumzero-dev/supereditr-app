@@ -58,20 +58,26 @@ mkdir -p target
 # The live UI tests run only on a Mac with a display (scripts/ui-smoke.sh); here they must compile.
 if [[ "$(uname)" == Darwin ]]; then stage swift xcrun swiftc -typecheck tests/ui/smoke.swift; fi
 stage format cargo fmt --all --check
-# Windows spends tens of seconds preparing Cargo dependencies even on cache hits.
+# Join both checks even on failure. Prefer the foreground status if both fail.
+parallel_checks() {
+  local pid foreground=0 background=0
+  "$2" &
+  pid=$!
+  "$1" || foreground=$?
+  wait "$pid" || background=$?
+  if (( foreground )); then return "$foreground"; fi
+  return "$background"
+}
+
+clippy() { stage clippy cargo clippy --workspace --all-targets -- -D warnings; }
+smoke_lock() { stage windows-smoke-lock tests/ui/windows/smoke-lock-test.sh; }
+windows_lock() { stage windows-lock tests/ui/windows/lock-test.sh; }
 # The simulated rollback tests use their own temporary files and no Rust artifacts.
-smoke_pid=""
 if [[ "${OVERLAP_SMOKE_LOCK:-}" == 1 ]]; then
-  stage windows-smoke-lock tests/ui/windows/smoke-lock-test.sh &
-  smoke_pid=$!
+  parallel_checks clippy smoke_lock
+else
+  clippy
 fi
-clippy_status=0
-stage clippy cargo clippy --workspace --all-targets -- -D warnings || clippy_status=$?
-# Join even on failure, and preserve both checks as gates.
-smoke_status=0
-if [[ -n "$smoke_pid" ]]; then wait "$smoke_pid" || smoke_status=$?; fi
-if (( clippy_status )); then exit "$clippy_status"; fi
-if (( smoke_status )); then exit "$smoke_status"; fi
 # The tests write the TypeScript definitions of the IPC payloads from the Rust types
 # (src-tauri/src/ipc_contract.rs). Here they write to a directory of this run's own, which is
 # compared with the committed ui/src/lib/generated and never changes it: a definition no type writes
@@ -86,13 +92,20 @@ if ! stage generated-types git diff --no-index --stat --exit-code -- "$generated
   echo "$generated is out of date. To rewrite it from the Rust types: rm $generated/*.ts && cargo test --workspace" >&2
   exit 1
 fi
-stage ui-check npm --prefix ui run check
-stage ui-tests npm --prefix ui test
-stage ui-build npm --prefix ui run build
-stage omarchy node --test tests/omarchy/model.test.mjs
-# Real lock files need PowerShell. The rollback scenarios run on every platform.
-stage windows-lock tests/ui/windows/lock-test.sh
-if [[ -z "$smoke_pid" ]]; then stage windows-smoke-lock tests/ui/windows/smoke-lock-test.sh; fi
+ui_checks() {
+  stage ui-check npm --prefix ui run check &&
+    stage ui-tests npm --prefix ui test &&
+    stage ui-build npm --prefix ui run build &&
+    stage omarchy node --test tests/omarchy/model.test.mjs
+}
+# The PowerShell lock races use a private temporary directory, independent of the UI build.
+if [[ "${OVERLAP_SMOKE_LOCK:-}" == 1 ]]; then
+  parallel_checks ui_checks windows_lock
+else
+  ui_checks
+  windows_lock
+  smoke_lock
+fi
 # How the Windows smoke tests wait, and that their scripts parse, where PowerShell is installed.
 stage windows-waits tests/ui/windows/waits-test.sh
 echo "check total ${SECONDS}s" >&2

@@ -219,7 +219,7 @@ async fn engine_leaves_the_offline_checker_out_while_an_ai_answers() {
                 data: {\"choices\":[{\"delta\":{\"content\":\"the draft.</text>\"}}]}\n\n\
                 data: [DONE]\n\n";
     let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "This are teh draft.\n".into(),
@@ -248,7 +248,7 @@ async fn engine_final_pass_keeps_names() {
     let body = "data: {\"choices\":[{\"delta\":{\"content\":\"<text>Hi Sam, there are a few typos.</text>\"}}]}\n\n\
                 data: [DONE]\n\n";
     let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "Hi Sam, their are a few typos.".into(),
@@ -280,7 +280,7 @@ async fn engine_final_pass_is_for_small_models_and_marked() {
         let body = "data: {\"choices\":[{\"delta\":{\"content\":\"<text>There are typos we should of caught.</text>\"}}]}\n\n\
                     data: [DONE]\n\n";
         let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-        let engine = Engine::new("American English");
+        let engine = Engine::default();
         let config = supereditr_core::Config::default();
         let job = Job {
             text: "Their are typos we should of caught.".into(),
@@ -321,7 +321,7 @@ async fn engine_leaves_code_as_written() {
                 data: {\"choices\":[{\"delta\":{\"content\":\"now.\\n```\\nNpm i\\n```</text>\"}}]}\n\n\
                 data: [DONE]\n\n";
     let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "should i update? `wrangler 4.150.0` now\n```\nnpm i\n```".into(),
@@ -347,7 +347,7 @@ async fn engine_leaves_code_the_app_formats_as_written() {
     let body = "data: {\"choices\":[{\"delta\":{\"content\":\"<text>Should I update? Wrangler 4.150.0</text>\"}}]}\n\n\
                 data: [DONE]\n\n";
     let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "should i update? wrangler 4.150.0".into(),
@@ -370,7 +370,7 @@ async fn engine_leaves_code_the_app_formats_as_written() {
 #[tokio::test]
 async fn engine_falls_back_to_the_offline_checker_when_the_ai_fails() {
     let (url, _) = mock_server(vec![(500, "application/json", "{}".into())]).await;
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "This is an test.".into(),
@@ -392,7 +392,7 @@ async fn engine_falls_back_to_the_offline_checker_when_the_ai_fails() {
 
 #[tokio::test]
 async fn engine_works_offline_without_a_provider() {
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "This is an test.".into(),
@@ -439,7 +439,7 @@ async fn engine_never_sends_a_secret() {
             builtin_ai: true,
         };
         let mut events = Vec::new();
-        Engine::new("American English").run(job, &mut |e| events.push(e)).await;
+        Engine::default().run(job, &mut |e| events.push(e)).await;
         let [Event::Failed { message, local_only: false }] = events.as_slice() else { panic!("{events:?}") };
         assert!(message.contains(name) && !message.contains(&labeled), "{message}");
         assert!(seen.lock().unwrap().is_empty(), "the provider was called");
@@ -519,7 +519,7 @@ async fn engine_rejects_an_empty_revision() {
         builtin_ai: false,
     };
     let mut events = Vec::new();
-    Engine::new("American English").run(job, &mut |e| events.push(e)).await;
+    Engine::default().run(job, &mut |e| events.push(e)).await;
     assert!(matches!(events.last(), Some(Event::Failed { .. })), "{events:?}");
 }
 
@@ -541,7 +541,7 @@ async fn engine_rejects_a_wrapped_empty_revision() {
         builtin_ai: false,
     };
     let mut events = Vec::new();
-    Engine::new("American English").run(job, &mut |e| events.push(e)).await;
+    Engine::default().run(job, &mut |e| events.push(e)).await;
     assert!(matches!(events.last(), Some(Event::Failed { .. })), "{events:?}");
 }
 
@@ -568,7 +568,7 @@ async fn engine_rejects_an_answer_to_the_selection() {
         builtin_ai: false,
     };
     let mut events = Vec::new();
-    Engine::new("American English").run(job, &mut |e| events.push(e)).await;
+    Engine::default().run(job, &mut |e| events.push(e)).await;
     match events.last() {
         Some(Event::Failed { message, .. }) => assert!(message.contains("instead of editing"), "{message}"),
         other => panic!("expected a failure, got {other:?}"),
@@ -619,7 +619,7 @@ async fn changes_that_drop_the_authors_terms_start_rejected() {
     let body = "data: {\"choices\":[{\"delta\":{\"content\":\"<text>Show KPI on a quick dashboard today.</text>\"}}]}\n\n\
                 data: [DONE]\n\n";
     let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "Show KPI on a glanceable dashboard tomorow.".into(),
@@ -650,7 +650,7 @@ async fn the_authors_words_reach_the_ai_and_survive_it() {
     let body = "data: {\"choices\":[{\"delta\":{\"content\":\"<text>I am taking Ryan to tennis at 1234 Glenmoor Court.</text>\"}}]}\n\n\
                 data: [DONE]\n\n";
     let (url, seen) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "I am taking Rhyan to tennis at 1234 Glenmoor Ct.".into(),
@@ -681,7 +681,7 @@ async fn the_authors_words_reach_the_ai_and_survive_it() {
 
 #[tokio::test]
 async fn offers_to_learn_unknown_words_not_yet_listed() {
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "Rhyan and Brynlee present the OKR update.".into(),
@@ -708,7 +708,7 @@ async fn offers_to_learn_unknown_words_not_yet_listed() {
 
 #[tokio::test]
 async fn reports_when_nothing_can_check_the_text() {
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "This is an test.".into(),
@@ -732,7 +732,7 @@ async fn the_offline_checker_catches_what_the_model_missed() {
     let body = "data: {\"choices\":[{\"delta\":{\"content\":\"<text>Their going to love the KPI dashboard.</text>\"}}]}\n\n\
                 data: [DONE]\n\n";
     let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "Their going to love teh KPI dashboard.".into(),
@@ -774,7 +774,7 @@ async fn checks_whether_an_ai_can_answer_before_it_is_used() {
 
 #[tokio::test]
 async fn a_rewrite_with_no_ai_names_an_ai_this_os_has() {
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
         text: "This is an test.".into(),

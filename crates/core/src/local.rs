@@ -13,7 +13,8 @@ pub struct LocalChecker {
     linter: Mutex<LintGroup>,
     /// Harper's dictionary, the title-case forms it drops, and the author's word list.
     dictionary: Arc<MergedDictionary>,
-    /// The word list this checker was built with, so the engine knows when to rebuild it.
+    /// Both settings determine whether the engine may reuse this checker.
+    pub(crate) dialect: Dialect,
     pub words: Vec<String>,
 }
 
@@ -68,7 +69,7 @@ impl LocalChecker {
         for rule in INFORMAL_BY_CHOICE {
             linter.config.set_rule_enabled(rule, false);
         }
-        Self { linter: Mutex::new(linter), dictionary, words: words.to_vec() }
+        Self { linter: Mutex::new(linter), dictionary, dialect, words: words.to_vec() }
     }
 
     /// Applies the first suggestion of every non-overlapping lint and returns the comparison,

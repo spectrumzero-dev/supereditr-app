@@ -143,9 +143,9 @@ async fn check(args: Args) {
     let preset_id = args.flags.get("preset").map(String::as_str).unwrap_or("proofread");
     let preset = config.preset(preset_id).cloned().unwrap_or_else(|| usage());
     let profile = profile_from(&args);
-    let engine = Engine::new(&config.dialect);
+    let engine = Engine::default();
     let warm_start = Instant::now();
-    engine.prepare(&config.words);
+    engine.prepare(&config.dialect, &config.words);
     if let Some(p) = &profile {
         engine.providers.warm(p).await;
     }
@@ -223,7 +223,7 @@ async fn check(args: Args) {
 }
 
 async fn detect() {
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     let home = std::env::home_dir().unwrap_or_default();
     let started = Instant::now();
     let found = supereditr_core::detect::scan(&engine.providers, &home).await;
@@ -241,7 +241,7 @@ async fn detect() {
 
 async fn models(args: Args) {
     let Some(profile) = profile_from(&args) else { usage() };
-    let engine = Engine::new("American English");
+    let engine = Engine::default();
     match engine.providers.list_models(&profile).await {
         Ok(models) => {
             for m in &models {

@@ -631,10 +631,11 @@ pub fn run() {
             let state = handle.state::<AppState>();
             let engine = state.engine.clone();
             let profile = state.active_profile();
-            let words = state.config().words;
+            let config = state.config();
             tauri::async_runtime::spawn(async move {
                 let warm = engine.clone();
-                let _ = tauri::async_runtime::spawn_blocking(move || warm.prepare(&words)).await;
+                let _ =
+                    tauri::async_runtime::spawn_blocking(move || warm.prepare(&config.dialect, &config.words)).await;
                 // With no other AI chosen, Apple Intelligence reviews; warming it is a no-op where
                 // it's unavailable.
                 let profile = profile.unwrap_or_else(|| ProviderProfile::new(ProviderKind::AppleIntelligence));

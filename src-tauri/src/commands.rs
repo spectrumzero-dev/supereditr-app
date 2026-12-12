@@ -77,14 +77,12 @@ pub fn overlay_typing(app: AppHandle, typing: bool) {
 #[tauri::command]
 pub fn add_word(app: AppHandle, state: State<'_, AppState>, word: String) -> CmdResult<bool> {
     let saved = state
-        .update_config(None, |_, config| {
-            supereditr_core::words::add(&mut config.words, &word).then(|| config.words.clone())
-        })
+        .update_config(None, |_, config| supereditr_core::words::add(&mut config.words, &word).then_some(()))
         .map_err(|e| e.to_string())?;
-    let Some((_, words)) = saved else {
+    if saved.is_none() {
         return Ok(false);
-    };
-    prepare_words(&state, words);
+    }
+    prepare_checker(&state);
     let _ = app.emit_to("settings", "settings:reload", ());
     Ok(true)
 }
@@ -105,11 +103,12 @@ pub fn hide_tips(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
     Ok(())
 }
 
-/// Rebuilds the offline checker with a changed word list in the background, so the next review
+/// Rebuilds the offline checker after a spelling or word list change in the background, so the next review
 /// doesn't wait for it.
-fn prepare_words(state: &AppState, words: Vec<String>) {
+fn prepare_checker(state: &AppState) {
+    let config = state.config();
     let engine = state.engine.clone();
-    tauri::async_runtime::spawn_blocking(move || engine.prepare(&words));
+    tauri::async_runtime::spawn_blocking(move || engine.prepare(&config.dialect, &config.words));
 }
 
 #[tauri::command]
@@ -241,8 +240,8 @@ fn apply_settings_effects(app: &AppHandle, state: &AppState, effects: SettingsEf
     if effects.show_ai_status {
         crate::show_ai_status(app);
     }
-    if effects.prepare_words {
-        prepare_words(state, state.config().words);
+    if effects.prepare_checker {
+        prepare_checker(state);
     }
     if effects.refresh_app_toggle {
         crate::app_toggle::refresh(app);
@@ -282,8 +281,8 @@ pub(crate) fn save_from_settings(
 pub(crate) struct SettingsEffects {
     /// Show the AI in use in the menu-bar menu again.
     pub show_ai_status: bool,
-    /// Rebuild the offline checker with the new word list.
-    pub prepare_words: bool,
+    /// Rebuild the offline checker with the new spelling and word list.
+    pub prepare_checker: bool,
     /// Update the menu bar's "Turn off in …" item.
     pub refresh_app_toggle: bool,
     /// Register the shortcuts again.
@@ -293,7 +292,7 @@ pub(crate) struct SettingsEffects {
 pub(crate) fn settings_effects(old: &Config, new: &Config) -> SettingsEffects {
     SettingsEffects {
         show_ai_status: old.active_provider != new.active_provider,
-        prepare_words: old.words != new.words,
+        prepare_checker: old.dialect != new.dialect || old.words != new.words,
         refresh_app_toggle: old.excluded_apps != new.excluded_apps,
         register_shortcuts: old.hotkeys.review != new.hotkeys.review
             || old.hotkeys.quick_fix != new.hotkeys.quick_fix

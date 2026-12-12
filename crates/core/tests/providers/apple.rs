@@ -180,7 +180,7 @@ async fn an_answer_is_retried_with_guided_generation() {
     let (helper, log) = mock_helper("guided-retry", AVAILABLE);
     let mut events = Vec::new();
     let job = proofread_job(&helper, "are there any tricks to improve latency, ANSWERS?");
-    Engine::new("American English").run(job, &mut |e| events.push(e)).await;
+    Engine::default().run(job, &mut |e| events.push(e)).await;
     match events.last() {
         Some(Event::Done(outcome)) => assert_eq!(outcome.text, "Are there any tricks to improve latency, ANSWERS?"),
         other => panic!("expected the guided retry's edit, got {other:?}"),
@@ -197,7 +197,7 @@ async fn a_retry_that_still_answers_fails_once() {
     let (helper, log) = mock_helper("guided-stubborn", AVAILABLE);
     let mut events = Vec::new();
     let job = proofread_job(&helper, "are there any tricks to improve latency, ANSWERS_GUIDED?");
-    Engine::new("American English").run(job, &mut |e| events.push(e)).await;
+    Engine::default().run(job, &mut |e| events.push(e)).await;
     match events.last() {
         Some(Event::Failed { message, .. }) => assert!(message.contains("instead of editing"), "{message}"),
         other => panic!("expected a failure, got {other:?}"),

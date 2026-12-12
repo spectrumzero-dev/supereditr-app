@@ -10,7 +10,17 @@ stage() {
   local name=$1 status=0
   local TIMEFORMAT="check $name %3Rs"
   shift
-  time "$@" || status=$?
+  # Git Bash can print 0.:00 instead of 1.000 when time rounds up a second.
+  # Use integer microseconds on Bash 5 and keep time for the macOS system Bash.
+  if (( BASH_VERSINFO[0] >= 5 )); then
+    local start=$EPOCHREALTIME end ms
+    "$@" || status=$?
+    end=$EPOCHREALTIME
+    ms=$(( ( ${end/[.,]/} - ${start/[.,]/} ) / 1000 ))
+    printf 'check %s %d.%03ds\n' "$name" "$((ms / 1000))" "$((ms % 1000))" >&2
+  else
+    time "$@" || status=$?
+  fi
   if (( status != 0 )); then
     echo "check $name failed after ${SECONDS}s (exit $status)" >&2
   fi

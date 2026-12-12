@@ -107,6 +107,50 @@ fn opening_a_review_starts_its_first_run_under_the_lock() {
 }
 
 #[test]
+fn overlay_review_matches_the_sequence_the_ui_replays() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/contracts/overlay-review.json")).unwrap();
+    let state = test_state();
+    state.edit_config_for_test(|config| {
+        config.presets.retain(|preset| preset.id == "proofread");
+        config.show_timing = true;
+    });
+    let fake = Fake::new(&state);
+    let id = opened_again(&fake);
+    fake.controller().run(id, 1, proofread(), None, true);
+    send(
+        &fake,
+        1,
+        Event::Partial {
+            view: supereditr_core::diff::DiffView { pending: TEXT.into(), ..Default::default() },
+            first_token_ms: 900,
+            source: "claude-sonnet-5".into(),
+        },
+    );
+    send(&fake, 1, done());
+    let emitted: Vec<_> = fake.take().into_iter().filter(|call| matches!(call, Emit { .. })).collect();
+    assert_eq!(
+        emitted,
+        [
+            emit("overlay", "overlay:session", fixture["session"].clone()),
+            emit("overlay", "overlay:engine", fixture["partial"].clone()),
+            emit("overlay", "overlay:engine", fixture["done"].clone()),
+        ]
+    );
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Apply {
+        id: u64,
+        text: String,
+        anyway: bool,
+    }
+    let apply: Apply = serde_json::from_value(fixture["apply"].clone()).unwrap();
+    block_on(fake.controller().apply(apply.id, apply.text, apply.anyway)).unwrap();
+    assert!(fake.take().contains(&Write { text: FIXED.into(), proofread: true, anyway: false }));
+}
+
+#[test]
 fn each_engine_event_reaches_the_panel_with_its_review_and_run() {
     let state = test_state();
     let fake = Fake::new(&state);

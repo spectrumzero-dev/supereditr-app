@@ -1,0 +1,83 @@
+{
+  "session": {
+    "id": 1,
+    "text": "Brynlee sent the KPI updaet.",
+    "appName": "QuillPoint Notes",
+    "canApply": true,
+    "copyOnlyHint": null,
+    "auto": false,
+    "presetId": "proofread",
+    "presets": [
+      {
+        "id": "proofread",
+        "name": "Proofread"
+      }
+    ],
+    "showTiming": true,
+    "alwaysShowTips": false,
+    "provider": null
+  },
+  "partial": {
+    "id": 1,
+    "presetId": "proofread",
+    "run": 1,
+    "remembered": false,
+    "event": {
+      "type": "partial",
+      "source": "claude-sonnet-5",
+      "firstTokenMs": 900,
+      "view": {
+        "segments": [],
+        "pending": "Brynlee sent the KPI updaet.",
+        "changeCount": 0
+      }
+    }
+  },
+  "done": {
+    "id": 1,
+    "presetId": "proofread",
+    "run": 1,
+    "remembered": false,
+    "event": {
+      "type": "done",
+      "source": "claude-sonnet-5",
+      "firstTokenMs": 900,
+      "view": {
+        "segments": [
+          {
+            "type": "equal",
+            "text": "Brynlee sent the KPI "
+          },
+          {
+            "type": "change",
+            "id": 0,
+            "old": "updaet",
+            "new": "update",
+            "kind": "spelling",
+            "oldStart": 21
+          },
+          {
+            "type": "equal",
+            "text": "."
+          }
+        ],
+        "pending": "",
+        "changeCount": 1
+      },
+      "text": "Brynlee sent the KPI update.",
+      "totalMs": 2400,
+      "changedTokens": [],
+      "gradeBefore": null,
+      "gradeAfter": null,
+      "backupFor": null,
+      "kept": [],
+      "keptTerms": [],
+      "learnable": []
+    }
+  },
+  "apply": {
+    "id": 1,
+    "text": "Brynlee sent the KPI update.",
+    "anyway": false
+  }
+}

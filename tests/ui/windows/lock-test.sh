@@ -161,21 +161,33 @@ contains "and says so" "$out" "Couldn't reach the test machine"
 
 # Eight runs at once: exactly one takes a free lock, and exactly one takes over a stale one.
 race() {
-  local i
-  for i in 1 2 3 4 5 6 7 8; do run "racer $i" lock_ps take > "$TMP/racer.$i" & done
-  wait
-  cat "$TMP"/racer.* | cut -f1 | sort | uniq -c | awk '{ printf "%s %s;", $2, $1 }'
-  rm -f "$TMP"/racer.*
+  local expected=$1 i reply winners=0
+  local -a pids
+  for i in {1..8}; do
+    run "racer $i" lock_ps take > "$TMP/racer.$i" &
+    pids[$i]=$!
+  done
+  # Check each result separately. Counting only the replies can hide a crashed racer.
+  for i in "${!pids[@]}"; do
+    if ! wait "${pids[$i]}"; then
+      echo "FAIL racer $i exited unsuccessfully"
+      failed=1
+      continue
+    fi
+    reply="$(<"$TMP/racer.$i")"
+    case "${reply%%$'\t'*}" in
+      "$expected") winners=$((winners + 1)) ;;
+      held|retry) ;;
+      *) echo "FAIL racer $i returned '$reply'"; failed=1 ;;
+    esac
+  done
+  check "eight runs racing for a lock: exactly one $expected" "$winners" 1
 }
 LOCK_PATH="$(lockfile race)"
-out="$(race)"
-contains "eight runs racing for a free lock: one takes it" "$out" "taken 1;"
-check "and the others find it held or busy" "$(grep -cvE '^((taken|held|retry) [0-9]+)?$' <<< "${out//;/$'\n'}")" 0
+race taken
 LOCK_PATH="$(lockfile race-stale)"
 run Rhyan take_at 5000 > /dev/null
-out="$(race)"
-contains "eight runs racing for a stale lock: one takes it over" "$out" "took-over 1;"
-check "and the others find it held or busy" "$(grep -cvE '^((took-over|held|retry) [0-9]+)?$' <<< "${out//;/$'\n'}")" 0
+race took-over
 
 # shellcheck disable=SC2015
 [[ "$failed" == 0 ]] && echo "lock-test: all passed" || { echo "lock-test: failed"; exit 1; }

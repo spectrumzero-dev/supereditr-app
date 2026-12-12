@@ -4,8 +4,7 @@
 //! thread waits on in the kernel; no text.
 
 use super::trace;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
@@ -38,29 +37,27 @@ pub fn running_command(name: &str) -> RunningCommand {
 enum Event {
     Stuck(Duration),
     Answered(Duration),
+    LateReply(Duration),
 }
 
-/// The watchdog's state: when the main thread last ran its check-in, and whether the current
-/// silence has been reported.
+/// One outstanding check-in. The UI records its own response time so a delayed watchdog
+/// can distinguish a late answer from a prompt answer observed late.
+#[derive(Default)]
 struct Watch {
-    answered: Duration,
     reported: bool,
 }
 
 impl Watch {
-    /// `answered` is when the main thread last checked in, `now` the time of this look; both count
-    /// from the watchdog's start.
-    fn look(&mut self, answered: Duration, now: Duration) -> Option<Event> {
-        if answered > self.answered {
-            let silent = answered.saturating_sub(self.answered);
-            self.answered = answered;
-            return std::mem::take(&mut self.reported).then_some(Event::Answered(silent));
+    fn look(&mut self, reply: Option<Duration>, elapsed: Duration) -> Option<Event> {
+        match reply {
+            Some(took) if self.reported => Some(Event::Answered(took)),
+            Some(took) if took >= LIMIT => Some(Event::LateReply(took)),
+            None if elapsed >= LIMIT && !self.reported => {
+                self.reported = true;
+                Some(Event::Stuck(elapsed))
+            }
+            _ => None,
         }
-        let silent = now.saturating_sub(self.answered);
-        (silent >= LIMIT && !self.reported).then(|| {
-            self.reported = true;
-            Event::Stuck(silent)
-        })
     }
 }
 
@@ -89,43 +86,57 @@ fn kernel_wait(tid: u32) -> String {
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     let _ = std::thread::Builder::new().name("main-watchdog".into()).spawn(move || {
-        let started = Instant::now();
-        let answered = std::sync::Arc::new(AtomicU64::new(0));
-        let pending = std::sync::Arc::new(AtomicBool::new(false));
-        let main_tid = std::sync::Arc::new(AtomicU64::new(0));
-        let mut watch = Watch { answered: Duration::ZERO, reported: false };
+        let main_tid = Arc::new(OnceLock::new());
         loop {
-            if !pending.swap(true, Ordering::AcqRel) {
-                let (answered, pending, main_tid) = (answered.clone(), pending.clone(), main_tid.clone());
-                let _ = app.run_on_main_thread(move || {
-                    if main_tid.load(Ordering::Relaxed) == 0 {
-                        main_tid.store(thread_id().unwrap_or(0) as u64, Ordering::Relaxed);
-                    }
-                    answered.store(started.elapsed().as_millis() as u64, Ordering::Release);
-                    pending.store(false, Ordering::Release);
-                });
+            let reply = Arc::new(OnceLock::new());
+            let answered = reply.clone();
+            let tid = main_tid.clone();
+            let sent = Instant::now();
+            if app
+                .run_on_main_thread(move || {
+                    tid.get_or_init(thread_id);
+                    let _ = answered.set(sent.elapsed());
+                })
+                .is_err()
+            {
+                break;
             }
-            std::thread::sleep(TICK);
-            let last = Duration::from_millis(answered.load(Ordering::Acquire));
-            match watch.look(last, started.elapsed()) {
-                Some(Event::Stuck(silent)) => {
-                    let command = match &*crate::platform::lock(&RUNNING) {
-                        Some((name, since)) => {
-                            format!("running the command {name} for {:.1} s", since.elapsed().as_secs_f64())
-                        }
-                        None => "in no SuperEditr command".into(),
-                    };
-                    let tid = main_tid.load(Ordering::Relaxed) as u32;
-                    let wait = if tid == 0 { "thread unknown".into() } else { kernel_wait(tid) };
-                    trace(format_args!(
-                        "{}",
-                        crate::platform::log_lines::MainThreadSilent { silent, command: &command, wait: &wait }
-                    ));
+
+            let mut watch = Watch::default();
+            loop {
+                std::thread::sleep(TICK);
+                let elapsed = sent.elapsed();
+                let took = reply.get().copied();
+                match watch.look(took, elapsed) {
+                    Some(Event::Stuck(silent)) => {
+                        let command = match &*crate::platform::lock(&RUNNING) {
+                            Some((name, since)) => {
+                                format!("running the command {name} for {:.1} s", since.elapsed().as_secs_f64())
+                            }
+                            None => "in no SuperEditr command".into(),
+                        };
+                        let wait = main_tid
+                            .get()
+                            .copied()
+                            .flatten()
+                            .map(kernel_wait)
+                            .unwrap_or_else(|| "thread unknown".into());
+                        trace(format_args!(
+                            "{}",
+                            crate::platform::log_lines::MainThreadSilent { silent, command: &command, wait: &wait }
+                        ));
+                    }
+                    Some(Event::Answered(silent)) => {
+                        trace(format_args!("main thread answered again after {:.1} s", silent.as_secs_f64()))
+                    }
+                    Some(Event::LateReply(took)) => {
+                        trace(format_args!("{}", crate::platform::log_lines::MainThreadLate { took }))
+                    }
+                    None => {}
                 }
-                Some(Event::Answered(silent)) => {
-                    trace(format_args!("main thread answered again after {:.1} s", silent.as_secs_f64()))
+                if took.is_some() {
+                    break;
                 }
-                None => {}
             }
         }
     });
@@ -140,21 +151,26 @@ mod tests {
     }
 
     #[test]
-    fn a_main_thread_that_answers_is_never_reported() {
-        let mut watch = Watch { answered: Duration::ZERO, reported: false };
-        for second in 1..30 {
-            assert_eq!(watch.look(s(second as f64 - 0.5), s(second as f64)), None);
-        }
+    fn a_prompt_answer_seen_by_a_delayed_watchdog_is_not_a_stall() {
+        assert_eq!(Watch::default().look(Some(s(0.1)), s(41.0)), None);
+        assert_eq!(Watch::default().look(Some(s(4.999)), s(6.0)), None);
+    }
+
+    #[test]
+    fn a_slow_reply_seen_before_the_next_check_is_reported() {
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(None, s(4.0)), None);
+        assert_eq!(watch.look(Some(s(40.0)), s(41.0)), Some(Event::LateReply(s(40.0))));
+        assert_eq!(Watch::default().look(Some(LIMIT), s(6.0)), Some(Event::LateReply(LIMIT)));
     }
 
     #[test]
     fn a_silence_is_reported_once_and_then_its_end() {
-        let mut watch = Watch { answered: s(10.0), reported: false };
-        assert_eq!(watch.look(s(10.0), s(14.0)), None);
-        assert_eq!(watch.look(s(10.0), s(15.0)), Some(Event::Stuck(s(5.0))));
-        assert_eq!(watch.look(s(10.0), s(40.0)), None);
-        assert_eq!(watch.look(s(51.0), s(52.0)), Some(Event::Answered(s(41.0))));
-        assert_eq!(watch.look(s(52.0), s(53.0)), None);
+        let mut watch = Watch::default();
+        assert_eq!(watch.look(None, s(4.0)), None);
+        assert_eq!(watch.look(None, s(5.0)), Some(Event::Stuck(s(5.0))));
+        assert_eq!(watch.look(None, s(30.0)), None);
+        assert_eq!(watch.look(Some(s(41.0)), s(42.0)), Some(Event::Answered(s(41.0))));
     }
 
     #[test]

@@ -167,7 +167,7 @@ pub struct Snapshot {
 pub enum Incomplete {
     /// Another app kept it open. Holds that app's name when known.
     Held(Option<String>),
-    /// An app rendering a format on demand didn't answer in time.
+    /// The snapshot timed out after opening. The reader, its output pipe or the owner may be slow.
     TimedOut,
     /// The reader didn't open the clipboard in time: it was slow to start, not the clipboard's owner.
     ReaderLate,
@@ -184,10 +184,7 @@ impl std::fmt::Display for Incomplete {
         match self {
             Incomplete::Held(Some(app)) => write!(f, "{app} is holding the clipboard"),
             Incomplete::Held(None) => write!(f, "Another app is holding the clipboard"),
-            Incomplete::TimedOut => {
-                write!(f, "The app that put the clipboard’s contents there isn’t answering")
-            }
-            Incomplete::ReaderLate => write!(f, "Your clipboard couldn’t be put aside in time"),
+            Incomplete::TimedOut | Incomplete::ReaderLate => write!(f, "Your clipboard couldn’t be put aside in time"),
             Incomplete::TooLarge { bytes, .. } => {
                 write!(f, "What’s on your clipboard is too big to put aside ({} MB)", bytes >> 20)
             }
@@ -430,9 +427,8 @@ impl<R: Raw> Clipboard<R> {
     }
 
     /// What a snapshot past its deadline was waiting for: "format HTML Format (49361) from Notes".
-    pub fn stuck(&self) -> String {
+    fn stuck(&self, owner: &str) -> String {
         let format = self.waiting.load(Ordering::Acquire);
-        let owner = self.raw.owner().unwrap_or_else(|| "an unknown app".into());
         if format == 0 {
             return format!("the clipboard of {owner}");
         }
@@ -452,8 +448,7 @@ impl<R: Raw> Clipboard<R> {
         let mut until = started + limits.start + limits.open_wait;
         let mut sequence = None;
         let mut formats = Vec::new();
-        // When the reader opened the clipboard and began its latest read, for capture.log: a reader
-        // that started late was held up by the machine, one stuck in a read by the clipboard's owner.
+        // When this process received the reader's progress reports, relative to the snapshot start.
         let mut opened = None;
         let mut reading = None;
         let result = loop {
@@ -503,9 +498,21 @@ impl<R: Raw> Clipboard<R> {
                 if free {
                     self.raw.close();
                 }
+                let owner = self.raw.owner();
+                super::trace(format_args!(
+                    "{}",
+                    crate::platform::log_lines::ClipboardTimeout {
+                        owner: owner.as_deref(),
+                        format: self.waiting.load(Ordering::Acquire),
+                        opened,
+                        reading,
+                        waited,
+                        stopping,
+                    }
+                ));
                 super::trace(format_args!(
                     "clipboard: timed out after {waited:?} waiting on {} ({}); the reader was stopped in {stopping:?}, and the clipboard {}",
-                    self.stuck(),
+                    self.stuck(owner.as_deref().unwrap_or("an unknown app")),
                     progress(opened, reading),
                     if free { "is free".to_string() } else { format!("is held by {:?}", self.raw.holder()) }
                 ));
@@ -1383,7 +1390,11 @@ mod tests {
         let started = Instant::now();
         assert_eq!(clipboard.snapshot(&quick()).unwrap_err(), Incomplete::TimedOut);
         assert!(started.elapsed() < Duration::from_millis(300), "the deadline holds: {:?}", started.elapsed());
-        assert_eq!(clipboard.stuck(), "format HTML Format (49408) from QuillPoint", "capture.log can say what stalled");
+        assert_eq!(
+            clipboard.stuck("QuillPoint"),
+            "format HTML Format (49408) from QuillPoint",
+            "capture.log can say what stalled"
+        );
         assert_eq!(clipboard.raw().kills.load(Ordering::SeqCst), 1, "the reader was stopped");
         // Another app copies while the owner is still rendering for the stopped reader.
         assert!(clipboard.raw().open(), "the clipboard isn't left open");
@@ -1429,11 +1440,16 @@ mod tests {
     }
 
     #[test]
+    fn a_read_timeout_does_not_identify_which_process_was_slow() {
+        assert_eq!(Incomplete::TimedOut.to_string(), "Your clipboard couldn’t be put aside in time");
+    }
+
+    #[test]
     fn a_standard_format_is_named_in_capture_log() {
         let clipboard = Clipboard::new(Fake::with(&[(CF_UNICODETEXT, &utf16z("Brynlee"))]));
         *clipboard.raw().stall.lock().unwrap() = Some((CF_UNICODETEXT, Duration::from_millis(300)));
         assert_eq!(clipboard.snapshot(&quick()).unwrap_err(), Incomplete::TimedOut);
-        assert_eq!(clipboard.stuck(), "format CF_UNICODETEXT (13) from QuillPoint");
+        assert_eq!(clipboard.stuck("QuillPoint"), "format CF_UNICODETEXT (13) from QuillPoint");
         assert_eq!(standard_name(CF_DIB), Some("CF_DIB"));
         assert_eq!(standard_name(CF_DSPENHMETAFILE), Some("CF_DSPENHMETAFILE"));
         assert_eq!(standard_name(0xC100), None, "a registered format keeps its own name");

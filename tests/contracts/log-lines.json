@@ -468,6 +468,14 @@
       ]
     },
     {
+      "id": "main-thread-late",
+      "writer": "MainThreadLate",
+      "text": "main thread answered late after 5.2 s",
+      "matched_by": [
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "substring", "pattern": "main thread answered late" }
+      ]
+    },
+    {
       "id": "main-thread-silent",
       "writer": "MainThreadSilent",
       "text": "main thread hasn’t answered in 5.2 s: in no SuperEditr command; thread unknown",

@@ -3,8 +3,10 @@
 
 macos:
   - changed-files:
-      - any-glob-to-any-file:
+      - all-globs-to-any-file:
           - src-tauri/src/platform/macos/**
+          - '!src-tauri/src/platform/macos/testing.rs'
+      - any-glob-to-any-file:
           - src-tauri/Info.plist
           - src-tauri/tauri.macos.conf.json
           - src-tauri/icons/icon.icns
@@ -14,8 +16,10 @@ macos:
 
 linux:
   - changed-files:
-      - any-glob-to-any-file:
+      - all-globs-to-any-file:
           - src-tauri/src/platform/linux/**
+          - '!src-tauri/src/platform/linux/testing.rs'
+      - any-glob-to-any-file:
           - src-tauri/src/tray_linux.rs
           - src-tauri/icons/tray-light.png
           - packaging/arch/**
@@ -25,8 +29,10 @@ linux:
 
 windows:
   - changed-files:
-      - any-glob-to-any-file:
+      - all-globs-to-any-file:
           - src-tauri/src/platform/windows/**
+          - '!src-tauri/src/platform/windows/testing.rs'
+      - any-glob-to-any-file:
           - src-tauri/src/platform/selection_reports.rs
           - src-tauri/tauri.windows.conf.json
           - src-tauri/windows/**
@@ -39,6 +45,17 @@ development:
           - tests/**
           - '**/tests/**'
           - '**/tests.rs'
+          - src-tauri/src/platform/macos/testing.rs
+          - src-tauri/src/platform/linux/testing.rs
+          - src-tauri/src/platform/windows/testing.rs
+          - src-tauri/src/accelerator_contract.rs
+          - src-tauri/src/driver_constants_contract.rs
+          - src-tauri/src/ipc_contract.rs
+          - src-tauri/src/ui_wording_contract.rs
+          - src-tauri/src/review/tests_handlers.rs
+          - src-tauri/src/review/tests_runs.rs
+          - crates/core/src/engine/preview.rs
+          - crates/core/src/engine/routing.rs
           - '**/*.test.ts'
           - scripts/ui-smoke*.sh
           - .github/**
@@ -82,6 +99,17 @@ shared:
           - '!tests/**'
           - '!**/tests/**'
           - '!**/tests.rs'
+          - '!src-tauri/src/platform/macos/testing.rs'
+          - '!src-tauri/src/platform/linux/testing.rs'
+          - '!src-tauri/src/platform/windows/testing.rs'
+          - '!src-tauri/src/accelerator_contract.rs'
+          - '!src-tauri/src/driver_constants_contract.rs'
+          - '!src-tauri/src/ipc_contract.rs'
+          - '!src-tauri/src/ui_wording_contract.rs'
+          - '!src-tauri/src/review/tests_handlers.rs'
+          - '!src-tauri/src/review/tests_runs.rs'
+          - '!crates/core/src/engine/preview.rs'
+          - '!crates/core/src/engine/routing.rs'
           - '!**/*.test.ts'
           - '!scripts/ui-smoke*.sh'
           - '!.github/**'

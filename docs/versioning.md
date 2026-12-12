@@ -20,12 +20,19 @@ The platform ships when the diff touches a file in its row or the shared row. `-
 
 | Class | Files |
 |---|---|
-| macOS | `src-tauri/src/platform/macos/`, `src-tauri/Info.plist`, `src-tauri/tauri.macos.conf.json`, `src-tauri/icons/icon.icns`, `src-tauri/icons/64x64.png`, `helpers/foundation-models/`, `scripts/build.sh` |
-| Linux | `src-tauri/src/platform/linux/`, `src-tauri/src/tray_linux.rs`, `src-tauri/icons/tray-light.png`, `packaging/arch/`, `packaging/linux/`, `packaging/omarchy/` (the Omarchy bar widget), `scripts/linux-release.sh` |
-| Windows | `src-tauri/src/platform/windows/`, `src-tauri/src/platform/selection_reports.rs`, `src-tauri/tauri.windows.conf.json`, `src-tauri/windows/`, `src-tauri/icons/icon.ico` |
-| Not shipped | Markdown files; tests (`tests/`, `scripts/ui-smoke*.sh`, Rust `tests` modules and files, UI `*.test.ts`); CI (`.github/`); development tools (`scripts/check.sh`, `scripts/check-notices.sh`, `scripts/count-lines.sh`, `scripts/sync-gitleaks.py`, `crates/core/examples/**`, `scripts/third-party-notices.py`, `scripts/third-party-extra.json`, `scripts/third-party-spdx/`, `deny.toml`, formatter and linter configuration) |
+| macOS | `src-tauri/src/platform/macos/` except `testing.rs`, `src-tauri/Info.plist`, `src-tauri/tauri.macos.conf.json`, `src-tauri/icons/icon.icns`, `src-tauri/icons/64x64.png`, `helpers/foundation-models/`, `scripts/build.sh` |
+| Linux | `src-tauri/src/platform/linux/` except `testing.rs`, `src-tauri/src/tray_linux.rs`, `src-tauri/icons/tray-light.png`, `packaging/arch/`, `packaging/linux/`, `packaging/omarchy/` (the Omarchy bar widget), `scripts/linux-release.sh` |
+| Windows | `src-tauri/src/platform/windows/` except `testing.rs`, `src-tauri/src/platform/selection_reports.rs`, `src-tauri/tauri.windows.conf.json`, `src-tauri/windows/`, `src-tauri/icons/icon.ico` |
+| Not shipped | Markdown files; tests (`tests/`, `scripts/ui-smoke*.sh`, Rust `tests` modules and files and the standalone test modules listed below, UI `*.test.ts`); CI (`.github/`); development tools (`scripts/check.sh`, `scripts/check-notices.sh`, `scripts/count-lines.sh`, `scripts/sync-gitleaks.py`, `crates/core/examples/**`, `scripts/third-party-notices.py`, `scripts/third-party-extra.json`, `scripts/third-party-spdx/`, `deny.toml`, formatter and linter configuration) |
 | Release bookkeeping | a change to the version alone, in the files above (the widget's `manifest.json` included), and the version and SHA-256 lines of `packaging/arch/PKGBUILD` |
 | Shared | everything else |
+
+The following standalone modules compile only under `#[cfg(test)]` and count as development changes. If a module starts shipping, remove its exception here and in `.github/labeler.yml` in the same change.
+
+- The pretend desktops at `src-tauri/src/platform/{macos,linux,windows}/testing.rs`.
+- The contracts at `src-tauri/src/{accelerator,driver_constants,ipc,ui_wording}_contract.rs`.
+- The review tests at `src-tauri/src/review/{tests_handlers,tests_runs}.rs`.
+- The engine tests at `crates/core/src/engine/{preview,routing}.rs`.
 
 Shared ships every platform. It covers code with platform branches, such as `lib.rs` and `crates/core/src/config.rs`, because a change there can alter any platform's build, and every file outside the other rows: a file nobody has classified counts as shared. Bookkeeping counts only when it is the whole change; a dependency change in `Cargo.toml` or a lock file is shared. When a new file belongs to one platform only, add it to that platform's row, and to that platform's label in `.github/labeler.yml`, in the same pull request.
 

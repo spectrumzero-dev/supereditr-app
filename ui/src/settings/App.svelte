@@ -12,7 +12,7 @@
   import LinuxSetup from "./LinuxSetup.svelte";
   import ThirdPartyLicences from "./ThirdPartyLicences.svelte";
   import { api } from "./ipc";
-  import { mergeUnsaved, needsRepairBeforeMerge, saveUntilCurrent } from "./merge";
+  import { SettingsReadError, settingsTransaction } from "./transaction";
   import { isLinux, isMac, isWindows, setKeyLabels, setPlatform } from "../lib/platform";
 
   type Section = "welcome" | "setup" | "models" | "styles" | "dictionary" | "general" | "shortcuts" | "privacy" | "about" | "licences";
@@ -37,17 +37,8 @@
   let failure = $state("");
   let retrying = $state(false);
   let waitingForRepair = $state(false);
-  let dictionaryDraft = $state<{ base: string[]; edited: string[] } | null>(null);
+  let dictionaryPending = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
-  /** The config as Settings last loaded or saved it: what the user's unsaved changes are measured from. */
-  let base: Config | null = null;
-  /** The revision `base` was saved at: a save based on an older one is refused. */
-  let revision = 0;
-  /** Changes made here, and how many of them a finished save has reached. */
-  let edits = 0;
-  let savedEdits = 0;
-  /** Apply save and reload responses in order so a late response can't replace a newer base. */
-  let pending: Promise<unknown> = Promise.resolve();
   /** Set by Get Started's "Find my AI accounts": Models scans as soon as it opens. */
   let scanOnOpen = $state(false);
 
@@ -56,59 +47,36 @@
     section = "models";
   }
 
-  function enqueue<T>(operation: () => Promise<T>): Promise<T> {
-    const done = pending.then(operation);
-    pending = done.catch(() => {});
-    return done;
-  }
-
-  async function load(reread = false) {
-    const fresh = await api.get(reread);
-    setPlatform(fresh.platform);
-    setKeyLabels(fresh.keyLabels ?? {});
-    const latest = structuredClone(fresh.config);
-    waitingForRepair = false;
-    // Changes waiting to be saved, or still being saved, survive a reload.
-    if (config && base && edits !== savedEdits) {
-      const unsaved = $state.snapshot(config) as Config;
-      if (fresh.recovery?.writable && fresh.recovery.issues.includes("words")
-        && JSON.stringify(base.words) !== JSON.stringify(unsaved.words)) {
-        dictionaryDraft = { base: base.words, edited: unsaved.words };
-        unsaved.words = base.words;
-        if (JSON.stringify(unsaved) === JSON.stringify(base)) savedEdits = edits;
-      }
-      if (needsRepairBeforeMerge(base, unsaved, fresh)) {
-        waitingForRepair = true;
-        failure = "Your changes are still pending. Repair the affected settings and select Retry.";
-        payload = fresh;
+  const repairMessage = "Your changes are still pending. Repair the affected settings and select Retry.";
+  const transaction = settingsTransaction(api, {
+    snapshot: () => $state.snapshot(config!) as Config,
+    loaded(fresh, blocked, pending) {
+      setPlatform(fresh.platform);
+      setKeyLabels(fresh.keyLabels ?? {});
+      dictionaryPending = pending;
+      waitingForRepair = blocked;
+      payload = fresh;
+      if (blocked) {
+        failure = repairMessage;
         return;
       }
-      fresh.config = mergeUnsaved(base, unsaved, fresh.config);
-    }
-    if (dictionaryDraft && fresh.recovery?.writable !== false && !fresh.recovery?.issues.includes("words")) {
-      fresh.config.words = mergeUnsaved(
-        { words: $state.snapshot(dictionaryDraft.base) },
-        { words: $state.snapshot(dictionaryDraft.edited) },
-        { words: fresh.config.words },
-      ).words;
-      dictionaryDraft = null;
-      edits++;
-    }
-    base = latest;
-    revision = fresh.revision;
-    problems = fresh.hotkeyProblems ?? [];
-    payload = fresh;
-    config = payload.config;
-  }
+      problems = fresh.hotkeyProblems ?? [];
+      config = payload.config;
+    },
+    saved(result, current) {
+      if (payload) payload.recovery = result.recovery;
+      problems = result.problems;
+      saved = current;
+      if (current) setTimeout(() => (saved = false), 1200);
+    },
+  });
 
-  function reload() {
-    return enqueue(async () => {
-      try {
-        await load();
-      } catch (error) {
-        failure = `Couldn’t load settings. ${errorMessage(error)}`;
-      }
-    });
+  async function reload() {
+    try {
+      await transaction.reload();
+    } catch (error) {
+      failure = `Couldn’t load settings. ${errorMessage(error)}`;
+    }
   }
 
   function errorMessage(error: unknown) {
@@ -121,48 +89,32 @@
   }
 
   function onchange() {
-    edits++;
+    saved = false;
+    transaction.changed();
     clearTimeout(timer);
-    timer = setTimeout(() => void enqueue(save), 250);
+    timer = setTimeout(() => void save(), 250);
   }
 
   /** Saves now, in turn with any other save, for a step that needs the change saved first (checking
    * an AI's new address). Settled once that save is: false when the app kept refusing it, so the
    * change is still unsaved. */
   function saveNow(): Promise<boolean> {
-    edits++;
+    saved = false;
+    transaction.changed();
     clearTimeout(timer);
-    return enqueue(save);
+    return save();
   }
 
-  /** Saves the whole config. When the app has saved it since Settings loaded or saved it, the app
-   * refuses, and Settings reloads, keeping its unsaved changes, and tries again. If the app keeps
-   * refusing, the changes stay unsaved until the next one, and this returns false. */
-  async function save(): Promise<boolean> {
+  async function save(reread = false): Promise<boolean> {
     saved = false;
     try {
-      const done = await saveUntilCurrent(async () => {
-        if (!config || edits === savedEdits) return true;
-        if (waitingForRepair || payload?.recovery?.writable === false) return false;
-        const reached = edits;
-        const snapshot = $state.snapshot(config) as Config;
-        const result = await api.save(snapshot, revision);
-        if (result.revision === null) return false;
-        if (payload) payload.recovery = result.recovery;
-        problems = result.problems;
-        revision = result.revision;
-        base = snapshot;
-        savedEdits = reached;
-        saved = true;
-        setTimeout(() => (saved = false), 1200);
-        return true;
-      }, load);
+      const done = await transaction.save(reread);
       failure = done ? "" : waitingForRepair
-        ? "Your changes are still pending. Repair the affected settings and select Retry."
+        ? repairMessage
         : "Couldn’t save your changes. Try again.";
       return done;
     } catch (error) {
-      settingsWriteFailed("Couldn’t save your changes.", error);
+      settingsWriteFailed(error instanceof SettingsReadError ? "Couldn’t load settings." : "Couldn’t save your changes.", error);
       return false;
     }
   }
@@ -170,16 +122,7 @@
   function retry() {
     retrying = true;
     clearTimeout(timer);
-    void enqueue(async () => {
-      try {
-        await load(true);
-        await save();
-      } catch (error) {
-        failure = `Couldn’t load settings. ${errorMessage(error)}`;
-      } finally {
-        retrying = false;
-      }
-    });
+    void save(true).finally(() => { retrying = false; });
   }
 
   function finish() {
@@ -268,7 +211,7 @@
           </div>
         {/if}
         {#if failure}<p role="alert">{failure}</p>{/if}
-        {#if dictionaryDraft && !waitingForRepair}
+        {#if dictionaryPending && !waitingForRepair}
           <p>Your changes are still pending. Repair the dictionary and select Retry.</p>
         {/if}
         <button class="btn small" disabled={retrying} onclick={retry}>Retry</button>

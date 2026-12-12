@@ -306,7 +306,7 @@ impl AppState {
     pub fn with_settings(config_path: PathBuf, settings: ConfigFile) -> Self {
         let config = &settings.config;
         crate::platform::set_trace(config.diagnostic_log);
-        let engine = Engine::new(&config.dialect);
+        let engine = Engine::default();
         Self {
             settings: RwLock::new(settings),
             config_path,

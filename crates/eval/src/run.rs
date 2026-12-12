@@ -173,7 +173,7 @@ pub async fn run(samples: &[Sample], options: &Options, out: &mut dyn Write) -> 
         return Err(format!("sample {} holds a secret, so it isn't sent: {}", sample.id, found.message()));
     }
     let env = Env::detect();
-    let engine = Engine::new(&options.dialect);
+    let engine = Engine::default();
     let profile = &options.profile;
     if profile.kind == ProviderKind::AppleIntelligence {
         let status = engine.providers.apple_status(profile).await;

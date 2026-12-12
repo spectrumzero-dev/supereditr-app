@@ -195,11 +195,10 @@ pub struct Job {
     pub builtin_ai: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Engine {
     pub providers: Providers,
     local: Arc<Mutex<Option<Arc<LocalChecker>>>>,
-    dialect: String,
 }
 
 /// Minimum spacing between partial updates; the UI cannot show more than this anyway.
@@ -213,22 +212,18 @@ const NEEDS_AI: &str =
     "Connect an AI in Settings, such as Ollama on this computer, to rewrite or check non-English text.";
 
 impl Engine {
-    pub fn new(dialect: &str) -> Self {
-        Self { providers: Providers::new(), local: Arc::default(), dialect: dialect.to_string() }
+    /// Warm the same checker a review with these settings will use.
+    pub fn prepare(&self, dialect: &str, words: &[String]) {
+        self.local(dialect, words);
     }
 
-    /// Builds the local checker ahead of the first review (it loads a dictionary), and again after
-    /// the word list changes.
-    pub fn prepare(&self, words: &[String]) {
-        self.local(words);
-    }
-
-    fn local(&self, words: &[String]) -> Arc<LocalChecker> {
+    fn local(&self, dialect: &str, words: &[String]) -> Arc<LocalChecker> {
+        let dialect = crate::local::dialect_from_name(dialect);
         let mut local = self.local.lock().unwrap_or_else(|e| e.into_inner());
-        match local.as_ref().filter(|checker| checker.words == words) {
+        match local.as_ref().filter(|checker| checker.dialect == dialect && checker.words == words) {
             Some(checker) => checker.clone(),
             None => {
-                let checker = Arc::new(LocalChecker::new(crate::local::dialect_from_name(&self.dialect), words));
+                let checker = Arc::new(LocalChecker::new(dialect, words));
                 *local = Some(checker.clone());
                 checker
             }
@@ -277,7 +272,7 @@ impl Engine {
                 return;
             }
             let view = if can_check_locally {
-                self.local_review(&job.text, &job.words, &code, started, on_event)
+                self.local_review(&job, &code, started, on_event)
             } else {
                 diff::diff(&job.text, &job.text)
             };
@@ -368,7 +363,7 @@ impl Engine {
         // On failure, fall back to the offline checker's result where it can help.
         let fail = |message: String, on_event: &mut (dyn FnMut(Event) + Send)| {
             if can_check_locally {
-                self.local_review(&original, &job.words, &code, started, on_event);
+                self.local_review(&job, &code, started, on_event);
             }
             on_event(Event::Failed { message, local_only: can_check_locally });
         };
@@ -387,7 +382,7 @@ impl Engine {
                 // never guesses at unknown words) run over its result as a final pass, and the panel
                 // shows them as the checker's. Cloud AIs get none: see `needs_final_pass`.
                 let pass = (can_check_locally && profile.kind.needs_final_pass())
-                    .then(|| self.local(&job.words).check(&text))
+                    .then(|| self.local(&job.dialect, &job.words).check(&text))
                     .filter(|pass| pass.change_count > 0);
                 let text = pass.as_ref().map_or(text, |pass| diff::apply(pass, &Default::default()));
                 let mut view = diff::diff(&original, &text);
@@ -411,13 +406,12 @@ impl Engine {
     /// Runs the offline checker, leaving `code` alone, and reports its result as a `Local` event.
     fn local_review(
         &self,
-        text: &str,
-        words: &[String],
+        job: &Job,
         code: &[(usize, usize)],
         started: Instant,
         on_event: &mut (dyn FnMut(Event) + Send),
     ) -> DiffView {
-        let view = diff::without_changes_in(self.local(words).check(text), code);
+        let view = diff::without_changes_in(self.local(&job.dialect, &job.words).check(&job.text), code);
         on_event(Event::Local { view: view.clone(), ms: started.elapsed().as_millis() as u64 });
         view
     }
@@ -435,6 +429,35 @@ fn source_name(profile: &ProviderProfile, backup: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn each_review_uses_its_own_spelling_even_after_a_stale_warm_up() {
+        use harper_core::Dialect;
+        let engine = Engine::default();
+        let config = crate::Config::default();
+        let mut job = Job {
+            text: "We meet at noon.".into(),
+            preset: config.default_preset().clone(),
+            steer: None,
+            profile: None,
+            style_notes: String::new(),
+            dialect: config.dialect,
+            words: vec!["Brynlee".into()],
+            code: Vec::new(),
+            local_checks: true,
+            builtin_ai: false,
+        };
+        engine.prepare("British English", &job.words);
+        engine.prepare("American English", &job.words);
+        for (name, expected) in [("British English", Dialect::British), ("American English", Dialect::American)] {
+            job.dialect = name.into();
+            engine.run(job.clone(), &mut |_| {}).await;
+            let cached = engine.local.lock().unwrap().clone().unwrap();
+            assert_eq!(cached.dialect, expected);
+            assert_eq!(cached.words, job.words);
+            assert!(Arc::ptr_eq(&cached, &engine.local(name, &job.words)));
+        }
+    }
 
     /// The changes a revision would start out with rejected, as their original text.
     fn kept(original: &str, revised: &str, words: &[&str]) -> Vec<String> {

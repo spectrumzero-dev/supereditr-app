@@ -5,7 +5,7 @@ use crate::guard;
 use crate::lang;
 use crate::local::LocalChecker;
 use crate::prompts::{self, Preset, PromptInput};
-use crate::provider::{ProviderKind, ProviderProfile, Providers};
+use crate::provider::{ChatRequest, ProviderError, ProviderKind, ProviderProfile, Providers};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -211,6 +211,45 @@ const NEEDS_AI: &str = "Turn on Apple Intelligence or connect an AI in Settings 
 const NEEDS_AI: &str =
     "Connect an AI in Settings, such as Ollama on this computer, to rewrite or check non-English text.";
 
+#[cfg(test)]
+mod routing;
+
+/// Only the provider operations needed during a review.
+trait ReviewProviders {
+    async fn builtin(&self) -> Option<ProviderProfile>;
+    async fn stream(
+        &self,
+        profile: &ProviderProfile,
+        request: &ChatRequest,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<String, ProviderError>;
+}
+
+impl ReviewProviders for Providers {
+    async fn builtin(&self) -> Option<ProviderProfile> {
+        let profile = ProviderProfile::new(ProviderKind::AppleIntelligence);
+        crate::provider::apple_helper_path(&profile.base_url)?;
+        self.apple_status(&profile).await.available.then_some(profile)
+    }
+
+    async fn stream(
+        &self,
+        profile: &ProviderProfile,
+        request: &ChatRequest,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<String, ProviderError> {
+        Providers::stream(self, profile, request, on_delta).await
+    }
+}
+
+fn preview_due(last: &mut Option<Duration>, elapsed: Duration) -> bool {
+    if last.is_some_and(|then| elapsed.saturating_sub(then) < FRAME) {
+        return false;
+    }
+    *last = Some(elapsed);
+    true
+}
+
 impl Engine {
     /// Warm the same checker a review with these settings will use.
     pub fn prepare(&self, dialect: &str, words: &[String]) {
@@ -233,12 +272,14 @@ impl Engine {
     /// Apple's on-device model, when it is ready on this Mac. It reviews when no other AI is chosen
     /// and takes over when the chosen one can't answer.
     pub async fn builtin(&self) -> Option<ProviderProfile> {
-        let profile = ProviderProfile::new(ProviderKind::AppleIntelligence);
-        crate::provider::apple_helper_path(&profile.base_url)?;
-        self.providers.apple_status(&profile).await.available.then_some(profile)
+        self.providers.builtin().await
     }
 
     pub async fn run(&self, job: Job, on_event: &mut (dyn FnMut(Event) + Send)) {
+        self.run_with(&self.providers, job, on_event).await
+    }
+
+    async fn run_with(&self, providers: &impl ReviewProviders, job: Job, on_event: &mut (dyn FnMut(Event) + Send)) {
         // A secret is never reviewed: not by the offline checker, and never sent to any AI.
         if let Some(found) =
             crate::sensitive::find(&job.text).or_else(|| job.steer.as_deref().and_then(crate::sensitive::find))
@@ -254,7 +295,7 @@ impl Engine {
 
         let profile = match job.profile.clone() {
             Some(profile) => Some(profile),
-            None if job.builtin_ai => self.builtin().await,
+            None if job.builtin_ai => providers.builtin().await,
             None => None,
         };
         // The offline checker is the basic level: with no AI it is the review, and when the AI
@@ -303,16 +344,16 @@ impl Engine {
         let original = job.text.clone();
         let mut raw = String::new();
         let mut first_token: Option<u64> = None;
-        let mut last_frame = Instant::now() - FRAME;
+        let mut last_frame = None;
         let mut source = source_name(&profile, false);
         let mut backup_for: Option<String> = None;
         let result = loop {
             let result = {
                 let mut on_delta = |delta: &str| {
                     raw.push_str(delta);
-                    let first = *first_token.get_or_insert_with(|| started.elapsed().as_millis() as u64);
-                    if last_frame.elapsed() >= FRAME {
-                        last_frame = Instant::now();
+                    let elapsed = started.elapsed();
+                    let first = *first_token.get_or_insert(elapsed.as_millis() as u64);
+                    if preview_due(&mut last_frame, elapsed) {
                         let partial = prompts::clean_partial(&original, &raw);
                         on_event(Event::Partial {
                             view: diff::stream_view(&original, &partial),
@@ -321,7 +362,7 @@ impl Engine {
                         });
                     }
                 };
-                self.providers.stream(&profile, &request, &mut on_delta).await
+                providers.stream(&profile, &request, &mut on_delta).await
             };
             // A chosen AI that fails before writing anything (offline, bad key, rate limit) hands
             // the review to Apple Intelligence. Once text has streamed, the failure is reported.
@@ -329,7 +370,7 @@ impl Engine {
                 && raw.is_empty()
                 && profile.kind != ProviderKind::AppleIntelligence
                 && job.builtin_ai
-                && let Some(builtin) = self.builtin().await
+                && let Some(builtin) = providers.builtin().await
             {
                 // The panel adds ". Apple Intelligence answered instead.", so no period of its own.
                 let reason = error.to_string();

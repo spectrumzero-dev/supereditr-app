@@ -368,29 +368,6 @@ async fn engine_leaves_code_the_app_formats_as_written() {
 }
 
 #[tokio::test]
-async fn engine_falls_back_to_the_offline_checker_when_the_ai_fails() {
-    let (url, _) = mock_server(vec![(500, "application/json", "{}".into())]).await;
-    let engine = Engine::default();
-    let config = supereditr_core::Config::default();
-    let job = Job {
-        text: "This is an test.".into(),
-        preset: config.default_preset().clone(),
-        steer: None,
-        profile: Some(profile(ProviderKind::OpenAiCompatible, &url, "local-model")),
-        style_notes: String::new(),
-        dialect: "American English".into(),
-        words: Vec::new(),
-        code: Vec::new(),
-        local_checks: true,
-        builtin_ai: false,
-    };
-    let mut events = Vec::new();
-    engine.run(job, &mut |e| events.push(e)).await;
-    assert!(matches!(events.first(), Some(Event::Local { .. })), "{events:?}");
-    assert!(matches!(events.last(), Some(Event::Failed { local_only: true, .. })), "{events:?}");
-}
-
-#[tokio::test]
 async fn engine_works_offline_without_a_provider() {
     let engine = Engine::default();
     let config = supereditr_core::Config::default();
@@ -498,80 +475,6 @@ async fn refusals_and_filters_are_declines() {
         stream_error(ProviderKind::Gemini, "gemini-2.5-flash-lite", "text/event-stream", gemini).await,
     ] {
         assert!(error.contains("declined"), "{error}");
-    }
-}
-
-#[tokio::test]
-async fn engine_rejects_an_empty_revision() {
-    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"  \"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-    let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let config = supereditr_core::Config::default();
-    let job = Job {
-        text: "Keep this text.".into(),
-        preset: config.default_preset().clone(),
-        steer: None,
-        profile: Some(profile(ProviderKind::OpenAiCompatible, &url, "local-model")),
-        style_notes: String::new(),
-        dialect: "American English".into(),
-        words: Vec::new(),
-        code: Vec::new(),
-        local_checks: false,
-        builtin_ai: false,
-    };
-    let mut events = Vec::new();
-    Engine::default().run(job, &mut |e| events.push(e)).await;
-    assert!(matches!(events.last(), Some(Event::Failed { .. })), "{events:?}");
-}
-
-#[tokio::test]
-async fn engine_rejects_a_wrapped_empty_revision() {
-    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"<text></text>\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
-    let (url, _) = mock_server(vec![(200, "text/event-stream", body.into())]).await;
-    let config = supereditr_core::Config::default();
-    let job = Job {
-        text: "Keep this text.".into(),
-        preset: config.default_preset().clone(),
-        steer: None,
-        profile: Some(profile(ProviderKind::OpenAiCompatible, &url, "local-model")),
-        style_notes: String::new(),
-        dialect: "American English".into(),
-        words: Vec::new(),
-        code: Vec::new(),
-        local_checks: false,
-        builtin_ai: false,
-    };
-    let mut events = Vec::new();
-    Engine::default().run(job, &mut |e| events.push(e)).await;
-    assert!(matches!(events.last(), Some(Event::Failed { .. })), "{events:?}");
-}
-
-#[tokio::test]
-async fn engine_rejects_an_answer_to_the_selection() {
-    // Proofread on a selected question, answered in `<text>` blocks the way Apple's model did.
-    let reply =
-        "Here are a few tips:</text>\\n<text>1. Use a wired connection.</text>\\n<text>2. Close other apps.</text>";
-    let body = format!(
-        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}},\"finish_reason\":\"stop\"}}]}}\n\ndata: [DONE]\n\n"
-    );
-    let (url, _) = mock_server(vec![(200, "text/event-stream", body)]).await;
-    let config = supereditr_core::Config::default();
-    let job = Job {
-        text: "Are there any tricks to improve latency?".into(),
-        preset: config.default_preset().clone(),
-        steer: None,
-        profile: Some(profile(ProviderKind::OpenAiCompatible, &url, "local-model")),
-        style_notes: String::new(),
-        dialect: "American English".into(),
-        words: Vec::new(),
-        code: Vec::new(),
-        local_checks: false,
-        builtin_ai: false,
-    };
-    let mut events = Vec::new();
-    Engine::default().run(job, &mut |e| events.push(e)).await;
-    match events.last() {
-        Some(Event::Failed { message, .. }) => assert!(message.contains("instead of editing"), "{message}"),
-        other => panic!("expected a failure, got {other:?}"),
     }
 }
 

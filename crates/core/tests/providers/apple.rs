@@ -26,7 +26,6 @@ while IFS= read -r line; do
         *ANSWERS*)
           answer='{{"type":"done","id":%s,"text":"Here are a few tips:</text>\\n<text>1. Use a wired connection.</text>"}}\n'
           case "$line" in
-            *'"guided":true'*ANSWERS_GUIDED*|*ANSWERS_GUIDED*'"guided":true'*) printf "$answer" "$id" ;;
             *'"guided":true'*) printf '{{"type":"done","id":%s,"text":"Are there any tricks to improve latency, ANSWERS?"}}\n' "$id" ;;
             *) printf "$answer" "$id" ;;
           esac ;;
@@ -189,19 +188,4 @@ async fn an_answer_is_retried_with_guided_generation() {
     let requests: Vec<&str> = sent.lines().filter(|l| l.contains(r#""type":"request""#)).collect();
     assert_eq!(requests.len(), 2, "{sent}");
     assert!(requests[0].contains(r#""guided":false"#) && requests[1].contains(r#""guided":true"#), "{sent}");
-}
-
-#[tokio::test]
-async fn a_retry_that_still_answers_fails_once() {
-    use supereditr_core::{Engine, Event};
-    let (helper, log) = mock_helper("guided-stubborn", AVAILABLE);
-    let mut events = Vec::new();
-    let job = proofread_job(&helper, "are there any tricks to improve latency, ANSWERS_GUIDED?");
-    Engine::default().run(job, &mut |e| events.push(e)).await;
-    match events.last() {
-        Some(Event::Failed { message, .. }) => assert!(message.contains("instead of editing"), "{message}"),
-        other => panic!("expected a failure, got {other:?}"),
-    }
-    let sent = std::fs::read_to_string(log).unwrap();
-    assert_eq!(sent.lines().filter(|l| l.contains(r#""type":"request""#)).count(), 2, "one retry only: {sent}");
 }

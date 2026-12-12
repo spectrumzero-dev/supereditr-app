@@ -433,6 +433,11 @@ rm -rf "$OUT/vm"
 vm "Remove-Item -Recurse -Force $REMOTE -ErrorAction SilentlyContinue" > /dev/null
 
 [[ -f "$OUT/summary.txt" ]] && cat "$OUT/summary.txt"
+# Keep bounded diagnostics in the job log after the smoke artifact expires. Never print
+# arbitrary format names, process names or other capture.log contents here.
+if [[ -f "$OUT/capture.log" ]]; then
+  sed 's/\r$//' "$OUT/capture.log" | grep -E '^[0-9]+[.][0-9]+ clipboard timeout: owner=(chrome|edge|powershell|supereditr|other|unknown) format=[0-9]+ opened_ms=([0-9]+|-) reading_ms=([0-9]+|-) waited_ms=[0-9]+ stop_ms=[0-9]+$' || true
+fi
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f "$OUT/timings.tsv" ]]; then
   { printf '### Windows UI smoke tests: seconds per case, slowest first\n\n| Case | Seconds |\n| --- | ---: |\n'
     awk -F '\t' '{ printf "| %s | %s |\n", $1, $2 }' "$OUT/timings.tsv"; } >> "$GITHUB_STEP_SUMMARY"

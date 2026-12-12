@@ -54,7 +54,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Run every check
+      - name: Run platform checks
+        env:
+          NOTICES_CHECKED_SEPARATELY: '1'
         run: ./scripts/check.sh
 
   check-linux:
@@ -87,7 +89,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Run every check
+      - name: Run platform checks
+        env:
+          NOTICES_CHECKED_SEPARATELY: '1'
         run: ./scripts/check.sh
 
   check-windows:
@@ -114,11 +118,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
-      - name: Run every check
+      - name: Run platform checks
+        env:
+          NOTICES_CHECKED_SEPARATELY: '1'
         run: ./scripts/check.sh
 
-  # Whether the committed third-party notices match the lockfiles. scripts/check.sh checks this too,
-  # but on Dependabot's pull requests the check jobs rewrite the file instead; this job reports it.
+  # One required comparison covers all six desktop targets. The parallel jobs still regenerate
+  # on Dependabot pull requests so their tests can run against the updated dependency tree.
   # To fix it, on the pull request's branch: npm --prefix ui ci && python3 -I scripts/third-party-notices.py
   # then commit ui/src/settings/third-party-notices.json and push.
   notices:

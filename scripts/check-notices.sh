@@ -8,6 +8,11 @@
 # build and tests there show their own result against the notices the update needs. CI's notices job
 # never sets it, so an out-of-date file still fails that pull request.
 set -euo pipefail
+# Only the platform jobs set this. The required notices job compares the committed file.
+if [[ "${NOTICES_CHECKED_SEPARATELY:-}" == 1 && -z "${REGENERATE_NOTICES:-}" ]]; then
+  echo "Checking the committed file in the separate notices job."
+  exit 0
+fi
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 [ -d ui/node_modules ] || npm --prefix ui ci

@@ -38,7 +38,7 @@ concurrency:
 jobs:
   # Whether a pull request changes documentation only. A pull request is checked out as its merge
   # into the base branch, whose first parent is the base, so the two newest commits hold the whole
-  # change. If this job fails, the four jobs below don't run and the pull request can't merge.
+  # change. If this job fails, the four jobs below fail too and the pull request can't merge.
   scope:
     if: github.repository == 'spectrumzero-dev/supereditr-app'
     runs-on: ubuntu-latest
@@ -55,21 +55,30 @@ jobs:
         # Named, so the shell stops when git fails rather than passing an empty list on.
         shell: bash
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # A rename counts as a deletion and an addition, so both of its paths are judged.
-            git diff --name-only --no-renames HEAD^1 HEAD | ./scripts/ci-scope.sh | tee -a "$GITHUB_OUTPUT"
-          else
+          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             echo "docs_only=false" | tee -a "$GITHUB_OUTPUT"
+          elif ! git diff --quiet HEAD^1 HEAD -- scripts/ci-scope.sh; then
+            # A change to the classifier is never trusted to classify itself.
+            echo "docs_only=false" | tee -a "$GITHUB_OUTPUT"
+          else
+            # A rename counts as a deletion and an addition, so both of its paths are judged.
+            # Without core.quotePath=false Git would quote a non-ASCII path, and it would not match.
+            git -c core.quotePath=false diff --name-only --no-renames HEAD^1 HEAD | ./scripts/ci-scope.sh | tee -a "$GITHUB_OUTPUT"
           fi
 
   check-macos:
     needs: scope
-    if: github.repository == 'spectrumzero-dev/supereditr-app'
+    # Runs even when scope failed, so that the job fails instead of being skipped: a skipped
+    # required check would let the pull request merge.
+    if: ${{ !cancelled() && github.repository == 'spectrumzero-dev/supereditr-app' }}
     runs-on: ${{ needs.scope.outputs.docs_only == 'true' && 'ubuntu-latest' || 'macos-15' }}
     timeout-minutes: 45
     env:
       REGENERATE_NOTICES: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && '1' || '' }}
     steps:
+      - name: Stop if the change could not be classified
+        if: needs.scope.result != 'success'
+        run: exit 1
       - name: Nothing to check in a documentation-only change
         if: needs.scope.outputs.docs_only == 'true'
         run: echo "This pull request changes documentation only, so the platform checks are skipped."
@@ -102,7 +111,9 @@ jobs:
 
   check-linux:
     needs: scope
-    if: github.repository == 'spectrumzero-dev/supereditr-app'
+    # Runs even when scope failed, so that the job fails instead of being skipped: a skipped
+    # required check would let the pull request merge.
+    if: ${{ !cancelled() && github.repository == 'spectrumzero-dev/supereditr-app' }}
     runs-on: ubuntu-latest
     # Arch Linux, as Omarchy is: the app builds against the same WebKitGTK and GTK it ships with.
     container: archlinux:latest
@@ -116,6 +127,9 @@ jobs:
       REQUIRE_CARGO_DENY: 1
       REGENERATE_NOTICES: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && '1' || '' }}
     steps:
+      - name: Stop if the change could not be classified
+        if: needs.scope.result != 'success'
+        run: exit 1
       - name: Nothing to check in a documentation-only change
         if: needs.scope.outputs.docs_only == 'true'
         run: echo "This pull request changes documentation only, so the platform checks are skipped."
@@ -146,7 +160,9 @@ jobs:
 
   check-windows:
     needs: scope
-    if: github.repository == 'spectrumzero-dev/supereditr-app'
+    # Runs even when scope failed, so that the job fails instead of being skipped: a skipped
+    # required check would let the pull request merge.
+    if: ${{ !cancelled() && github.repository == 'spectrumzero-dev/supereditr-app' }}
     runs-on: ${{ needs.scope.outputs.docs_only == 'true' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 60
     env:
@@ -156,6 +172,9 @@ jobs:
         # Git Bash, which runs check.sh as on the other systems.
         shell: bash
     steps:
+      - name: Stop if the change could not be classified
+        if: needs.scope.result != 'success'
+        run: exit 1
       - name: Nothing to check in a documentation-only change
         if: needs.scope.outputs.docs_only == 'true'
         run: echo "This pull request changes documentation only, so the platform checks are skipped."
@@ -188,10 +207,15 @@ jobs:
   # then commit ui/src/settings/third-party-notices.json and push.
   notices:
     needs: scope
-    if: github.repository == 'spectrumzero-dev/supereditr-app'
+    # Runs even when scope failed, so that the job fails instead of being skipped: a skipped
+    # required check would let the pull request merge.
+    if: ${{ !cancelled() && github.repository == 'spectrumzero-dev/supereditr-app' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Stop if the change could not be classified
+        if: needs.scope.result != 'success'
+        run: exit 1
       - name: Nothing to check in a documentation-only change
         if: needs.scope.outputs.docs_only == 'true'
         run: echo "This pull request changes documentation only, so the notices check is skipped."

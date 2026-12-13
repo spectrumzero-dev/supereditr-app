@@ -9,6 +9,7 @@ scope() { printf '%s' "$1" | "$HERE/../scripts/ci-scope.sh"; }
 
 check "root Markdown is documentation" "$(scope $'README.md\nAGENTS.md\n')" docs_only=true
 check "Markdown under docs/ is documentation" "$(scope $'docs/testing.md\ndocs/deep/er/notes.md\n')" docs_only=true
+check "a non-ASCII Markdown name is documentation" "$(scope $'docs/café.md\n')" docs_only=true
 check "a last line without a newline counts" "$(scope 'README.md')" docs_only=true
 check "code beside documentation runs the checks" "$(scope $'README.md\nsrc-tauri/src/lib.rs\n')" docs_only=false
 check "a last code line without a newline counts" "$(scope $'README.md\nscripts/check.sh')" docs_only=false

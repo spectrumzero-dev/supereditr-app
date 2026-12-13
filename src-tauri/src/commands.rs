@@ -158,23 +158,35 @@ pub fn overlay_typing(app: AppHandle, typing: bool) {
 }
 
 /// "Always keep" in the panel: adds a word to the author's word list. Returns false when the list
-/// already has it.
+/// already has it. A save waits for any change to the settings under way, such as a key the
+/// credential store is saving (see [`away_from_windows`]).
 #[tauri::command]
-pub fn add_word(app: AppHandle, state: State<'_, AppState>, word: String) -> CmdResult<bool> {
+pub async fn add_word(app: AppHandle, word: String) -> CmdResult<bool> {
+    let handle = app.clone();
+    away_from_windows(&app, move || add_word_now(&handle, &handle.state(), word)).await
+}
+
+fn add_word_now(app: &AppHandle, state: &AppState, word: String) -> CmdResult<bool> {
     let saved = state
         .update_config(None, |_, config| supereditr_core::words::add(&mut config.words, &word).then_some(()))
         .map_err(|e| e.to_string())?;
     if saved.is_none() {
         return Ok(false);
     }
-    prepare_checker(&state);
+    prepare_checker(state);
     let _ = app.emit_to("settings", "settings:reload", ());
     Ok(true)
 }
 
-/// The panel's key tips were closed: turns "always show" off, so they stay closed.
+/// The panel's key tips were closed: turns "always show" off, so they stay closed. Saved away from
+/// the windows, as [`add_word`] is.
 #[tauri::command]
-pub fn hide_tips(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+pub async fn hide_tips(app: AppHandle) -> CmdResult<()> {
+    let handle = app.clone();
+    away_from_windows(&app, move || hide_tips_now(&handle, &handle.state())).await
+}
+
+fn hide_tips_now(app: &AppHandle, state: &AppState) -> CmdResult<()> {
     let saved = state
         .update_config(None, |_, config| {
             let changed = config.always_show_tips;
@@ -721,11 +733,16 @@ fn commit_activation(state: &AppState, checked: &ProviderProfile, model: Option<
     })
 }
 
+/// Saved away from the windows, as [`add_word`] is.
 #[tauri::command]
-pub fn use_builtin_provider(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
-    state.use_builtin_provider()?;
-    crate::show_ai_status(&app);
-    Ok(())
+pub async fn use_builtin_provider(app: AppHandle) -> CmdResult<()> {
+    let handle = app.clone();
+    away_from_windows(&app, move || {
+        handle.state::<AppState>().use_builtin_provider()?;
+        crate::show_ai_status(&handle);
+        Ok(())
+    })
+    .await
 }
 
 fn unique_id(settings: &ConfigFile, kind: ProviderKind) -> String {
@@ -740,8 +757,14 @@ fn unique_id(settings: &ConfigFile, kind: ProviderKind) -> String {
     id
 }
 
+/// Saved away from the windows, as [`add_word`] is.
 #[tauri::command]
-pub fn add_provider(state: State<'_, AppState>, kind: ProviderKind) -> CmdResult<ProviderProfile> {
+pub async fn add_provider(app: AppHandle, kind: ProviderKind) -> CmdResult<ProviderProfile> {
+    let handle = app.clone();
+    away_from_windows(&app, move || add_provider_now(&handle.state(), kind)).await
+}
+
+fn add_provider_now(state: &AppState, kind: ProviderKind) -> CmdResult<ProviderProfile> {
     state.update_provider_config(None, |settings, config| {
         let mut profile = ProviderProfile::new(kind);
         profile.id = unique_id(settings, kind);
@@ -1060,11 +1083,12 @@ pub fn fit_on_screen(window: &tauri::WebviewWindow, height: Option<f64>) {
 
 /// Turns SuperEditr's shortcuts off while Settings records one (see `hotkeys::pause`). Returns once
 /// the keys are free, with why not if they aren't, so Settings starts recording only then. On
-/// Hyprland that takes a request per shortcut (see [`away_from_windows`]).
+/// Hyprland that takes a request per shortcut (see [`away_from_windows`]). `request` numbers each
+/// call in the order Settings made it (see `hotkeys::pause`).
 #[tauri::command]
-pub async fn pause_shortcuts(app: AppHandle, paused: bool) -> Vec<String> {
+pub async fn pause_shortcuts(app: AppHandle, paused: bool, request: u64) -> Vec<String> {
     let handle = app.clone();
-    away_from_windows(&app, move || hotkeys::pause(&handle, paused)).await
+    away_from_windows(&app, move || hotkeys::pause(&handle, paused, request)).await
 }
 
 /// Whether macOS opens SuperEditr when the user logs in, including after a restart.

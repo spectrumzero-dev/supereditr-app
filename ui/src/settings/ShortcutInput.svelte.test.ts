@@ -28,6 +28,17 @@ describe("ShortcutInput", () => {
     expect(await screen.findByText("Type shortcut…")).toBeTruthy();
   });
 
+  it("cancels with Esc while the shortcuts are being freed, and never starts recording", async () => {
+    render(ShortcutInput, props);
+    await fireEvent.click(screen.getByRole("button"));
+    await fireEvent.keyDown(window, { key: "Escape" });
+    expect(pauseShortcuts).toHaveBeenLastCalledWith(false);
+    finishPause([]);
+    await tick();
+    await tick();
+    expect(screen.queryByText("Type shortcut…")).toBeNull();
+  });
+
   it("says why when the shortcuts couldn’t be freed, and turns them back on", async () => {
     render(ShortcutInput, props);
     await fireEvent.click(screen.getByRole("button"));

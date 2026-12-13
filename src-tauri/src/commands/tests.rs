@@ -809,18 +809,14 @@ const ON_THE_MAIN_THREAD: &[&str] = &[
     "open_apple_intelligence_settings",
     "update_now",
     "update_status",
-    // Memory, a settings save, or one bounded request.
+    // Memory, a settings read, or one bounded request.
     "accessibility_status",
-    "add_provider",
-    "add_word",
     "app_info",
     "check_shortcut",
     "claude_sign_in",
     "default_presets",
-    "hide_tips",
     "launch_at_login",
     "password_managers",
-    "use_builtin_provider",
     // Hand their work off on Linux (see `hand_off`).
     "resize_overlay",
     "review_playground",
@@ -875,6 +871,11 @@ fn commands_that_can_wait_for_seconds_work_away_from_the_windows() {
         "set_up_omarchy",
         "remove_omarchy_setup",
         "pause_shortcuts",
+        // They save the settings, which waits for a key being saved (see `AppState::settings`).
+        "add_word",
+        "hide_tips",
+        "add_provider",
+        "use_builtin_provider",
     ] {
         let start = source.find(&format!("pub async fn {name}(")).unwrap_or_else(|| panic!("{name} isn't async"));
         let body = &source[start..];

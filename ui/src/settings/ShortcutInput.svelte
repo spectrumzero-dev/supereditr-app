@@ -28,8 +28,8 @@
 
   /** Counts presses of the button, so a pause that finishes after a newer press starts nothing. */
   let asked = 0;
-  /** A pause asked for that hasn't finished yet. */
-  let pausing = false;
+  /** A pause asked for that hasn't finished yet. Esc, a click elsewhere or leaving cancels it. */
+  let pausing = $state(false);
 
   async function setRecording(on: boolean) {
     const ask = ++asked;
@@ -72,7 +72,7 @@
   // Clicking a button doesn't focus it in macOS's web view, so keys are caught on the window while
   // recording. Esc, a click elsewhere, or leaving the window cancels.
   $effect(() => {
-    if (!recording) return;
+    if (!recording && !pausing) return;
     button?.focus();
     const away = (e: PointerEvent) => !button?.contains(e.target as Node) && setRecording(false);
     const cancel = () => setRecording(false);
@@ -94,7 +94,13 @@
   });
 
   function onkeydown(e: KeyboardEvent) {
-    if (!recording) return;
+    if (!recording) {
+      if (pausing && e.key === "Escape") {
+        e.preventDefault();
+        setRecording(false);
+      }
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     if (e.repeat) return;
@@ -136,7 +142,7 @@
 </script>
 
 <span class="wrap">
-  <button class="shortcut" class:recording bind:this={button} aria-labelledby={`${labelledby} ${valueId}`} aria-describedby={describedby} onclick={() => setRecording(!recording)}>
+  <button class="shortcut" class:recording bind:this={button} aria-labelledby={`${labelledby} ${valueId}`} aria-describedby={describedby} onclick={() => setRecording(!recording && !pausing)}>
     <span id={valueId} class:muted={!recording && !value}>
       {#if recording}
         {first ? `${keySymbols(first)} … press again for a double press` : "Type shortcut…"}

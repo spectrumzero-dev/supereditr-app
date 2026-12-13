@@ -53,6 +53,8 @@ pub struct Registry {
     overlay_active: Mutex<bool>,
     /// Settings is recording a shortcut: every SuperEditr shortcut is off, so the keys reach it.
     paused: Mutex<bool>,
+    /// The number of the latest pause or resume Settings asked for (see [`pause`]).
+    pause_request: Mutex<u64>,
 }
 
 const OVERLAY_APPLY: &str = "Alt+Enter";
@@ -197,13 +199,19 @@ pub fn taken_by_another_app(app: &AppHandle, accelerator: &str) -> bool {
 /// (Quick fix, a style) reaches the recorder instead of running, then turns them back on. Returns
 /// once that's done, with any problems.
 ///
+/// `request` numbers it in the order Settings asked: requests can reach here in any order, and one
+/// older than the latest changes nothing, as a newer one already set the state.
+///
 /// On Linux it runs off the main thread (see `commands::away_from_windows`): Hyprland takes a
 /// request per shortcut. A pause asked for while another is binding waits for it, even when the
 /// state is already the one asked for, so it returns only once the keys are free.
-pub fn pause(app: &AppHandle, paused: bool) -> Vec<String> {
+pub fn pause(app: &AppHandle, paused: bool, request: u64) -> Vec<String> {
     let registry = app.state::<Registry>();
     {
         let mut current = registry.paused.lock().unwrap();
+        if !newest(&mut registry.pause_request.lock().unwrap(), request) {
+            return Vec::new();
+        }
         #[cfg(not(target_os = "linux"))]
         if *current == paused {
             return Vec::new();
@@ -234,6 +242,15 @@ pub fn pause(app: &AppHandle, paused: bool) -> Vec<String> {
     }
     #[cfg(not(target_os = "linux"))]
     Vec::new()
+}
+
+/// Whether `request` is newer than any seen so far, which it then becomes.
+fn newest(latest: &mut u64, request: u64) -> bool {
+    if request <= *latest {
+        return false;
+    }
+    *latest = request;
+    true
 }
 
 /// Held while SuperEditr binds or unbinds its keys in the compositor, from deciding to the last
@@ -578,6 +595,18 @@ mod tests {
         early.join().unwrap();
         late.join().unwrap();
         assert_eq!(*done.lock().unwrap(), ["bind", "bind"], "both acted on the latest state");
+    }
+
+    /// Settings leaves the page while its pause is still on its way: the resume, asked for later,
+    /// reaches SuperEditr first, and the late pause must leave the shortcuts on.
+    #[test]
+    fn a_pause_that_arrives_after_a_newer_resume_changes_nothing() {
+        let mut latest = 0;
+        let (pause, resume) = (10, 11);
+        assert!(newest(&mut latest, resume));
+        assert!(!newest(&mut latest, pause), "the older pause is dropped");
+        assert!(!newest(&mut latest, resume), "a request is applied once");
+        assert!(newest(&mut latest, 12));
     }
 
     #[cfg(windows)]

@@ -19,6 +19,10 @@ check "an image under docs/ runs the checks" "$(scope $'docs/panel.png\n')" docs
 check "a workflow runs the checks" "$(scope $'.github/workflows/ci.yml\n')" docs_only=false
 check "a root file that only ends in md runs the checks" "$(scope $'notmd\n')" docs_only=false
 check "a folder named like a Markdown file runs the checks" "$(scope $'notes.md/build.rs\n')" docs_only=false
+check "a name Windows cannot check out runs the checks" "$(scope $'docs/Setup: Windows.md\n')" docs_only=false
+check "a part ending in a dot runs the checks" "$(scope $'docs/notes./a.md\n')" docs_only=false
+check "a Windows device name runs the checks" "$(scope $'docs/nul.md\n')" docs_only=false
+check "a name with spaces and dots inside is documentation" "$(scope $'docs/v1.2 release notes.md\n')" docs_only=true
 check "no changed paths run the checks" "$(scope '')" docs_only=false
 
 exit "$failed"

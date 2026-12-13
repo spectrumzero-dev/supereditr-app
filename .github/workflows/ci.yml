@@ -10,6 +10,12 @@ name: CI
 # workflow by hand (Actions, CI, Run workflow) on a branch that changes how the app is packaged.
 # .github/pr-land-checks lists the jobs a pull request waits for before it merges.
 #
+# A pull request that changes documentation only (scripts/ci-scope.sh: Markdown at the repository
+# root or under docs/) has nothing for those four jobs to check, because scripts/check.sh reads no
+# such file. The scope job finds that out first, and each of the four then runs one step on a Linux
+# runner and succeeds, so the checks a pull request waits for still report. Pushes to main and runs
+# started by hand always run every check.
+#
 # Dependabot updates Cargo.lock and ui/package-lock.json but not the third-party notices generated
 # from them. On its pull requests the check jobs rewrite the notices for that run only
 # (REGENERATE_NOTICES, see scripts/check-notices.sh), so the build and tests report on the update
@@ -30,36 +36,72 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check-macos:
+  # Whether a pull request changes documentation only. A pull request is checked out as its merge
+  # into the base branch, whose first parent is the base, so the two newest commits hold the whole
+  # change. If this job fails, the four jobs below don't run and the pull request can't merge.
+  scope:
     if: github.repository == 'spectrumzero-dev/supereditr-app'
-    runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      REGENERATE_NOTICES: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && '1' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Find out whether the change is documentation only
+        id: scope
+        # Named, so the shell stops when git fails rather than passing an empty list on.
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # A rename counts as a deletion and an addition, so both of its paths are judged.
+            git diff --name-only --no-renames HEAD^1 HEAD | ./scripts/ci-scope.sh | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "docs_only=false" | tee -a "$GITHUB_OUTPUT"
+          fi
+
+  check-macos:
+    needs: scope
+    if: github.repository == 'spectrumzero-dev/supereditr-app'
+    runs-on: ${{ needs.scope.outputs.docs_only == 'true' && 'ubuntu-latest' || 'macos-15' }}
+    timeout-minutes: 45
+    env:
+      REGENERATE_NOTICES: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && '1' || '' }}
+    steps:
+      - name: Nothing to check in a documentation-only change
+        if: needs.scope.outputs.docs_only == 'true'
+        run: echo "This pull request changes documentation only, so the platform checks are skipped."
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.docs_only != 'true'
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
       - name: Install the Rust toolchain from rust-toolchain.toml
+        if: needs.scope.outputs.docs_only != 'true'
         run: rustup toolchain install
       # Caches ~/.cargo and the compiled dependencies in target/, keyed on Cargo.lock and the
       # toolchain. A run whose key already exists saves nothing. Pushes to main and pull requests
       # from branches of this repository save; pull requests from forks only restore. A pull
       # request's cache is visible only to that pull request, never to main.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Run platform checks
+        if: needs.scope.outputs.docs_only != 'true'
         env:
           NOTICES_CHECKED_SEPARATELY: '1'
         run: ./scripts/check.sh --ci-macos
 
   check-linux:
+    needs: scope
     if: github.repository == 'spectrumzero-dev/supereditr-app'
     runs-on: ubuntu-latest
     # Arch Linux, as Omarchy is: the app builds against the same WebKitGTK and GTK it ships with.
@@ -74,29 +116,38 @@ jobs:
       REQUIRE_CARGO_DENY: 1
       REGENERATE_NOTICES: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && '1' || '' }}
     steps:
+      - name: Nothing to check in a documentation-only change
+        if: needs.scope.outputs.docs_only == 'true'
+        run: echo "This pull request changes documentation only, so the platform checks are skipped."
       # Installed before checkout, which needs git to fetch the repository rather than a tarball.
       # pacman's download sandbox can't set up its system-call filter in a container; packages are
       # still checked against their signatures.
       - name: Install the build dependencies
+        if: needs.scope.outputs.docs_only != 'true'
         run: |
           pacman -Syu --noconfirm --needed --disable-sandbox base-devel git rustup nodejs npm shellcheck cargo-deny \
             webkit2gtk-4.1 gtk3 libayatana-appindicator at-spi2-core librsvg
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           persist-credentials: false
       - name: Install the Rust toolchain from rust-toolchain.toml
+        if: needs.scope.outputs.docs_only != 'true'
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Run platform checks
+        if: needs.scope.outputs.docs_only != 'true'
         env:
           NOTICES_CHECKED_SEPARATELY: '1'
         run: ./scripts/check.sh --ci-linux
 
   check-windows:
+    needs: scope
     if: github.repository == 'spectrumzero-dev/supereditr-app'
-    runs-on: windows-latest
+    runs-on: ${{ needs.scope.outputs.docs_only == 'true' && 'ubuntu-latest' || 'windows-latest' }}
     timeout-minutes: 60
     env:
       REGENERATE_NOTICES: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && '1' || '' }}
@@ -105,20 +156,28 @@ jobs:
         # Git Bash, which runs check.sh as on the other systems.
         shell: bash
     steps:
+      - name: Nothing to check in a documentation-only change
+        if: needs.scope.outputs.docs_only == 'true'
+        run: echo "This pull request changes documentation only, so the platform checks are skipped."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
       - name: Install the Rust toolchain from rust-toolchain.toml
+        if: needs.scope.outputs.docs_only != 'true'
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Run platform checks
+        if: needs.scope.outputs.docs_only != 'true'
         env:
           NOTICES_CHECKED_SEPARATELY: '1'
         run: ./scripts/check.sh --ci-windows
@@ -128,21 +187,29 @@ jobs:
   # To fix it, on the pull request's branch: npm --prefix ui ci && python3 -I scripts/third-party-notices.py
   # then commit ui/src/settings/third-party-notices.json and push.
   notices:
+    needs: scope
     if: github.repository == 'spectrumzero-dev/supereditr-app'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Nothing to check in a documentation-only change
+        if: needs.scope.outputs.docs_only == 'true'
+        run: echo "This pull request changes documentation only, so the notices check is skipped."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.scope.outputs.docs_only != 'true'
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
       - name: Install the Rust toolchain from rust-toolchain.toml
+        if: needs.scope.outputs.docs_only != 'true'
         run: rustup toolchain install
       - name: Check the third-party notices
+        if: needs.scope.outputs.docs_only != 'true'
         run: ./scripts/check-notices.sh
 
   # The installer, unsigned and without updater files: a release build of the app, bundled the way

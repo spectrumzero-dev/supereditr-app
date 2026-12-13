@@ -861,7 +861,8 @@ fn only_reviewed_commands_run_on_the_main_thread() {
 /// thread on Linux.
 #[test]
 fn commands_that_can_wait_for_seconds_work_away_from_the_windows() {
-    let source = include_str!("../commands.rs");
+    // A Windows checkout ends lines with CR LF.
+    let source = include_str!("../commands.rs").replace("\r\n", "\n");
     for name in [
         "get_settings",
         "save_settings",

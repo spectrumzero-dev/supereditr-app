@@ -6,7 +6,19 @@ SuperEditr's tests come in layers, from pure functions to the app driving real a
 
 `./scripts/check.sh` writes one wall time per stage to stderr, for example `check ui-tests 4.312s`. A failure also reports elapsed seconds since the script started and the command’s exit status. A successful run ends with the total time. A skipped platform script can return almost immediately, so read its skip message too.
 
-In Windows CI the simulated rollback tests (`windows-smoke-lock`) run alongside Clippy while Cargo prepares dependencies. Both must pass before Rust tests start. After generated types are verified, the PowerShell lock tests (`windows-lock`) run alongside the UI checks. Both must pass before the wait tests start. Stage times overlap, so use the script total for elapsed time. Set `OVERLAP_SMOKE_LOCK=1` to exercise this schedule locally.
+## Which job runs each check
+
+With no arguments, `./scripts/check.sh` runs all checks available locally. Each required CI job passes its own scope so shared checks run once per workflow. No platform job has to wait for another.
+
+| Job | Checks |
+|---|---|
+| All three platforms | Install UI dependencies, run Clippy and workspace Rust tests, compare generated types, and build the UI. Rust compiles different platform modules and the build checks the installed bundle’s package paths. |
+| Linux (`--ci-linux`) | Check versions, formatting, scripts, dependency advisories, notice fixtures and the Omarchy widget. Run the UI type check, Node and simulated DOM tests, and simulated Windows rollback scenarios. |
+| macOS (`--ci-macos`) | Type-check the Swift smoke driver. |
+| Windows (`--ci-windows`) | Run PowerShell file-lock races alongside the UI build, then PowerShell wait and parsing tests. Missing PowerShell fails this job. |
+| Notices | Compare the committed notices against all desktop targets. Dependabot platform jobs still regenerate their temporary copies before building. |
+
+The UI tests select the platform in the fixture, and the rollback scenarios use a simulated SSH host. Neither needs a live desktop. The full local run still supports `OVERLAP_SMOKE_LOCK=1` to run those scenarios alongside Clippy and the file-lock tests alongside UI checks.
 
 Compare a focused test with a second full run after the same edit and with dependencies installed. For CI, compare the time from the first job starting to the last finishing with the sum of individual job durations. The latter counts overlapping work and differs from billed minutes. Compare desktop smoke sections separately because they include real application and window waits.
 
@@ -27,7 +39,7 @@ A bug found by a smoke test usually gets its regression test one or two layers d
 | Contracts | That Rust and the UI, or the app and the live UI drivers, agree on names, types, strings and log lines | `tests/contracts/`, with a test on each side (see `AGENTS.md`) | `scripts/check.sh` |
 | Live UI (smoke) | The built app, driving real apps on a real desktop | `tests/ui/smoke.swift`, `tests/ui/linux/`, `tests/ui/windows/` | `scripts/ui-smoke.sh`, `scripts/ui-smoke-linux.sh`, `scripts/ui-smoke-windows.sh` |
 
-`scripts/check.sh` runs every layer but the last, on whichever system it runs on; CI runs it on macOS, Linux and Windows for every pull request. A platform's chain tests compile and run only on that platform, so a change to another system's code is first compiled and tested in CI. In one Apple silicon measurement on macOS 27.2 with Rust 1.99.1 and Node 26.13.0, `check.sh` took about 39 seconds with seeded Rust build artifacts and a fresh npm install, 18 seconds on a warm rerun, and 26 seconds after an incremental change. Median CI check-step times in a sample of 12 main runs were 104 seconds on macOS (11 comparable runs), 54 seconds on Linux and 116 seconds on Windows. Cold caches can take several minutes longer.
+A local `scripts/check.sh` runs every available layer except live UI. The required CI jobs together cover those layers on every pull request. A platform's chain tests compile and run only on that platform, so a change to another system's code is first compiled and tested in CI. In one Apple silicon measurement on macOS 27.2 with Rust 1.99.1 and Node 26.13.0, `check.sh` took about 39 seconds with seeded Rust build artifacts and a fresh npm install, 18 seconds on a warm rerun, and 26 seconds after an incremental change. Before CI split shared checks by platform, median check-step times in a sample of 12 main runs were 104 seconds on macOS (11 comparable runs), 54 seconds on Linux and 116 seconds on Windows. Cold caches can take several minutes longer.
 
 The macOS app suite includes an installed-app lookup for Finder by name and bundle ID, with PNG icon conversion. It needs access to the Mac's Launch Services and application icons. If a sandbox blocks that access, run the check in a session with normal access to those services.
 

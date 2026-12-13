@@ -57,7 +57,7 @@ jobs:
       - name: Run platform checks
         env:
           NOTICES_CHECKED_SEPARATELY: '1'
-        run: ./scripts/check.sh
+        run: ./scripts/check.sh --ci-macos
 
   check-linux:
     if: github.repository == 'spectrumzero-dev/supereditr-app'
@@ -92,7 +92,7 @@ jobs:
       - name: Run platform checks
         env:
           NOTICES_CHECKED_SEPARATELY: '1'
-        run: ./scripts/check.sh
+        run: ./scripts/check.sh --ci-linux
 
   check-windows:
     if: github.repository == 'spectrumzero-dev/supereditr-app'
@@ -120,9 +120,8 @@ jobs:
           save-if: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
       - name: Run platform checks
         env:
-          OVERLAP_SMOKE_LOCK: '1'
           NOTICES_CHECKED_SEPARATELY: '1'
-        run: ./scripts/check.sh
+        run: ./scripts/check.sh --ci-windows
 
   # One required comparison covers all six desktop targets. The parallel jobs still regenerate
   # on Dependabot pull requests so their tests can run against the updated dependency tree.

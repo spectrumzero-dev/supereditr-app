@@ -163,7 +163,9 @@ jobs:
     # Runs even when scope failed, so that the job fails instead of being skipped: a skipped
     # required check would let the pull request merge.
     if: ${{ !cancelled() && github.repository == 'spectrumzero-dev/supereditr-app' }}
-    runs-on: ${{ needs.scope.outputs.docs_only == 'true' && 'ubuntu-latest' || 'windows-latest' }}
+    # Always Windows, and always a checkout: a file name Windows cannot check out has to fail here,
+    # even in a documentation-only pull request.
+    runs-on: windows-latest
     timeout-minutes: 60
     env:
       REGENERATE_NOTICES: ${{ github.event.pull_request.user.login == 'dependabot[bot]' && '1' || '' }}
@@ -177,9 +179,8 @@ jobs:
         run: exit 1
       - name: Nothing to check in a documentation-only change
         if: needs.scope.outputs.docs_only == 'true'
-        run: echo "This pull request changes documentation only, so the platform checks are skipped."
+        run: echo "This pull request changes documentation only, so only the checkout runs."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.scope.outputs.docs_only != 'true'
         with:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

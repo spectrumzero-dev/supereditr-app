@@ -27,37 +27,53 @@ stage() {
   return "$status"
 }
 
-stage versions node --test tests/versions.test.mjs
+# Only the three required platform jobs split the work. Local runs keep every available check.
+scope=${1:-local}
+case "$scope" in
+  local|--ci-linux|--ci-macos) ;;
+  --ci-windows)
+    if ! command -v powershell >/dev/null && ! command -v pwsh >/dev/null; then
+      echo "Windows CI requires PowerShell for lock and wait tests." >&2
+      exit 1
+    fi ;;
+  *) echo "Unknown check scope: $scope" >&2; exit 2 ;;
+esac
+
+shared_checks() { [[ "$scope" == local || "$scope" == --ci-linux ]]; }
+if shared_checks; then
+  stage versions node --test tests/versions.test.mjs
+  # CI's Linux job sets REQUIRE_SHELLCHECK, so the scripts are checked on every change there.
+  if command -v shellcheck > /dev/null; then
+    stage shellcheck shellcheck -S warning scripts/*.sh tests/*.sh tests/ui/linux/*.sh tests/ui/windows/*.sh
+  elif [[ -n "${REQUIRE_SHELLCHECK:-}" ]]; then
+    echo "shellcheck isn't installed." >&2
+    exit 1
+  fi
+  # Security advisories and yanked versions in Cargo.lock, by deny.toml. CI's Linux job sets
+  # REQUIRE_CARGO_DENY; elsewhere a machine without cargo-deny skips the check and says so.
+  if command -v cargo-deny > /dev/null; then
+    stage advisories cargo deny --locked check advisories
+  elif [[ -n "${REQUIRE_CARGO_DENY:-}" ]]; then
+    echo "cargo-deny isn't installed." >&2
+    exit 1
+  else
+    echo "Skipping the dependency advisory check: cargo-deny isn't installed (cargo install --locked cargo-deny)." >&2
+  fi
+  # The Windows runner exposes Python as python.exe in Git Bash.
+  python=python3
+  if [[ "$(uname)" == MINGW* ]]; then
+    python=python
+  fi
+  stage notice-tests "$python" -I tests/third_party_notices_test.py
+  stage notice-script-tests tests/check_notices_test.sh
+  stage format cargo fmt --all --check
+  stage omarchy node --test tests/omarchy/model.test.mjs
+fi
 [ -d ui/node_modules ] || stage install-ui npm --prefix ui ci
-# CI's Linux job sets REQUIRE_SHELLCHECK, so the scripts are checked on every change there.
-if command -v shellcheck > /dev/null; then
-  stage shellcheck shellcheck -S warning scripts/*.sh tests/*.sh tests/ui/linux/*.sh tests/ui/windows/*.sh
-elif [[ -n "${REQUIRE_SHELLCHECK:-}" ]]; then
-  echo "shellcheck isn't installed." >&2
-  exit 1
-fi
-# Security advisories and yanked versions in Cargo.lock, by deny.toml. CI's Linux job sets
-# REQUIRE_CARGO_DENY; elsewhere a machine without cargo-deny skips the check and says so.
-if command -v cargo-deny > /dev/null; then
-  stage advisories cargo deny --locked check advisories
-elif [[ -n "${REQUIRE_CARGO_DENY:-}" ]]; then
-  echo "cargo-deny isn't installed." >&2
-  exit 1
-else
-  echo "Skipping the dependency advisory check: cargo-deny isn't installed (cargo install --locked cargo-deny)." >&2
-fi
-# The Windows runner exposes Python as python.exe in Git Bash.
-python=python3
-if [[ "$(uname)" == MINGW* ]]; then
-  python=python
-fi
-stage notice-tests "$python" -I tests/third_party_notices_test.py
-stage notice-script-tests tests/check_notices_test.sh
 stage notices scripts/check-notices.sh
 mkdir -p target
 # The live UI tests run only on a Mac with a display (scripts/ui-smoke.sh); here they must compile.
 if [[ "$(uname)" == Darwin ]]; then stage swift xcrun swiftc -typecheck tests/ui/smoke.swift; fi
-stage format cargo fmt --all --check
 # Join both checks even on failure. Prefer the foreground status if both fail.
 parallel_checks() {
   local pid foreground=0 background=0
@@ -73,7 +89,7 @@ clippy() { stage clippy cargo clippy --workspace --all-targets -- -D warnings; }
 smoke_lock() { stage windows-smoke-lock tests/ui/windows/smoke-lock-test.sh; }
 windows_lock() { stage windows-lock tests/ui/windows/lock-test.sh; }
 # The simulated rollback tests use their own temporary files and no Rust artifacts.
-if [[ "${OVERLAP_SMOKE_LOCK:-}" == 1 ]]; then
+if [[ "$scope" == local && "${OVERLAP_SMOKE_LOCK:-}" == 1 ]]; then
   parallel_checks clippy smoke_lock
 else
   clippy
@@ -93,20 +109,23 @@ if ! stage generated-types git diff --no-index --stat --exit-code -- "$generated
   exit 1
 fi
 ui_checks() {
-  stage ui-check npm --prefix ui run check &&
-    stage ui-tests npm --prefix ui test &&
-    stage ui-build npm --prefix ui run build &&
-    stage omarchy node --test tests/omarchy/model.test.mjs
+  if shared_checks; then
+    stage ui-check npm --prefix ui run check || return $?
+    stage ui-tests npm --prefix ui test || return $?
+  fi
+  # Vite checks the actual installed bundle and its package paths on each OS.
+  stage ui-build npm --prefix ui run build
 }
-# The PowerShell lock races use a private temporary directory, independent of the UI build.
-if [[ "${OVERLAP_SMOKE_LOCK:-}" == 1 ]]; then
+# Windows can run the real lock races alongside the build. Local overlap remains opt-in.
+if [[ "$scope" == --ci-windows || ( "$scope" == local && "${OVERLAP_SMOKE_LOCK:-}" == 1 ) ]]; then
   parallel_checks ui_checks windows_lock
 else
   ui_checks
-  windows_lock
-  smoke_lock
+  if [[ "$scope" == local ]]; then windows_lock; fi
+  if shared_checks; then smoke_lock; fi
 fi
-# How the Windows smoke tests wait, and that their scripts parse, where PowerShell is installed.
-stage windows-waits tests/ui/windows/waits-test.sh
+if [[ "$scope" == local || "$scope" == --ci-windows ]]; then
+  stage windows-waits tests/ui/windows/waits-test.sh
+fi
 echo "check total ${SECONDS}s" >&2
 echo "All checks passed."

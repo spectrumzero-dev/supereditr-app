@@ -194,35 +194,30 @@ pub fn taken_by_another_app(app: &AppHandle, accelerator: &str) -> bool {
 }
 
 /// Turns every SuperEditr shortcut off while Settings records a new one, so a key already assigned
-/// (Quick fix, a style) reaches the recorder instead of running, then turns them back on.
-pub fn pause(app: &AppHandle, paused: bool) {
+/// (Quick fix, a style) reaches the recorder instead of running, then turns them back on. Returns
+/// once that's done, with any problems.
+///
+/// On Linux it runs off the main thread (see `commands::away_from_windows`): Hyprland takes a
+/// request per shortcut. A pause asked for while another is binding waits for it, even when the
+/// state is already the one asked for, so it returns only once the keys are free.
+pub fn pause(app: &AppHandle, paused: bool) -> Vec<String> {
     let registry = app.state::<Registry>();
     {
         let mut current = registry.paused.lock().unwrap();
+        #[cfg(not(target_os = "linux"))]
         if *current == paused {
-            return;
+            return Vec::new();
         }
         *current = paused;
     }
     platform::pause_double_presses(paused);
-    // Off the main thread: on Hyprland, binding sends one request at a time, which together can
-    // take seconds while the compositor is slow (see `commands::away_from_windows`).
     #[cfg(target_os = "linux")]
-    {
-        let app = app.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            as_paused_says(
-                &BINDING,
-                || *app.state::<Registry>().paused.lock().unwrap(),
-                || {
-                    platform::set_shortcuts(&[]);
-                },
-                || {
-                    bind_from_config(&app);
-                },
-            )
-        });
-    }
+    return as_paused_says(
+        &BINDING,
+        || *app.state::<Registry>().paused.lock().unwrap(),
+        || platform::set_shortcuts(&[]),
+        || bind_from_config(app),
+    );
     #[cfg(not(target_os = "linux"))]
     if paused {
         #[cfg(windows)]
@@ -237,6 +232,8 @@ pub fn pause(app: &AppHandle, paused: bool) {
             set_overlay_shortcuts(app, true);
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
 }
 
 /// Held while SuperEditr binds or unbinds its keys in the compositor, from deciding to the last
@@ -248,12 +245,12 @@ static BINDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// Each call acts on the state when it runs, not when it was asked for, so of two quick pauses
 /// the one that finishes last leaves the latest state, whichever order they run in.
 #[cfg(any(target_os = "linux", test))]
-fn as_paused_says(
+fn as_paused_says<T>(
     one_at_a_time: &std::sync::Mutex<()>,
     paused: impl FnOnce() -> bool,
-    unbind: impl FnOnce(),
-    bind: impl FnOnce(),
-) {
+    unbind: impl FnOnce() -> T,
+    bind: impl FnOnce() -> T,
+) -> T {
     let _one_at_a_time = platform::lock(one_at_a_time);
     if paused() { unbind() } else { bind() }
 }

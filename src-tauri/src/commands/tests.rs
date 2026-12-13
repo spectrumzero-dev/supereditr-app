@@ -802,9 +802,6 @@ const ON_THE_MAIN_THREAD: &[&str] = &[
     "focus_overlay",
     "open_settings",
     "overlay_typing",
-    "resize_overlay",
-    "review_playground",
-    "run_preset",
     "close_guide",
     "close_update_window",
     "drag_app",
@@ -824,9 +821,15 @@ const ON_THE_MAIN_THREAD: &[&str] = &[
     "launch_at_login",
     "password_managers",
     "use_builtin_provider",
-    // Changes the pause at once, in the order asked, and binds off the main thread.
-    "pause_shortcuts",
+    // Hand their work off on Linux (see `hand_off`).
+    "resize_overlay",
+    "review_playground",
+    "run_preset",
 ];
+
+/// The synchronous commands whose work reads a key or asks the compositor, which on Linux they hand
+/// off.
+const HANDED_OFF: &[&str] = &["resize_overlay", "review_playground", "run_preset"];
 
 /// Each command in `commands.rs` as (name, whether it's async).
 fn commands_in_source() -> Vec<(String, bool)> {
@@ -871,11 +874,18 @@ fn commands_that_can_wait_for_seconds_work_away_from_the_windows() {
         "set_launch_at_login",
         "set_up_omarchy",
         "remove_omarchy_setup",
+        "pause_shortcuts",
     ] {
         let start = source.find(&format!("pub async fn {name}(")).unwrap_or_else(|| panic!("{name} isn't async"));
         let body = &source[start..];
         let body = &body[..body.find("\n}\n").unwrap()];
         assert!(body.contains("away_from_windows("), "{name} runs its work in place");
+    }
+    for name in HANDED_OFF {
+        let start = source.find(&format!("pub fn {name}(")).unwrap_or_else(|| panic!("{name} isn't synchronous"));
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("hand_off("), "{name} runs its work in place");
     }
 }
 

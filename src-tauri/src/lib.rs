@@ -640,12 +640,18 @@ pub fn run() {
             // now, so the first review is as fast as the rest.
             let state = handle.state::<AppState>();
             let engine = state.engine.clone();
-            let profile = state.active_profile();
             let config = state.config();
+            let reader = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let warm = engine.clone();
                 let _ =
                     tauri::async_runtime::spawn_blocking(move || warm.prepare(&config.dialect, &config.words)).await;
+                // The key read may wait for the user to unlock the credential store, so it isn't
+                // made on the main thread, where this setup runs.
+                let profile = tauri::async_runtime::spawn_blocking(move || reader.state::<AppState>().active_profile())
+                    .await
+                    .ok()
+                    .flatten();
                 // With no other AI chosen, Apple Intelligence reviews; warming it is a no-op where
                 // it's unavailable.
                 let profile = profile.unwrap_or_else(|| ProviderProfile::new(ProviderKind::AppleIntelligence));

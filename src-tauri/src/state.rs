@@ -11,7 +11,13 @@ use supereditr_core::provider::{ProviderKind, ProviderProfile};
 use supereditr_core::{Config, Engine};
 
 pub struct AppState {
+    /// Taken only to change the settings (see [`AppState::write_settings`]). A provider change
+    /// holds it while the credential store saves a key, which can wait for the user to unlock it.
     settings: RwLock<ConfigFile>,
+    /// The settings as last committed, with their revision, which every read uses: a read never
+    /// waits for a change in progress, so the main thread can't wait on the credential store through
+    /// this lock. A read during a change sees the settings from just before it.
+    committed: Mutex<Arc<Committed>>,
     pub config_path: PathBuf,
     pub engine: Engine,
     /// The review or notice on screen, and the quiet period after a fix.
@@ -31,8 +37,13 @@ pub struct AppState {
     pub next_id: AtomicU64,
     /// Results of the last account scan, keys included, until the user picks one.
     pub candidates: Mutex<Vec<Candidate>>,
-    /// API keys read from the keychain, cached so a review never waits on Keychain Services.
+    /// API keys read from the keychain, cached so a review never waits on Keychain Services. Held
+    /// only to look up or change an entry, never across a call to the credential store, so a key
+    /// already read is there at once while another is still being read or saved.
     keys: Mutex<HashMap<String, Option<String>>>,
+    /// Held across a key's save to the credential store and its cache entry, so saves of one key
+    /// finish in the order they started.
+    saving_key: Mutex<()>,
     pub paused: AtomicBool,
     /// Counts the selection watcher's events, so a review about to start can tell that a newer
     /// event replaced it. Lock-free: every keystroke and click in another app counts it on.
@@ -45,6 +56,39 @@ pub struct AppState {
     /// Records the latest provider choice, even when its check fails or it just reaffirms local review.
     /// Updated and checked under the configuration write lock.
     provider_choice: AtomicU64,
+}
+
+struct Committed {
+    settings: ConfigFile,
+    revision: u64,
+}
+
+/// The settings, taken to change them. Dropped, it commits them for readers before it unlocks, so
+/// a read after the change has finished sees it.
+struct SettingsWrite<'a> {
+    state: &'a AppState,
+    settings: std::sync::RwLockWriteGuard<'a, ConfigFile>,
+}
+
+impl std::ops::Deref for SettingsWrite<'_> {
+    type Target = ConfigFile;
+    fn deref(&self) -> &ConfigFile {
+        &self.settings
+    }
+}
+
+impl std::ops::DerefMut for SettingsWrite<'_> {
+    fn deref_mut(&mut self) -> &mut ConfigFile {
+        &mut self.settings
+    }
+}
+
+impl Drop for SettingsWrite<'_> {
+    fn drop(&mut self) {
+        let committed =
+            Committed { settings: self.settings.clone(), revision: self.state.revision.load(Ordering::Relaxed) };
+        *self.state.committed.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(committed);
+    }
 }
 
 pub struct Session {
@@ -307,14 +351,17 @@ impl AppState {
         let config = &settings.config;
         crate::platform::set_trace(config.diagnostic_log);
         let engine = Engine::default();
+        let committed = Mutex::new(Arc::new(Committed { settings: settings.clone(), revision: 0 }));
         Self {
             settings: RwLock::new(settings),
+            committed,
             config_path,
             engine,
             review: Mutex::new(ReviewState::new(Instant::now())),
             next_id: AtomicU64::new(1),
             candidates: Mutex::new(Vec::new()),
             keys: Mutex::new(HashMap::new()),
+            saving_key: Mutex::new(()),
             paused: AtomicBool::new(false),
             watch_generation: AtomicU64::new(0),
             last_review: Default::default(),
@@ -324,12 +371,18 @@ impl AppState {
     }
 
     pub fn config(&self) -> Config {
-        self.settings.read().unwrap().config.clone()
+        self.read_settings(|settings, _| settings.config.clone())
     }
 
+    /// Reads the settings last committed (see [`AppState::committed`]).
     pub fn read_settings<T>(&self, read: impl FnOnce(&ConfigFile, u64) -> T) -> T {
-        let settings = self.settings.read().unwrap();
-        read(&settings, self.revision.load(Ordering::Relaxed))
+        let committed = self.committed.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        read(&committed.settings, committed.revision)
+    }
+
+    /// Takes the settings to change them, committing them for readers when dropped.
+    fn write_settings(&self) -> SettingsWrite<'_> {
+        SettingsWrite { state: self, settings: self.settings.write().unwrap() }
     }
 
     pub fn allow_startup_settings_changes(&self) -> bool {
@@ -338,7 +391,7 @@ impl AppState {
 
     /// Rereads a file the user may have repaired, invalidating saves based on the previous copy.
     pub fn retry_settings(&self, load: impl FnOnce() -> ConfigFile) -> (Config, Config) {
-        let mut settings = self.settings.write().unwrap();
+        let mut settings = self.write_settings();
         let previous = settings.config.clone();
         *settings = load();
         self.provider_choice.fetch_add(1, Ordering::Relaxed);
@@ -357,7 +410,7 @@ impl AppState {
 
     #[cfg(test)]
     pub fn edit_config_for_test(&self, edit: impl FnOnce(&mut Config)) {
-        edit(&mut self.settings.write().unwrap().config);
+        edit(&mut self.write_settings().config);
     }
 
     pub fn next_session_id(&self) -> u64 {
@@ -376,13 +429,12 @@ impl AppState {
         profile_id: &str,
     ) -> Result<Option<String>, String> {
         let account = secrets::account(kind, profile_id);
-        let mut keys = self.keys.lock().unwrap();
-        if let Some(key) = keys.get(&account) {
+        if let Some(key) = self.keys.lock().unwrap().get(&account) {
             return Ok(key.clone());
         }
         let key = store.get(&account)?;
-        keys.insert(account, key.clone());
-        Ok(key)
+        // A save that finished meanwhile has cached the newer key: that one stays.
+        Ok(self.keys.lock().unwrap().entry(account).or_insert(key).clone())
     }
 
     #[cfg(test)]
@@ -401,11 +453,12 @@ impl AppState {
         key: Option<String>,
     ) -> Result<(), String> {
         let account = secrets::account(kind, profile_id);
-        let mut keys = self.keys.lock().unwrap();
+        let _one_at_a_time = self.saving_key.lock().unwrap_or_else(|e| e.into_inner());
         let result = match &key {
             Some(key) => store.set(kind, profile_id, key),
             None => store.delete(kind, profile_id).map(|_| ()),
         };
+        let mut keys = self.keys.lock().unwrap();
         if result.is_ok() {
             keys.insert(account, key);
         } else {
@@ -477,12 +530,12 @@ impl AppState {
     }
 
     pub fn begin_provider_choice(&self) -> u64 {
-        let _current = self.settings.write().unwrap();
+        let _current = self.write_settings();
         self.provider_choice.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     pub fn use_builtin_provider(&self) -> Result<(), String> {
-        let mut current = self.settings.write().unwrap();
+        let mut current = self.write_settings();
         self.provider_choice.fetch_add(1, Ordering::Relaxed);
         current.check_source(&self.config_path).map_err(|e| e.to_string())?;
         let mut config = current.config.clone();
@@ -500,7 +553,7 @@ impl AppState {
         choice: Option<u64>,
         update: impl FnOnce(&ConfigFile, &mut Config) -> Result<T, String>,
     ) -> Result<T, String> {
-        let mut current = self.settings.write().unwrap();
+        let mut current = self.write_settings();
         if choice.is_some_and(|choice| choice != self.provider_choice.load(Ordering::Relaxed)) {
             return Err("A newer AI choice replaced this one.".into());
         }
@@ -547,7 +600,7 @@ impl AppState {
         update: impl FnOnce(&ConfigFile, &mut Config) -> Option<T>,
     ) -> std::io::Result<Option<(u64, T)>> {
         // The revision changes only under this lock, so nothing can save between check and write.
-        let mut current = self.settings.write().unwrap();
+        let mut current = self.write_settings();
         if revision.is_some_and(|r| r != self.revision.load(Ordering::Relaxed)) {
             return Ok(None);
         }
@@ -889,5 +942,117 @@ mod tests {
         let anchor = review.session().unwrap().anchor;
         assert_eq!(review.resize(320.0), anchor);
         assert_eq!(review.session().unwrap().height, 320.0);
+    }
+
+    /// A credential store that waits, on any call about the "slow" profile, until the test lets it
+    /// go, as the Secret Service does while it asks the user to unlock the keyring.
+    struct Waiting {
+        saved: secrets::FakeSecrets,
+        entered: Mutex<std::sync::mpsc::Sender<()>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl Waiting {
+        fn wait_if_slow(&self, account: &str) {
+            if account.ends_with("slow") {
+                let _ = self.entered.lock().unwrap().send(());
+                let _ = self.release.lock().unwrap().recv();
+            }
+        }
+    }
+
+    impl Secrets for Waiting {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.wait_if_slow(account);
+            self.saved.get(account)
+        }
+        fn set(&self, kind: ProviderKind, profile_id: &str, key: &str) -> Result<(), String> {
+            self.wait_if_slow(&secrets::account(kind, profile_id));
+            self.saved.set(kind, profile_id, key)
+        }
+        fn delete_entry(&self, service: &str, account: &str) -> Result<bool, String> {
+            self.saved.delete_entry(service, account)
+        }
+    }
+
+    fn waiting() -> (Waiting, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, on_entry) = std::sync::mpsc::channel();
+        let (release, on_release) = std::sync::mpsc::channel();
+        let store =
+            Waiting { saved: Default::default(), entered: Mutex::new(entered), release: Mutex::new(on_release) };
+        (store, on_entry, release)
+    }
+
+    /// Runs `read` on a thread of its own and fails unless it finishes within two seconds. The
+    /// thread isn't scoped, so a read that waits fails the test instead of hanging it.
+    fn at_once<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(read()));
+        receive.recv_timeout(Duration::from_secs(2)).expect("the read waited for the credential store")
+    }
+
+    /// The main thread reads the settings and the key in use, for a review or a shortcut check,
+    /// while Settings saves another key, which the credential store may hold until it's unlocked.
+    #[test]
+    fn settings_and_a_key_already_read_come_at_once_while_a_key_is_saved() {
+        let dir = std::env::temp_dir().join(format!("supereditr-waiting-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = Arc::new(AppState::new(dir.join("settings.json")));
+        let (store, on_entry, release) = waiting();
+        let store = Arc::new(store);
+        state.set_cached_key(ProviderKind::OpenAi, "fast", Some("sk-proj-0123456789".into()));
+        let before = state.read_settings(|_, revision| revision);
+        let saving = {
+            let (state, store) = (state.clone(), store.clone());
+            std::thread::spawn(move || {
+                state.update_provider_config(None, |_, config| {
+                    config.providers.push(ProviderProfile::new(ProviderKind::OpenAi));
+                    state.write_key(&*store, ProviderKind::OpenAi, "slow", Some("sk-proj-9876543210".into()))
+                })
+            })
+        };
+        on_entry.recv().unwrap();
+        let reader = state.clone();
+        let seen = at_once(move || reader.read_settings(|s, r| (s.config.providers.len(), r)));
+        assert_eq!(seen, (0, before), "the settings from before the save");
+        let (reader, cached) = (state.clone(), store.clone());
+        let key = at_once(move || reader.read_key(&*cached, ProviderKind::OpenAi, "fast"));
+        assert_eq!(key.unwrap().as_deref(), Some("sk-proj-0123456789"));
+        release.send(()).unwrap();
+        saving.join().unwrap().unwrap();
+        let seen = state.read_settings(|s, r| (s.config.providers.len(), r));
+        assert_eq!(seen, (1, before + 1), "a read after the save sees it");
+        let key = state.read_key(&*store, ProviderKind::OpenAi, "slow").unwrap();
+        assert_eq!(key.as_deref(), Some("sk-proj-9876543210"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key not read yet waits on the store; one already read doesn't wait behind it.
+    #[test]
+    fn a_key_already_read_comes_at_once_while_another_is_read() {
+        let state = Arc::new(AppState::new(std::env::temp_dir().join("supereditr-waiting-read/settings.json")));
+        let (store, on_entry, release) = waiting();
+        store.saved.set(ProviderKind::OpenAi, "slow", "sk-proj-1111111111").unwrap();
+        let store = Arc::new(store);
+        state.set_cached_key(ProviderKind::OpenAi, "fast", Some("sk-proj-0123456789".into()));
+        let reading = {
+            let (state, store) = (state.clone(), store.clone());
+            std::thread::spawn(move || state.read_key(&*store, ProviderKind::OpenAi, "slow"))
+        };
+        on_entry.recv().unwrap();
+        let (reader, cached) = (state.clone(), store.clone());
+        let key = at_once(move || reader.read_key(&*cached, ProviderKind::OpenAi, "fast"));
+        assert_eq!(key.unwrap().as_deref(), Some("sk-proj-0123456789"));
+        // A save that finishes while the read waits wins over what the read finds.
+        let writer = state.clone();
+        let saved = at_once(move || {
+            let other = secrets::FakeSecrets::default();
+            writer.write_key(&other, ProviderKind::OpenAi, "slow", Some("sk-proj-2222222222".into()))
+        });
+        assert!(saved.is_ok());
+        release.send(()).unwrap();
+        assert_eq!(reading.join().unwrap().unwrap().as_deref(), Some("sk-proj-2222222222"));
+        let key = state.read_key(&*store, ProviderKind::OpenAi, "slow").unwrap();
+        assert_eq!(key.as_deref(), Some("sk-proj-2222222222"));
     }
 }

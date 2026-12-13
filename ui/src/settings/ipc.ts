@@ -125,7 +125,8 @@ export const api = {
   reviewPlayground: (text: string, rect: { x: number; y: number; width: number; height: number }) =>
     invoke<void>("review_playground", { text, rect }),
   fitHeight: (height: number) => invoke<void>("fit_settings_height", { height }),
-  pauseShortcuts: (paused: boolean) => invoke<void>("pause_shortcuts", { paused }),
+  /** Resolves once the shortcuts are off (or on), with why not when they couldn’t be. */
+  pauseShortcuts: (paused: boolean) => invoke<string[]>("pause_shortcuts", { paused }),
   openAppleIntelligence: () => invoke<void>("open_apple_intelligence_settings"),
   accessibility: (prompt: boolean) => invoke<boolean>("accessibility_status", { prompt }),
   launchAtLogin: () => invoke<boolean>("launch_at_login"),

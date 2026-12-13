@@ -52,11 +52,22 @@ pub(crate) async fn away_from_windows<R: tauri::Runtime, T: Send + 'static>(
     }
 }
 
+/// For a command whose window waits for no answer: on Linux runs `work` on a blocking thread and
+/// returns at once (see [`away_from_windows`]); elsewhere runs it now, on the main thread.
+pub(crate) fn hand_off(work: impl FnOnce() + Send + 'static) {
+    #[cfg(target_os = "linux")]
+    tauri::async_runtime::spawn_blocking(work);
+    #[cfg(not(target_os = "linux"))]
+    work();
+}
+
 // --- Overlay -------------------------------------------------------------------------------
 
+/// A run reads the AI's key, which the credential store may first ask the user to unlock (see
+/// [`away_from_windows`]). Runs are numbered, so one that starts after a newer one starts nothing.
 #[tauri::command]
 pub fn run_preset(app: AppHandle, id: u64, run: u64, preset_id: String, steer: Option<String>, fresh: bool) {
-    review::run(&app, id, run, preset_id, steer, fresh);
+    hand_off(move || review::run(&app, id, run, preset_id, steer, fresh));
 }
 
 #[tauri::command]
@@ -96,7 +107,7 @@ pub fn resize_overlay(app: AppHandle, height: f64) {
     {
         static HEIGHT: Latest<f64> = Latest::new();
         HEIGHT.ask(height);
-        tauri::async_runtime::spawn_blocking(move || HEIGHT.apply(|height| review::resize(&app, height)));
+        hand_off(move || HEIGHT.apply(|height| review::resize(&app, height)));
     }
     #[cfg(not(target_os = "linux"))]
     review::resize(&app, height);
@@ -959,7 +970,8 @@ pub fn open_apple_intelligence_settings() {
 /// Reviews the text in Settings' "Try it now" box in the real suggestion panel, which opens below
 /// the box. `rect` is the box's frame inside the window, in CSS pixels (points). It is turned into
 /// screen points from the window's own frame: the web view's idea of the window's screen position
-/// (window.screenX/screenY) is wrong in this app. Synchronous, so it runs on the main thread.
+/// (window.screenX/screenY) is wrong in this app. Synchronous, so it runs on the main thread, where
+/// the window's frame is read; the review then opens as a run does (see [`run_preset`]).
 #[tauri::command]
 pub fn review_playground(app: AppHandle, window: tauri::WebviewWindow, text: String, rect: platform::Rect) {
     #[cfg(target_os = "macos")]
@@ -990,7 +1002,7 @@ pub fn review_playground(app: AppHandle, window: tauri::WebviewWindow, text: Str
         let _ = window;
         rect
     };
-    review::review_playground(&app, text, bounds);
+    hand_off(move || review::review_playground(&app, text, bounds));
 }
 
 /// Sets the Settings window's height in points, keeping its top edge where it is, so the welcome
@@ -1046,10 +1058,13 @@ pub fn fit_on_screen(window: &tauri::WebviewWindow, height: Option<f64>) {
     }
 }
 
-/// Turns SuperEditr's shortcuts off while Settings records one (see `hotkeys::pause`).
+/// Turns SuperEditr's shortcuts off while Settings records one (see `hotkeys::pause`). Returns once
+/// the keys are free, with why not if they aren't, so Settings starts recording only then. On
+/// Hyprland that takes a request per shortcut (see [`away_from_windows`]).
 #[tauri::command]
-pub fn pause_shortcuts(app: AppHandle, paused: bool) {
-    hotkeys::pause(&app, paused);
+pub async fn pause_shortcuts(app: AppHandle, paused: bool) -> Vec<String> {
+    let handle = app.clone();
+    away_from_windows(&app, move || hotkeys::pause(&handle, paused)).await
 }
 
 /// Whether macOS opens SuperEditr when the user logs in, including after a restart.

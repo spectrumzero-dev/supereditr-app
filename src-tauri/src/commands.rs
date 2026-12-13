@@ -19,6 +19,39 @@ type CmdResult<T> = Result<T, String>;
 #[cfg(test)]
 mod tests;
 
+/// Runs a command's work where it can't keep the windows from answering. On Linux GTK answers the
+/// compositor on the main thread, and Hyprland says SuperEditr is "not responding" once it has gone
+/// 7.5 s without an answer. A key read from the Secret Service (which waits for the user to unlock
+/// the keyring), Hyprland requests one after another to bind the shortcuts, or a systemd reload can
+/// each take seconds, so there the work runs on a blocking thread. Elsewhere it runs on the main
+/// thread, as a synchronous command does: AppKit and the Windows keyboard layout calls expect it.
+pub(crate) async fn away_from_windows<R: tauri::Runtime, T: Send + 'static>(
+    app: &AppHandle<R>,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app;
+        // Tokio's own, whose error keeps the panic; commands run on Tauri's Tokio runtime.
+        match tokio::task::spawn_blocking(work).await {
+            Ok(value) => value,
+            Err(error) => std::panic::resume_unwind(error.into_panic()),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let _ = app.run_on_main_thread(move || {
+            let _ = send.send(work());
+        });
+        match receive.await {
+            Ok(value) => value,
+            // The event loop has stopped, so SuperEditr is quitting: nobody waits for the answer.
+            Err(_) => std::future::pending().await,
+        }
+    }
+}
+
 // --- Overlay -------------------------------------------------------------------------------
 
 #[tauri::command]
@@ -54,9 +87,50 @@ pub async fn copy_text(text: String) -> bool {
     platform::copy_suggestion(text).await
 }
 
+/// On Linux a placement sends Hyprland up to four requests, after any correction under way, so it
+/// runs off the main thread (see [`away_from_windows`]). The panel resizes often as a suggestion
+/// streams in, and only the latest height counts, which [`Latest`] keeps in order.
 #[tauri::command]
 pub fn resize_overlay(app: AppHandle, height: f64) {
+    #[cfg(target_os = "linux")]
+    {
+        static HEIGHT: Latest<f64> = Latest::new();
+        HEIGHT.ask(height);
+        tauri::async_runtime::spawn_blocking(move || HEIGHT.apply(|height| review::resize(&app, height)));
+    }
+    #[cfg(not(target_os = "linux"))]
     review::resize(&app, height);
+}
+
+/// The latest of a series of values asked for in order, applied off the thread that asks, one at a
+/// time. A value asked for while another is applied replaces any still waiting, so the last one
+/// applied is always the last one asked for, whichever order the threads run in.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) struct Latest<T> {
+    wanted: std::sync::Mutex<Option<T>>,
+    applying: std::sync::Mutex<()>,
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+impl<T> Latest<T> {
+    pub(crate) const fn new() -> Self {
+        Self { wanted: std::sync::Mutex::new(None), applying: std::sync::Mutex::new(()) }
+    }
+
+    /// On the asking thread, in order.
+    pub(crate) fn ask(&self, value: T) {
+        *platform::lock(&self.wanted) = Some(value);
+    }
+
+    /// Once no other value is being applied, applies the latest one asked for, unless another call
+    /// already has.
+    pub(crate) fn apply(&self, apply: impl FnOnce(T)) {
+        let _one_at_a_time = platform::lock(&self.applying);
+        let wanted = platform::lock(&self.wanted).take();
+        if let Some(value) = wanted {
+            apply(value);
+        }
+    }
 }
 
 #[tauri::command]
@@ -181,18 +255,24 @@ pub struct Saved {
     recovery: Option<SettingsRecovery>,
 }
 
+/// Reads every saved key (see [`away_from_windows`]).
 #[tauri::command]
-pub fn get_settings(app: AppHandle, state: State<'_, AppState>, reread: Option<bool>) -> SettingsPayload {
+pub async fn get_settings(app: AppHandle, reread: Option<bool>) -> SettingsPayload {
+    let handle = app.clone();
+    away_from_windows(&app, move || settings_payload(&handle, &handle.state(), reread)).await
+}
+
+fn settings_payload(app: &AppHandle, state: &AppState, reread: Option<bool>) -> SettingsPayload {
     if reread == Some(true) {
         let (previous, current) = state.retry_settings(|| crate::load_app_settings(&state.config_path));
-        review::dismiss(&app, None);
+        review::dismiss(app, None);
         let mut effects = settings_effects(&previous, &current);
         effects.show_ai_status = true;
         effects.refresh_app_toggle = true;
-        apply_settings_effects(&app, &state, effects);
+        apply_settings_effects(app, state, effects);
     }
     let (config, revision, recovery) =
-        state.read_settings(|settings, revision| (settings.config.clone(), revision, recovery(&state, settings)));
+        state.read_settings(|settings, revision| (settings.config.clone(), revision, recovery(state, settings)));
     let started = std::time::Instant::now();
     let keys =
         config.providers.iter().map(|p| (p.id.clone(), state.profile_key(p).is_ok_and(|key| key.is_some()))).collect();
@@ -201,7 +281,7 @@ pub fn get_settings(app: AppHandle, state: State<'_, AppState>, reread: Option<b
     // Settings loads hidden at launch, so only a visible window is brought back.
     let visible = app.get_webview_window("settings").and_then(|w| w.is_visible().ok()).unwrap_or(false);
     if visible && started.elapsed() > std::time::Duration::from_millis(500) {
-        crate::show_settings(&app, None);
+        crate::show_settings(app, None);
     }
     SettingsPayload {
         config,
@@ -221,18 +301,19 @@ pub fn get_settings(app: AppHandle, state: State<'_, AppState>, reread: Option<b
 }
 
 /// Saves the whole config. With `revision`, only if nothing else has saved since that revision.
+/// Binding changed shortcuts asks the compositor (see [`away_from_windows`]).
 #[tauri::command]
-pub fn save_settings(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    config: Config,
-    revision: Option<u64>,
-) -> CmdResult<Saved> {
-    let Some((revision, effects)) = save_from_settings(&state, config, revision)? else {
+pub async fn save_settings(app: AppHandle, config: Config, revision: Option<u64>) -> CmdResult<Saved> {
+    let handle = app.clone();
+    away_from_windows(&app, move || save_settings_now(&handle, &handle.state(), config, revision)).await
+}
+
+fn save_settings_now(app: &AppHandle, state: &AppState, config: Config, revision: Option<u64>) -> CmdResult<Saved> {
+    let Some((revision, effects)) = save_from_settings(state, config, revision)? else {
         return Ok(Saved { revision: None, problems: Vec::new(), recovery: None });
     };
-    let problems = apply_settings_effects(&app, &state, effects);
-    let recovery = state.read_settings(|settings, _| recovery(&state, settings));
+    let problems = apply_settings_effects(app, state, effects);
+    let recovery = state.read_settings(|settings, _| recovery(state, settings));
     Ok(Saved { revision: Some(revision), problems, recovery })
 }
 
@@ -309,17 +390,17 @@ fn refused_shortcuts() -> Vec<String> {
     Vec::new()
 }
 
+/// Writes to the credential store (see [`away_from_windows`]).
 #[tauri::command]
-pub fn set_api_key(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    profile_id: String,
-    key: Option<String>,
-) -> CmdResult<()> {
-    if store_api_key(&state, &secrets::CredentialStore, &profile_id, key)? {
-        crate::show_ai_status(&app);
-    }
-    Ok(())
+pub async fn set_api_key(app: AppHandle, profile_id: String, key: Option<String>) -> CmdResult<()> {
+    let handle = app.clone();
+    away_from_windows(&app, move || {
+        if store_api_key(&handle.state(), &secrets::CredentialStore, &profile_id, key)? {
+            crate::show_ai_status(&handle);
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Saves a provider's key, or deletes it when `key` is None or blank. Returns whether that provider
@@ -658,11 +739,16 @@ pub fn add_provider(state: State<'_, AppState>, kind: ProviderKind) -> CmdResult
     })
 }
 
+/// Deletes the provider's key from the credential store (see [`away_from_windows`]).
 #[tauri::command]
-pub fn remove_provider(app: AppHandle, state: State<'_, AppState>, profile_id: String) -> CmdResult<()> {
-    let result = remove(&state, &secrets::CredentialStore, &profile_id);
-    crate::show_ai_status(&app);
-    result
+pub async fn remove_provider(app: AppHandle, profile_id: String) -> CmdResult<()> {
+    let handle = app.clone();
+    away_from_windows(&app, move || {
+        let result = remove(&handle.state(), &secrets::CredentialStore, &profile_id);
+        crate::show_ai_status(&handle);
+        result
+    })
+    .await
 }
 
 fn remove(state: &AppState, secrets: &dyn secrets::Secrets, profile_id: &str) -> CmdResult<()> {
@@ -972,15 +1058,21 @@ pub fn launch_at_login(app: AppHandle) -> bool {
     crate::login_item::is_enabled(&app).unwrap_or(false)
 }
 
-/// Turns opening at login on or off and returns the state macOS now reports.
+/// Turns opening at login on or off and returns the state macOS now reports. On Linux it reloads
+/// systemd's user manager (see [`away_from_windows`]).
 #[tauri::command]
-pub fn set_launch_at_login(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> CmdResult<bool> {
-    require_readable_settings(&state)?;
-    let result = if enabled { crate::login_item::enable(&app) } else { crate::login_item::disable(&app) };
+pub async fn set_launch_at_login(app: AppHandle, enabled: bool) -> CmdResult<bool> {
+    let handle = app.clone();
+    away_from_windows(&app, move || set_launch_at_login_now(&handle, &handle.state(), enabled)).await
+}
+
+fn set_launch_at_login_now(app: &AppHandle, state: &AppState, enabled: bool) -> CmdResult<bool> {
+    require_readable_settings(state)?;
+    let result = if enabled { crate::login_item::enable(app) } else { crate::login_item::disable(app) };
     result.map_err(|e| format!("Couldn't change opening at login: {e}"))?;
     #[cfg(target_os = "linux")]
     platform::setup::reload_autostart();
-    crate::login_item::is_enabled(&app)
+    crate::login_item::is_enabled(app)
 }
 
 /// The Linux setup page's report; `None` on other systems.
@@ -996,13 +1088,19 @@ pub async fn linux_setup() -> Option<()> {
     None
 }
 
-/// Set up Omarchy: adds the flag lines and turns on opening at login. Returns what it did.
+/// Set up Omarchy: adds the flag lines and turns on opening at login. Returns what it did. It
+/// reloads systemd's user manager (see [`away_from_windows`]).
 #[tauri::command]
-pub fn set_up_omarchy(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+pub async fn set_up_omarchy(app: AppHandle) -> CmdResult<Vec<String>> {
+    let handle = app.clone();
+    away_from_windows(&app, move || set_up_omarchy_now(&handle, &handle.state())).await
+}
+
+fn set_up_omarchy_now(app: &AppHandle, state: &AppState) -> CmdResult<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
         use tauri_plugin_autostart::ManagerExt;
-        require_readable_settings(&state)?;
+        require_readable_settings(state)?;
         let config_home = platform::setup::config_home().ok_or("HOME isn’t set")?;
         let mut done = platform::setup::add_flags(&config_home).map_err(|e| format!("Couldn’t add the flag: {e}"))?;
         if !platform::setup::autostart_check(&config_home).ok {
@@ -1034,8 +1132,13 @@ fn require_readable_settings(state: &AppState) -> CmdResult<()> {
 }
 
 /// Takes out what Set up Omarchy added, as `supereditr uninstall-omarchy` does. Returns what it did.
+/// It reloads systemd's user manager (see [`away_from_windows`]).
 #[tauri::command]
-pub fn remove_omarchy_setup() -> CmdResult<Vec<String>> {
+pub async fn remove_omarchy_setup(app: AppHandle) -> CmdResult<Vec<String>> {
+    away_from_windows(&app, remove_omarchy_setup_now).await
+}
+
+fn remove_omarchy_setup_now() -> CmdResult<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
         let config_home = platform::setup::config_home().ok_or("HOME isn’t set")?;

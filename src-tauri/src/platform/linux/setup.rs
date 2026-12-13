@@ -233,13 +233,35 @@ pub fn remove_autostart(config: &Path) -> std::io::Result<Option<String>> {
 
 /// Asks systemd to read the autostart entries again. Its user manager turns them into units only
 /// when it starts or reloads, and it can outlive a login (an open SSH session, lingering), so an
-/// entry added or removed meanwhile would otherwise be missed at the next login.
+/// entry added or removed meanwhile would otherwise be missed at the next login. A reload runs
+/// every generator again, which on a busy machine can take seconds, so SuperEditr waits for at most
+/// [`RELOAD_LIMIT`]; the manager finishes the reload either way.
 pub fn reload_autostart() {
-    let _ = std::process::Command::new("systemctl")
-        .args(["--user", "daemon-reload"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let mut reload = std::process::Command::new("systemctl");
+    reload.args(["--user", "daemon-reload"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    if run_for_at_most(reload, RELOAD_LIMIT).is_none() {
+        super::trace(format_args!("systemd: stopped waiting for its reload after {RELOAD_LIMIT:?}"));
+    }
+}
+
+const RELOAD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs `command` and waits for it for at most `limit`, then stops it. Returns how it exited, or
+/// `None` when it didn't start or was stopped.
+fn run_for_at_most(mut command: std::process::Command, limit: std::time::Duration) -> Option<std::process::ExitStatus> {
+    let mut child = command.spawn().ok()?;
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status);
+        }
+        if started.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// Whether the autostart entry is there and starts a SuperEditr that exists.
@@ -462,6 +484,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_command_that_outlasts_its_limit_is_stopped() {
+        let started = std::time::Instant::now();
+        let mut slow = std::process::Command::new("sleep");
+        slow.arg("10");
+        assert_eq!(run_for_at_most(slow, std::time::Duration::from_millis(100)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "waited {:?}", started.elapsed());
+        let quick = run_for_at_most(std::process::Command::new("true"), std::time::Duration::from_secs(5));
+        assert!(quick.is_some_and(|status| status.success()));
+        assert_eq!(run_for_at_most(std::process::Command::new("/nonexistent/systemctl"), RELOAD_LIMIT), None);
     }
 
     #[test]

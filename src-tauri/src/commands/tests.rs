@@ -787,3 +787,135 @@ fn a_shortcut_the_desktop_uses_is_refused() {
     );
     assert_eq!(found.as_deref(), Some("Your desktop already uses this for “Lock screen”."));
 }
+
+// --- The main thread -----------------------------------------------------------------------
+
+/// The commands that stay synchronous, and so run on the main thread, where GTK answers the
+/// compositor on Linux (#58). Each only changes a window, reads memory, writes the small settings
+/// file, or sends at most one Hyprland request, which has a time limit of its own. A command that
+/// may wait longer (the credential store, several compositor requests, another program) is async
+/// and does its work in `away_from_windows`.
+const ON_THE_MAIN_THREAD: &[&str] = &[
+    // Windows and the panel.
+    "dismiss",
+    "fit_settings_height",
+    "focus_overlay",
+    "open_settings",
+    "overlay_typing",
+    "resize_overlay",
+    "review_playground",
+    "run_preset",
+    "close_guide",
+    "close_update_window",
+    "drag_app",
+    "guide_accessibility",
+    "open_apple_intelligence_settings",
+    "update_now",
+    "update_status",
+    // Memory, a settings save, or one bounded request.
+    "accessibility_status",
+    "add_provider",
+    "add_word",
+    "app_info",
+    "check_shortcut",
+    "claude_sign_in",
+    "default_presets",
+    "hide_tips",
+    "launch_at_login",
+    "password_managers",
+    "use_builtin_provider",
+    // Changes the pause at once, in the order asked, and binds off the main thread.
+    "pause_shortcuts",
+];
+
+/// Each command in `commands.rs` as (name, whether it's async).
+fn commands_in_source() -> Vec<(String, bool)> {
+    let source = include_str!("../commands.rs");
+    let mut found = Vec::new();
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() != "#[tauri::command]" {
+            continue;
+        }
+        let signature = lines.find(|l| l.contains("fn ")).expect("a command has a function");
+        let is_async = signature.contains("async fn ");
+        let name = signature.split("fn ").nth(1).unwrap().split(['(', '<']).next().unwrap().to_string();
+        found.push((name, is_async));
+    }
+    found
+}
+
+#[test]
+fn only_reviewed_commands_run_on_the_main_thread() {
+    let commands = commands_in_source();
+    assert!(commands.len() > 30, "found only {commands:?}");
+    let mut synchronous: Vec<&str> =
+        commands.iter().filter(|(_, is_async)| !is_async).map(|(name, _)| name.as_str()).collect();
+    synchronous.sort_unstable();
+    synchronous.dedup();
+    let mut reviewed = ON_THE_MAIN_THREAD.to_vec();
+    reviewed.sort_unstable();
+    assert_eq!(synchronous, reviewed, "a synchronous command blocks the main thread: list it, or make it async");
+}
+
+/// The commands that wait on the credential store, the compositor or systemd, kept off the main
+/// thread on Linux.
+#[test]
+fn commands_that_can_wait_for_seconds_work_away_from_the_windows() {
+    let source = include_str!("../commands.rs");
+    for name in [
+        "get_settings",
+        "save_settings",
+        "set_api_key",
+        "remove_provider",
+        "set_launch_at_login",
+        "set_up_omarchy",
+        "remove_omarchy_setup",
+    ] {
+        let start = source.find(&format!("pub async fn {name}(")).unwrap_or_else(|| panic!("{name} isn't async"));
+        let body = &source[start..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("away_from_windows("), "{name} runs its work in place");
+    }
+}
+
+/// Panel heights asked for in order, applied by threads that may run in any order: the panel ends
+/// at the last height asked for, and no height is applied after a later one.
+#[test]
+fn only_the_latest_value_is_applied_and_last() {
+    let latest = std::sync::Arc::new(Latest::new());
+    let applied = std::sync::Arc::new(Mutex::new(Vec::new()));
+    // Held, so the first thread waits while two more heights are asked for.
+    let held = latest.applying.lock().unwrap();
+    latest.ask(120.0);
+    let threads: Vec<_> = [156.0, 178.0]
+        .into_iter()
+        .map(|height| {
+            latest.ask(height);
+            let (latest, applied) = (latest.clone(), applied.clone());
+            std::thread::spawn(move || latest.apply(|value| applied.lock().unwrap().push(value)))
+        })
+        .collect();
+    let first = {
+        let (latest, applied) = (latest.clone(), applied.clone());
+        std::thread::spawn(move || latest.apply(|value| applied.lock().unwrap().push(value)))
+    };
+    drop(held);
+    for thread in threads.into_iter().chain([first]) {
+        thread.join().unwrap();
+    }
+    assert_eq!(*applied.lock().unwrap(), [178.0]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn on_linux_work_away_from_the_windows_runs_on_another_thread_and_keeps_its_panic() {
+    let app = tauri::test::mock_app();
+    let caller = std::thread::current().id();
+    let ran_on = tauri::async_runtime::block_on(away_from_windows(app.handle(), || std::thread::current().id()));
+    assert_ne!(ran_on, caller);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        tauri::async_runtime::block_on(away_from_windows(app.handle(), || -> () { panic!("in the work") }))
+    }));
+    assert!(panicked.is_err());
+}

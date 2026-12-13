@@ -36,6 +36,14 @@ let demoConfig: Config = {
 };
 
 let demoLaunchAtLogin = true;
+
+let lastPauseRequest = 0;
+/** Numbers each pause or resume in the order asked, so SuperEditr can drop one that reaches it after
+ * a newer one: requests run in any order. From the clock, so it keeps counting up after a reload. */
+function nextPauseRequest(): number {
+  lastPauseRequest = Math.max(lastPauseRequest + 1, Math.floor((performance.timeOrigin + performance.now()) * 1000));
+  return lastPauseRequest;
+}
 let demoRevision = 0;
 
 async function invoke<T>(cmd: Command, args?: Record<string, unknown>): Promise<T> {
@@ -71,6 +79,7 @@ async function invoke<T>(cmd: Command, args?: Record<string, unknown>): Promise<
       }
     },
     claude_sign_in: () => undefined,
+    pause_shortcuts: () => [],
     app_info: () => {
       const names: Record<string, string> = { "com.1password.1password": "1Password", "com.apple.Terminal": "Terminal", "com.apple.Notes": "Notes" };
       const ids = (args?.bundleIds as string[]).filter((id) => id in names);
@@ -125,7 +134,8 @@ export const api = {
   reviewPlayground: (text: string, rect: { x: number; y: number; width: number; height: number }) =>
     invoke<void>("review_playground", { text, rect }),
   fitHeight: (height: number) => invoke<void>("fit_settings_height", { height }),
-  pauseShortcuts: (paused: boolean) => invoke<void>("pause_shortcuts", { paused }),
+  /** Resolves once the shortcuts are off (or on), with why not when they couldn’t be. */
+  pauseShortcuts: (paused: boolean) => invoke<string[]>("pause_shortcuts", { paused, request: nextPauseRequest() }),
   openAppleIntelligence: () => invoke<void>("open_apple_intelligence_settings"),
   accessibility: (prompt: boolean) => invoke<boolean>("accessibility_status", { prompt }),
   launchAtLogin: () => invoke<boolean>("launch_at_login"),

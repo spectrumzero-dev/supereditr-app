@@ -20,6 +20,7 @@ pub enum LoadStatus {
 
 /// The settings in use and their on-disk source. Keep both under the same commit lock so a
 /// save can detect an external change and preserve data this version doesn't understand.
+#[derive(Clone)]
 pub struct ConfigFile {
     pub config: Config,
     pub issues: Vec<&'static str>,
@@ -29,6 +30,7 @@ pub struct ConfigFile {
     backed_up: bool,
 }
 
+#[derive(Clone)]
 enum Source {
     Missing,
     Document { bytes: Vec<u8>, fields: Fields },

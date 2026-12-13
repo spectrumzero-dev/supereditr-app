@@ -26,13 +26,34 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   const DOUBLE_PRESS_MS = 300;
 
-  function setRecording(on: boolean) {
-    recording = on;
-    if (on) problem = "";
+  /** Counts presses of the button, so a pause that finishes after a newer press starts nothing. */
+  let asked = 0;
+  /** A pause asked for that hasn't finished yet. Esc, a click elsewhere or leaving cancels it. */
+  let pausing = $state(false);
+
+  async function setRecording(on: boolean) {
+    const ask = ++asked;
+    recording = false;
     first = null;
     clearTimeout(timer);
-    // While recording, SuperEditr's own double-press watcher must let the keys through.
-    api.pauseShortcuts(on);
+    if (!on) {
+      pausing = false;
+      api.pauseShortcuts(false);
+      return;
+    }
+    problem = "";
+    // While recording, SuperEditr's own shortcuts must let the keys through. Recording starts once
+    // they have: on Hyprland, freeing them takes a request per shortcut.
+    pausing = true;
+    const problems = await api.pauseShortcuts(true);
+    if (ask !== asked) return;
+    pausing = false;
+    if (problems.length > 0) {
+      problem = problems.join(" ");
+      api.pauseShortcuts(false);
+      return;
+    }
+    recording = true;
   }
 
   async function finish(accelerator: string) {
@@ -51,7 +72,7 @@
   // Clicking a button doesn't focus it in macOS's web view, so keys are caught on the window while
   // recording. Esc, a click elsewhere, or leaving the window cancels.
   $effect(() => {
-    if (!recording) return;
+    if (!recording && !pausing) return;
     button?.focus();
     const away = (e: PointerEvent) => !button?.contains(e.target as Node) && setRecording(false);
     const cancel = () => setRecording(false);
@@ -67,12 +88,19 @@
 
   // Leaving the page mid-recording must not leave SuperEditr's shortcuts paused.
   onMount(() => () => {
-    if (recording) api.pauseShortcuts(false);
+    asked++;
+    if (recording || pausing) api.pauseShortcuts(false);
     clearTimeout(timer);
   });
 
   function onkeydown(e: KeyboardEvent) {
-    if (!recording) return;
+    if (!recording) {
+      if (pausing && e.key === "Escape") {
+        e.preventDefault();
+        setRecording(false);
+      }
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     if (e.repeat) return;
@@ -114,7 +142,7 @@
 </script>
 
 <span class="wrap">
-  <button class="shortcut" class:recording bind:this={button} aria-labelledby={`${labelledby} ${valueId}`} aria-describedby={describedby} onclick={() => setRecording(!recording)}>
+  <button class="shortcut" class:recording bind:this={button} aria-labelledby={`${labelledby} ${valueId}`} aria-describedby={describedby} onclick={() => setRecording(!recording && !pausing)}>
     <span id={valueId} class:muted={!recording && !value}>
       {#if recording}
         {first ? `${keySymbols(first)} … press again for a double press` : "Type shortcut…"}

@@ -45,12 +45,16 @@ enum Action {
 
 #[derive(Default)]
 pub struct Registry {
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     actions: Mutex<HashMap<u32, Action>>,
     /// Actions for double-press shortcuts, in the order given to the tap.
     double_actions: Mutex<Vec<Action>>,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     overlay_active: Mutex<bool>,
     /// Settings is recording a shortcut: every SuperEditr shortcut is off, so the keys reach it.
     paused: Mutex<bool>,
+    /// The number of the latest pause or resume Settings asked for (see [`pause`]).
+    pause_request: Mutex<u64>,
 }
 
 const OVERLAY_APPLY: &str = "Alt+Enter";
@@ -192,20 +196,38 @@ pub fn taken_by_another_app(app: &AppHandle, accelerator: &str) -> bool {
 }
 
 /// Turns every SuperEditr shortcut off while Settings records a new one, so a key already assigned
-/// (Quick fix, a style) reaches the recorder instead of running, then turns them back on.
-pub fn pause(app: &AppHandle, paused: bool) {
+/// (Quick fix, a style) reaches the recorder instead of running, then turns them back on. Returns
+/// once that's done, with any problems.
+///
+/// `request` numbers it in the order Settings asked: requests can reach here in any order, and one
+/// older than the latest changes nothing, as a newer one already set the state.
+///
+/// On Linux it runs off the main thread (see `commands::away_from_windows`): Hyprland takes a
+/// request per shortcut. A pause asked for while another is binding waits for it, even when the
+/// state is already the one asked for, so it returns only once the keys are free.
+pub fn pause(app: &AppHandle, paused: bool, request: u64) -> Vec<String> {
     let registry = app.state::<Registry>();
     {
         let mut current = registry.paused.lock().unwrap();
+        if !newest(&mut registry.pause_request.lock().unwrap(), request) {
+            return Vec::new();
+        }
+        #[cfg(not(target_os = "linux"))]
         if *current == paused {
-            return;
+            return Vec::new();
         }
         *current = paused;
     }
     platform::pause_double_presses(paused);
+    #[cfg(target_os = "linux")]
+    return as_paused_says(
+        &BINDING,
+        || *app.state::<Registry>().paused.lock().unwrap(),
+        || platform::set_shortcuts(&[]),
+        || bind_from_config(app),
+    );
+    #[cfg(not(target_os = "linux"))]
     if paused {
-        #[cfg(target_os = "linux")]
-        platform::set_shortcuts(&[]);
         #[cfg(windows)]
         unregister_all(app);
         #[cfg(target_os = "macos")]
@@ -218,12 +240,49 @@ pub fn pause(app: &AppHandle, paused: bool) {
             set_overlay_shortcuts(app, true);
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
+/// Whether `request` is newer than any seen so far, which it then becomes.
+fn newest(latest: &mut u64, request: u64) -> bool {
+    if request <= *latest {
+        return false;
+    }
+    *latest = request;
+    true
+}
+
+/// Held while SuperEditr binds or unbinds its keys in the compositor, from deciding to the last
+/// request, so a pause and a save can't finish in the wrong order.
+#[cfg(target_os = "linux")]
+static BINDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Once `one_at_a_time` is free, unbinds every shortcut if `paused` says so now, or binds them.
+/// Each call acts on the state when it runs, not when it was asked for, so of two quick pauses
+/// the one that finishes last leaves the latest state, whichever order they run in.
+#[cfg(any(target_os = "linux", test))]
+fn as_paused_says<T>(
+    one_at_a_time: &std::sync::Mutex<()>,
+    paused: impl FnOnce() -> bool,
+    unbind: impl FnOnce() -> T,
+    bind: impl FnOnce() -> T,
+) -> T {
+    let _one_at_a_time = platform::lock(one_at_a_time);
+    if paused() { unbind() } else { bind() }
 }
 
 /// Registers shortcuts from settings. Returns a description of any that failed (usually
-/// because another app already owns them).
+/// because another app already owns them). On Hyprland it waits on the compositor, so it runs off
+/// the main thread.
 #[cfg(target_os = "linux")]
 pub fn register_from_config(app: &AppHandle) -> Vec<String> {
+    let _one_at_a_time = platform::lock(&BINDING);
+    bind_from_config(app)
+}
+
+#[cfg(target_os = "linux")]
+fn bind_from_config(app: &AppHandle) -> Vec<String> {
     use platform::desktop::{Action as DesktopAction, Binding, Shortcut};
     let config = app.state::<crate::state::AppState>().config();
     if *app.state::<Registry>().paused.lock().unwrap() {
@@ -503,6 +562,51 @@ mod tests {
         let others = others(&supereditr_core::Config::default(), "review");
         assert!(others.iter().any(|(key, what)| key == OVERLAY_APPLY && what == "applying a suggestion"));
         assert!(others.iter().any(|(key, what)| key == OVERLAY_DISMISS && what == "closing a suggestion"));
+    }
+
+    /// Settings pauses the shortcuts while it records one and turns them on again a moment later.
+    /// Both run on threads of their own, in either order; the keys must end up bound.
+    #[test]
+    fn of_two_quick_pauses_the_latest_state_is_left_whichever_runs_first() {
+        use std::sync::{Arc, Mutex};
+        let one_at_a_time = Arc::new(Mutex::new(()));
+        let paused = Arc::new(Mutex::new(false));
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let pause = |value: bool| {
+            *paused.lock().unwrap() = value;
+            let (one_at_a_time, paused, done) = (one_at_a_time.clone(), paused.clone(), done.clone());
+            let undone = done.clone();
+            move || {
+                as_paused_says(
+                    &one_at_a_time,
+                    || *paused.lock().unwrap(),
+                    || undone.lock().unwrap().push("unbind"),
+                    || done.lock().unwrap().push("bind"),
+                )
+            }
+        };
+        // Held, so neither run starts until both were asked for.
+        let held = one_at_a_time.lock().unwrap();
+        let turn_off = pause(true);
+        let turn_on = pause(false);
+        let late = std::thread::spawn(turn_off);
+        let early = std::thread::spawn(turn_on);
+        drop(held);
+        early.join().unwrap();
+        late.join().unwrap();
+        assert_eq!(*done.lock().unwrap(), ["bind", "bind"], "both acted on the latest state");
+    }
+
+    /// Settings leaves the page while its pause is still on its way: the resume, asked for later,
+    /// reaches SuperEditr first, and the late pause must leave the shortcuts on.
+    #[test]
+    fn a_pause_that_arrives_after_a_newer_resume_changes_nothing() {
+        let mut latest = 0;
+        let (pause, resume) = (10, 11);
+        assert!(newest(&mut latest, resume));
+        assert!(!newest(&mut latest, pause), "the older pause is dropped");
+        assert!(!newest(&mut latest, resume), "a request is applied once");
+        assert!(newest(&mut latest, 12));
     }
 
     #[cfg(windows)]

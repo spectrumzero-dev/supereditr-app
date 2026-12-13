@@ -66,6 +66,7 @@ if shared_checks; then
   fi
   stage notice-tests "$python" -I tests/third_party_notices_test.py
   stage notice-script-tests tests/check_notices_test.sh
+  stage ci-scope-tests tests/ci_scope_test.sh
   stage format cargo fmt --all --check
   stage omarchy node --test tests/omarchy/model.test.mjs
 fi

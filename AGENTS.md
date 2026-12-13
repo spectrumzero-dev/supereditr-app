@@ -4,7 +4,7 @@ SuperEditr: a Rust/Tauri proofreading app for macOS, Windows and Linux. `README.
 
 ## Checks
 
-Run `./scripts/check.sh` before every commit. A commit that changes only Markdown files can skip it: the script checks no Markdown, and CI still runs it on every pull request.
+Run `./scripts/check.sh` before every commit. A commit that changes only Markdown files can skip it: the script checks no Markdown. CI runs it on every pull request except one that changes only Markdown at the repository root or under `docs/` (`scripts/ci-scope.sh`); there the required jobs pass without running it.
 
 Put each test at the lowest layer that can catch the bug. Before adding a test or a live UI (smoke) check, read `docs/testing.md`: the layers, what each one proves and the command that runs it.
 

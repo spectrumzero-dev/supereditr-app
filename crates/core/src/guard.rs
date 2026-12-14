@@ -1,7 +1,6 @@
 //! Post-checks on a model's revision that need no model: tokens that must survive an edit, and
 //! a readability grade so rewrites can show whether they actually got simpler.
 
-use serde::Serialize;
 use std::collections::BTreeMap;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -201,17 +200,10 @@ fn token_counts(text: &str) -> BTreeMap<String, usize> {
     counts
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
-pub struct Readability {
-    /// US school grade from the Automated Readability Index.
-    pub grade: i32,
-    pub words: usize,
-    pub sentences: usize,
-}
-
-/// Automated Readability Index: 4.71 × letters/words + 0.5 × words/sentences − 21.43.
+/// US school grade from the Automated Readability Index:
+/// 4.71 × letters/words + 0.5 × words/sentences − 21.43.
 /// Returns `None` below 30 words, where the score is too unstable to be useful.
-pub fn readability(text: &str) -> Option<Readability> {
+pub fn readability_grade(text: &str) -> Option<i32> {
     let words: Vec<&str> = text.unicode_words().collect();
     if words.len() < 30 {
         return None;
@@ -219,7 +211,7 @@ pub fn readability(text: &str) -> Option<Readability> {
     let letters: usize = words.iter().map(|w| w.chars().filter(|c| c.is_alphanumeric()).count()).sum();
     let sentences = text.unicode_sentences().filter(|s| s.chars().any(char::is_alphanumeric)).count().max(1);
     let score = 4.71 * letters as f64 / words.len() as f64 + 0.5 * words.len() as f64 / sentences as f64 - 21.43;
-    Some(Readability { grade: score.round().max(0.0) as i32, words: words.len(), sentences })
+    Some(score.round().max(0.0) as i32)
 }
 
 #[cfg(test)]
@@ -315,14 +307,14 @@ mod tests {
 
     #[test]
     fn readability_needs_enough_words() {
-        assert!(readability("Too short to score.").is_none());
+        assert!(readability_grade("Too short to score.").is_none());
         let simple = "The cat sat on the mat. The dog ran to the park. We had fun in the sun. It was a good day for all of us. Then we went home to eat.";
         let dense = "Organizational transformation initiatives necessitate comprehensive stakeholder engagement methodologies, \
                      facilitating multidimensional collaboration frameworks across geographically distributed operational \
                      infrastructures, notwithstanding considerable implementation complexities and institutional resistance.";
-        let easy = readability(simple).unwrap();
-        let hard = readability(&format!("{dense} {dense}")).unwrap();
-        assert!(easy.grade < 5, "{easy:?}");
-        assert!(hard.grade > 14, "{hard:?}");
+        let easy = readability_grade(simple).unwrap();
+        let hard = readability_grade(&format!("{dense} {dense}")).unwrap();
+        assert!(easy < 5, "{easy}");
+        assert!(hard > 14, "{hard}");
     }
 }

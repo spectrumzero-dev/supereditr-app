@@ -6,7 +6,6 @@
 
 use super::{ChatRequest, ProviderError, ProviderProfile, Providers};
 use crate::sse::{FrameTooLarge, LineParser};
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -22,7 +21,7 @@ const HELPER_NAME: &str = "supereditr-fm";
 const MAX_RESPONSE_TOKENS: u32 = 2_000;
 
 /// Whether the on-device model can be used, as reported by the helper.
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppleStatus {
     pub available: bool,
     pub reason: Option<String>,
@@ -32,9 +31,16 @@ impl AppleStatus {
     pub fn message(&self) -> Option<String> {
         self.reason.as_deref().map(reason_message)
     }
+
+    /// Whether this Mac or this copy of SuperEditr can't run the on-device model at all: macOS is
+    /// too old, the Mac isn't eligible, or the helper isn't installed. Turning on Apple Intelligence
+    /// can't fix these.
+    pub fn unsupported(&self) -> bool {
+        matches!(self.reason.as_deref(), Some("osTooOld" | "deviceNotEligible" | "missing"))
+    }
 }
 
-pub fn reason_message(code: &str) -> String {
+fn reason_message(code: &str) -> String {
     match code {
         "deviceNotEligible" => "This Mac doesn’t support Apple Intelligence.".into(),
         "appleIntelligenceNotEnabled" => {

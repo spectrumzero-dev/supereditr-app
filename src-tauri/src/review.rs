@@ -635,7 +635,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
 
     fn resize(&self, height: f64) {
         let anchor = self.state.review.lock().unwrap().resize(height);
-        self.shell.resize(anchor, height.clamp(90.0, 670.0));
+        self.shell.resize(anchor, height.clamp(crate::overlay::MIN_HEIGHT, crate::overlay::MAX_HEIGHT));
     }
 }
 
@@ -854,16 +854,6 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
             self.dismiss(None);
         }
     }
-}
-
-#[cfg(windows)]
-fn platform_panel_focused() -> bool {
-    platform::overlay::had_focus()
-}
-
-#[cfg(not(windows))]
-fn platform_panel_focused() -> bool {
-    false
 }
 
 /// Reacts to activity in other apps: dismiss transient overlays, start automatic reviews. On Windows,

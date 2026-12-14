@@ -206,8 +206,6 @@ async fn check_selection(
     Ok(())
 }
 
-/// The writes that apply `text` in place, when it is a proofread of a few local changes and each
-/// lies in text the read placed. None says to replace the whole selection.
 /// The writes that apply `text` in place, and how many changes they make, when it is a proofread
 /// of a few local changes that lie in text the read placed and take at most [`MAX_WRITES`] writes.
 /// None says to replace the whole selection.

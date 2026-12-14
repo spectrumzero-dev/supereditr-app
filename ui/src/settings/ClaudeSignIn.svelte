@@ -81,11 +81,11 @@
   .done {
     font-size: 12.5px;
     font-weight: 600;
-    color: var(--good, var(--text));
+    color: var(--text);
   }
   .hint {
     flex-basis: 100%;
     font-size: 11.5px;
-    color: var(--text-3, var(--text-2));
+    color: var(--text-3);
   }
 </style>

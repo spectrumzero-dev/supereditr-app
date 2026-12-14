@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { keySymbols } from "../lib/diff";
+  import { keySymbols } from "../lib/accelerator";
   import { api } from "./ipc";
 
   interface Props {

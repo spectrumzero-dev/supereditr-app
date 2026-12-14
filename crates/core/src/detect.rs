@@ -48,7 +48,7 @@ impl Candidate {
     }
 }
 
-pub fn mask(key: &str) -> String {
+fn mask(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     if chars.len() <= 10 {
         return "••••".into();
@@ -67,7 +67,7 @@ const ENV_KEYS: &[(&str, ProviderKind)] = &[
 ];
 
 /// API keys exported as environment variables.
-pub fn env_candidates(env: &HashMap<String, String>, origin: &str) -> Vec<Candidate> {
+fn env_candidates(env: &HashMap<String, String>, origin: &str) -> Vec<Candidate> {
     ENV_KEYS
         .iter()
         .filter_map(|(name, kind)| {
@@ -79,7 +79,7 @@ pub fn env_candidates(env: &HashMap<String, String>, origin: &str) -> Vec<Candid
 
 /// An OpenAI API key saved by the Codex CLI when it was set up with a key rather than a
 /// ChatGPT sign-in. ChatGPT sign-in tokens are not usable by other apps and are ignored.
-pub fn codex_candidate(home: &Path) -> Option<Candidate> {
+fn codex_candidate(home: &Path) -> Option<Candidate> {
     let raw = std::fs::read_to_string(home.join(".codex/auth.json")).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
     let key = value["OPENAI_API_KEY"].as_str()?.trim();
@@ -88,7 +88,7 @@ pub fn codex_candidate(home: &Path) -> Option<Candidate> {
 }
 
 #[cfg(not(windows))]
-pub fn find_executable(name: &str, path_var: &str, home: &Path) -> Option<PathBuf> {
+fn find_executable(name: &str, path_var: &str, home: &Path) -> Option<PathBuf> {
     let extra = [
         home.join(".local/bin"),
         home.join(".claude/local"),
@@ -102,7 +102,7 @@ pub fn find_executable(name: &str, path_var: &str, home: &Path) -> Option<PathBu
 /// `%LOCALAPPDATA%\Programs\Ollama`. An npm `.cmd` shim isn't used: `cmd.exe` would parse the
 /// system prompt passed as an argument.
 #[cfg(windows)]
-pub fn find_executable(name: &str, path_var: &str, home: &Path) -> Option<PathBuf> {
+fn find_executable(name: &str, path_var: &str, home: &Path) -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
     let extra = [home.join(".local/bin"), local.join("Programs/Ollama")];
     let file = format!("{name}.exe");
@@ -112,7 +112,7 @@ pub fn find_executable(name: &str, path_var: &str, home: &Path) -> Option<PathBu
 /// Where the Claude desktop app keeps its own copy of Claude Code: one folder per version, so the
 /// path changes whenever the app updates.
 #[cfg(not(windows))]
-pub fn claude_app_code_dir(home: &Path) -> PathBuf {
+fn claude_app_code_dir(home: &Path) -> PathBuf {
     home.join("Library/Application Support/Claude/claude-code")
 }
 
@@ -121,7 +121,7 @@ pub fn claude_app_code_dir(home: &Path) -> PathBuf {
 /// and that folder doesn't exist, Windows keeps the app's roaming data in the package's own
 /// `LocalCache\Roaming` folder instead, so that is looked at too.
 #[cfg(windows)]
-pub fn claude_app_code_dir(home: &Path) -> PathBuf {
+fn claude_app_code_dir(home: &Path) -> PathBuf {
     let env = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|dir| dir.is_absolute());
     let roaming = env("APPDATA").unwrap_or_else(|| home.join(r"AppData\Roaming"));
     let local = env("LOCALAPPDATA").unwrap_or_else(|| home.join(r"AppData\Local"));
@@ -155,7 +155,7 @@ const CLAUDE_APP_PROGRAMS: &[&str] = &["claude.exe"];
 /// on Windows). Version
 /// folders are compared by version number, so 2.10.0 is newer than 2.9.1; a folder whose name isn't
 /// a version, or that holds no program (an update still downloading), is skipped.
-pub fn claude_app_code(dir: &Path) -> Option<PathBuf> {
+fn claude_app_code(dir: &Path) -> Option<PathBuf> {
     let mut versions: Vec<(Version, PathBuf)> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
@@ -247,7 +247,7 @@ fn resolve_claude_program(saved: &str, app_dir: &Path) -> String {
 
 /// Environment of the user's login shell. Apps launched from Finder don't inherit exports from
 /// `~/.zshrc`, which is where most people keep API keys.
-pub async fn login_shell_env() -> HashMap<String, String> {
+async fn login_shell_env() -> HashMap<String, String> {
     // Windows has no login shell: apps inherit the user's environment variables.
     if cfg!(windows) {
         return HashMap::new();
@@ -290,7 +290,7 @@ async fn apple_candidate(providers: &Providers) -> Option<Candidate> {
     let profile = crate::provider::ProviderProfile::new(ProviderKind::AppleIntelligence);
     crate::provider::apple_helper_path(&profile.base_url)?;
     let status = providers.apple_status(&profile).await;
-    if status.reason.as_deref().is_some_and(|r| r == "osTooOld" || r == "deviceNotEligible" || r == "missing") {
+    if status.unsupported() {
         return None;
     }
     let mut candidate = Candidate::new(ProviderKind::AppleIntelligence, "built into macOS");
@@ -311,7 +311,7 @@ pub async fn scan(providers: &Providers, home: &Path) -> Vec<Candidate> {
         login_shell_env(),
         apple_candidate(providers),
         probe_local(providers, ProviderKind::Ollama, ProviderKind::Ollama.default_base_url()),
-        probe_local(providers, ProviderKind::OpenAiCompatible, "http://127.0.0.1:1234/v1"),
+        probe_local(providers, ProviderKind::OpenAiCompatible, ProviderKind::OpenAiCompatible.default_base_url()),
     );
 
     let mut found = env_candidates(&process_env, "the app environment");

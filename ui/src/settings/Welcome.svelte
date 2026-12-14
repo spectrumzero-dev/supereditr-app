@@ -6,7 +6,7 @@
   import Playground from "./Playground.svelte";
   import Keycaps from "./Keycaps.svelte";
   import LinuxSetup from "./LinuxSetup.svelte";
-  import { keySymbols } from "../lib/diff";
+  import { keySymbols } from "../lib/accelerator";
   import { api } from "./ipc";
   import { problemText } from "./signin";
   import { isLinux, isWindows } from "../lib/platform";
@@ -85,7 +85,7 @@
   });
 </script>
 
-<div class="page welcome" bind:this={pageEl}>
+<div class="page" bind:this={pageEl}>
   <div class="hero">
     <img src="/icon.png" alt="" width="48" height="48" />
     <div>

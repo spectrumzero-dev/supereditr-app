@@ -42,9 +42,10 @@ esac
 shared_checks() { [[ "$scope" == local || "$scope" == --ci-linux ]]; }
 if shared_checks; then
   stage versions node --test tests/versions.test.mjs
+  stage composers node --test tests/composers.test.mjs
   # CI's Linux job sets REQUIRE_SHELLCHECK, so the scripts are checked on every change there.
   if command -v shellcheck > /dev/null; then
-    stage shellcheck shellcheck -S warning scripts/*.sh tests/*.sh tests/ui/linux/*.sh tests/ui/windows/*.sh
+    stage shellcheck shellcheck -S warning scripts/*.sh tests/*.sh tests/ui/composers/*.sh tests/ui/linux/*.sh tests/ui/windows/*.sh
   elif [[ -n "${REQUIRE_SHELLCHECK:-}" ]]; then
     echo "shellcheck isn't installed." >&2
     exit 1

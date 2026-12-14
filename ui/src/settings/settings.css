@@ -49,6 +49,14 @@ body.settings-body {
   margin-top: 2px;
   line-height: 1.4;
 }
+.row.warn {
+  color: var(--warn);
+  background: var(--warn-bg);
+}
+.row.column {
+  flex-direction: column;
+  align-items: stretch;
+}
 .btn {
   display: inline-flex;
   align-items: center;

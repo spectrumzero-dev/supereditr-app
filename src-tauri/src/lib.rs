@@ -156,7 +156,7 @@ const TRAY_ICON: &[u8] = include_bytes!("../icons/tray-light.png");
 const TRAY_ICON: &[u8] = include_bytes!("../icons/32x32.png");
 
 /// On Linux the tray is `tray_linux`'s, which answers a left click; its menu has no key equivalents
-/// and no "Pause", since automatic suggestions are macOS-only for now.
+/// and no "Pause Automatic Suggestions": Settings turns automatic suggestions on and off.
 #[cfg(target_os = "linux")]
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     app_toggle::init_without_menu(app);
@@ -249,8 +249,7 @@ fn login_item_moved(app: &AppHandle, _exe: &str) -> bool {
 #[cfg(target_os = "linux")]
 const AUTOSTART_NAME: &str = "supereditr";
 
-/// The app's identifier, which names its settings folder.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// The app's identifier, which names its settings folder and the credential store's service.
 const IDENTIFIER: &str = "app.supereditr";
 
 /// The app's identifier before 0.1.2. It named the settings folder and the Keychain service.
@@ -362,8 +361,6 @@ fn launch_at_login_by_default(app: &AppHandle) {
     }
 }
 
-/// SuperEditr was started again while running. `supereditr review` and `supereditr quick-fix` act as
-/// the shortcuts do, for a desktop's own key binding to run; anything else shows Settings.
 /// Runs the app's commands, marking each as running on the main thread while it does: the watchdog
 /// names it when the main thread stops answering.
 fn named_commands(
@@ -376,6 +373,8 @@ fn named_commands(
     }
 }
 
+/// SuperEditr was started again while running. `supereditr review` and `supereditr quick-fix` act as
+/// the shortcuts do, for a desktop's own key binding to run; anything else shows Settings.
 fn on_second_launch(app: &AppHandle, args: &[String]) {
     match args.get(1).map(String::as_str) {
         Some("review") => review::on_review_hotkey(app),

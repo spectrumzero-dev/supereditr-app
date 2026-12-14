@@ -7,8 +7,8 @@
 //!   and the clock.
 //! - [`Engine`]: the proofreading engine, as a review starts it and hears from it.
 //!
-//! [`Live`] is the app's implementation of all three: each method is the call the handlers made
-//! directly before, on the `AppHandle`, `overlay`, `hotkeys`, `follow`, `platform` or the engine.
+//! [`Live`] is the app's implementation of all three: each method passes the call on to the
+//! `AppHandle`, `overlay`, `hotkeys`, `follow`, `platform` or the engine.
 
 use super::Asked;
 use crate::follow::Following;
@@ -165,7 +165,14 @@ impl Host for Live<'_> {
     }
 
     fn panel_focused(&self) -> bool {
-        super::platform_panel_focused()
+        #[cfg(windows)]
+        {
+            platform::overlay::had_focus()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     fn hold_for_click(&self) -> bool {

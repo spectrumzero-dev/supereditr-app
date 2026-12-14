@@ -29,14 +29,14 @@ pub use super::diagnostic_log::{log_path, set_trace, trace};
 pub(in crate::platform) use log::log_dir;
 pub use setup::reload_autostart;
 
-use super::{PlatformError, Rect, ReplaceOutcome};
+use super::own_changes::{Change, OwnChanges};
+use super::{PlatformError, Rect, ReplaceOutcome, own_pid};
 use desktop::hyprland::HyprlandDesktop;
 use desktop::shortcuts::HyprlandShortcuts;
 use desktop::{Action, Binding, Desktop, FallbackDesktop, SetupCheck, ShortcutBackend, WindowRef};
 use serde::Serialize;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::time::{Duration, Instant};
 
 /// Where a capture's text came from. Only an AT-SPI capture can be editable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,35 +199,24 @@ static TARGET: Mutex<Option<WindowRef>> = Mutex::new(None);
 static CHAIN: Mutex<()> = Mutex::new(());
 /// The process whose window is in front, as the desktop last reported it; 0 before it has.
 static FRONT: AtomicI32 = AtomicI32::new(0);
-/// How many of SuperEditr's own changes to another app's selection or text are under way (a
-/// shortcut's read, which may select or copy, and a replacement), and when the last one ended.
-static ACTING: Mutex<(usize, Option<Instant>)> = Mutex::new((0, None));
-/// How long after SuperEditr changes an app's selection or text the app's reports of it may still
-/// arrive. The selection watcher takes none of them for the user's.
-const ECHO: Duration = Duration::from_millis(400);
+/// SuperEditr's own changes to another app's selection or text under way (a shortcut's read, which
+/// may select or copy, and a replacement), and when the last one ended.
+static ACTING: OwnChanges = OwnChanges::new();
 
 /// One of SuperEditr's own changes to another app, while it lasts.
-struct Acting;
+struct Acting {
+    _change: Change,
+}
 
 impl Acting {
     fn begin() -> Self {
-        super::lock(&ACTING).0 += 1;
-        Self
-    }
-}
-
-impl Drop for Acting {
-    fn drop(&mut self) {
-        let mut acting = super::lock(&ACTING);
-        acting.0 = acting.0.saturating_sub(1);
-        acting.1 = Some(Instant::now());
+        Self { _change: ACTING.begin() }
     }
 }
 
 /// Whether SuperEditr is changing another app's selection or text, or did a moment ago.
 fn acting() -> bool {
-    let (running, ended) = *super::lock(&ACTING);
-    running > 0 || ended.is_some_and(|at| at.elapsed() < ECHO)
+    ACTING.acting()
 }
 
 /// The process whose window is in front. Asked of the desktop until it has reported one.
@@ -382,27 +371,6 @@ pub fn accessibility_trusted(_prompt: bool) -> bool {
     true
 }
 
-pub fn open_accessibility_settings() {}
-
-/// System Settings is macOS's; on Linux it's always reported closed.
-pub enum SettingsWindow {
-    #[allow(dead_code)]
-    Front(Rect, i64),
-    #[allow(dead_code)]
-    Prompt,
-    #[allow(dead_code)]
-    Behind,
-    Closed,
-}
-
-pub fn system_settings_window() -> SettingsWindow {
-    SettingsWindow::Closed
-}
-
-pub fn own_bundle() -> Option<std::path::PathBuf> {
-    None
-}
-
 pub fn pause_double_presses(_paused: bool) {}
 
 pub fn start_double_press_tap(
@@ -439,10 +407,6 @@ fn in_window(window: Option<&WindowRef>, frame: Rect) -> Option<Rect> {
     window?.rect.map(|at| Rect { x: at.x + frame.x, y: at.y + frame.y, ..frame })
 }
 
-pub fn own_pid() -> i32 {
-    std::process::id() as i32
-}
-
 fn services<'a>(desktop: &'a dyn Desktop, clipboard: &'a clipboard::Wayland) -> capture::Services<'a> {
     capture::Services { desktop, fields: &*ATSPI, clipboard }
 }
@@ -455,7 +419,7 @@ pub fn capture(
     allow_clipboard: bool,
     select_sentence: bool,
 ) -> Result<Capture, PlatformError> {
-    let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one_at_a_time = super::lock(&CHAIN);
     // A shortcut may select the sentence before the caret, or copy. An automatic read only reads.
     let _acting = allow_clipboard.then(Acting::begin);
     let desktop = desktop();
@@ -478,7 +442,7 @@ pub fn focused_app_identity() -> Option<(i32, String, String)> {
 /// changes only the words it fixes, where the app lets SuperEditr select them; anything else
 /// replaces the whole selection. Runs on a worker thread.
 pub fn replace(capture: &Capture, text: &str, proofread: bool, mode: super::ReplaceMode<'_>) -> ReplaceOutcome {
-    let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one_at_a_time = super::lock(&CHAIN);
     let _acting = Acting::begin();
     let desktop = desktop();
     let clipboard = clipboard::Wayland;
@@ -549,7 +513,7 @@ pub fn desktop_set_up() -> bool {
 }
 
 /// The panel's window title, which the desktop's rule for it matches.
-pub const OVERLAY_TITLE: &str = desktop::lua::OVERLAY_TITLE;
+const OVERLAY_TITLE: &str = desktop::lua::OVERLAY_TITLE;
 
 /// Once at start-up. The desktop's rule for the panel matches its title: every SuperEditr window
 /// shares one app ID.
@@ -588,13 +552,13 @@ pub fn overlay_focused() -> bool {
     hyprland().is_some_and(|hyprland| hyprland.overlay_focused())
 }
 
-/// The panel closed while it had focus: focus goes back to the window the review started in.
 /// The user moved to another workspace. The window the text came from stays on the one they left,
-/// and focusing it as the panel closes would take them back there.
+/// and focusing it as the panel closes would take them back there, so the panel forgets it.
 pub fn forget_focus_target() {
     *super::lock(&TARGET) = None;
 }
 
+/// The panel closed while it had focus: focus goes back to the window the review started in.
 pub fn overlay_closed() {
     // Not inside an `if let` on the lock: `return_focus` takes it too.
     let target = super::lock(&TARGET).clone();
@@ -799,17 +763,11 @@ mod tests {
 
     #[test]
     fn supereditrs_own_changes_and_their_echo_arent_the_users() {
-        // The only test that touches `ACTING`, so none runs alongside it.
-        assert!(!acting());
-        let first = Acting::begin();
-        let second = Acting::begin();
+        // The counting itself, and when the echo ends, is tested in `own_changes`.
+        let change = Acting::begin();
         assert!(acting());
-        drop(first);
-        assert!(acting(), "the other is still under way");
-        drop(second);
+        drop(change);
         assert!(acting(), "its reports may still be arriving");
-        super::super::lock(&ACTING).1 = Some(Instant::now() - ECHO);
-        assert!(!acting());
     }
 
     #[test]

@@ -146,7 +146,7 @@
     {#if preset}
       <div class="detail">
         <label>Name <input type="text" bind:value={preset.name} onchange={onchange} /></label>
-        <label class="grow">
+        <label>
           Instruction
           <textarea rows="6" bind:value={preset.instruction} onchange={onchange}></textarea>
         </label>
@@ -191,10 +191,6 @@
 </div>
 
 <style>
-  .column {
-    flex-direction: column;
-    align-items: stretch;
-  }
   .hint {
     display: block;
     color: var(--text-3);

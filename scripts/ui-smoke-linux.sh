@@ -26,9 +26,10 @@
 # Exit status: 0 when every check passed, 1 otherwise. OUT/summary.txt lists every check with its
 # time, OUT/results.tsv has one line per check, OUT/timings.tsv the seconds each case took (case,
 # seconds; slowest first, then the total), and OUT/shots holds the screenshots.
-# Not -e: one failed step is a failed check, and the run goes on to the next.
-set -uo pipefail
+set -uo pipefail # Not -e: one failed step is a failed check, and the run goes on to the next.
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Prints this header, every comment line above `set`, as the help.
+usage() { sed -n '2,/^set -uo/p' "$0" | sed '$d' >&2; exit 2; }
 
 DESKTOP=hyprland VM="" PROXMOX="" VMID="" PACKAGE="" SNAPSHOT="" DEPS="" IDENTITY="" ONLY="" HARD=0 KEEP=0
 OUT="$ROOT/build/ui-smoke-linux"
@@ -46,11 +47,11 @@ while (($#)); do
     --only) ONLY="$2"; shift ;;
     --hard) HARD=1 ;;
     --keep-install) KEEP=1 ;;
-    *) sed -n '2,26p' "$0" >&2; exit 2 ;;
+    *) usage ;;
   esac
   shift
 done
-[[ -n "$VM" && -n "$PROXMOX" && -n "$VMID" && -n "$PACKAGE" ]] || { sed -n '2,26p' "$0" >&2; exit 2; }
+[[ -n "$VM" && -n "$PROXMOX" && -n "$VMID" && -n "$PACKAGE" ]] || usage
 [[ -f "$ROOT/tests/ui/linux/$DESKTOP.sh" ]] || { echo "No desktop layer tests/ui/linux/$DESKTOP.sh" >&2; exit 2; }
 
 mkdir -p "$OUT"

@@ -216,8 +216,4 @@
   .app {
     font-weight: 500;
   }
-  .warn {
-    color: var(--warn);
-    background: var(--warn-bg);
-  }
 </style>

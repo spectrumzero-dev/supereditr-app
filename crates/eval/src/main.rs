@@ -62,30 +62,6 @@ fn parse_args(raw: impl IntoIterator<Item = String>) -> Result<Args, String> {
     Ok(Args { command, flags, positional })
 }
 
-fn kind_from(name: &str) -> Option<ProviderKind> {
-    Some(match name {
-        "anthropic" | "claude" => ProviderKind::Anthropic,
-        "openai" => ProviderKind::OpenAi,
-        "gemini" | "google" => ProviderKind::Gemini,
-        "ollama" => ProviderKind::Ollama,
-        "compatible" | "lmstudio" => ProviderKind::OpenAiCompatible,
-        "claude-cli" => ProviderKind::ClaudeCli,
-        "apple" => ProviderKind::AppleIntelligence,
-        _ => return None,
-    })
-}
-
-fn env_key(kind: ProviderKind) -> Option<String> {
-    let names: &[&str] = match kind {
-        ProviderKind::Anthropic => &["ANTHROPIC_API_KEY"],
-        ProviderKind::OpenAi => &["OPENAI_API_KEY"],
-        ProviderKind::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        ProviderKind::OpenAiCompatible => &["OPENAI_COMPATIBLE_API_KEY"],
-        _ => &[],
-    };
-    names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))
-}
-
 fn default_corpus() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("corpus.jsonl")
 }
@@ -102,9 +78,9 @@ async fn main() {
 
 async fn run_command(args: Args) {
     let provider = args.flags.get("provider").unwrap_or_else(|| fail("--provider is required"));
-    let kind = kind_from(provider).unwrap_or_else(|| fail(&format!("unknown provider {provider}")));
+    let kind = ProviderKind::from_short_name(provider).unwrap_or_else(|| fail(&format!("unknown provider {provider}")));
     let mut profile = ProviderProfile::new(kind);
-    profile.api_key = env_key(kind);
+    profile.api_key = kind.env_key();
     if kind.needs_key() && profile.api_key.is_none() {
         fail(&format!("{provider} needs its API key in the environment"));
     }

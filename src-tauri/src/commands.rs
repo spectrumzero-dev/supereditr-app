@@ -979,8 +979,7 @@ pub async fn builtin_ai(state: State<'_, AppState>) -> CmdResult<BuiltinAi> {
         return Ok(BuiltinAi { supported: false, available: false, message: None });
     }
     let status = state.engine.providers.apple_status(&ProviderProfile::new(ProviderKind::AppleIntelligence)).await;
-    let unsupported = matches!(status.reason.as_deref(), Some("osTooOld" | "deviceNotEligible" | "missing"));
-    Ok(BuiltinAi { supported: !unsupported, available: status.available, message: status.message() })
+    Ok(BuiltinAi { supported: !status.unsupported(), available: status.available, message: status.message() })
 }
 
 #[tauri::command]
@@ -1091,14 +1090,14 @@ pub async fn pause_shortcuts(app: AppHandle, paused: bool, request: u64) -> Vec<
     away_from_windows(&app, move || hotkeys::pause(&handle, paused, request)).await
 }
 
-/// Whether macOS opens SuperEditr when the user logs in, including after a restart.
+/// Whether the system opens SuperEditr when the user logs in, including after a restart.
 #[tauri::command]
 pub fn launch_at_login(app: AppHandle) -> bool {
     crate::login_item::is_enabled(&app).unwrap_or(false)
 }
 
-/// Turns opening at login on or off and returns the state macOS now reports. On Linux it reloads
-/// systemd's user manager (see [`away_from_windows`]).
+/// Turns opening at login on or off and returns the state the system now reports. On Linux it
+/// reloads systemd's user manager (see [`away_from_windows`]).
 #[tauri::command]
 pub async fn set_launch_at_login(app: AppHandle, enabled: bool) -> CmdResult<bool> {
     let handle = app.clone();
@@ -1109,8 +1108,7 @@ fn set_launch_at_login_now(app: &AppHandle, state: &AppState, enabled: bool) -> 
     require_readable_settings(state)?;
     let result = if enabled { crate::login_item::enable(app) } else { crate::login_item::disable(app) };
     result.map_err(|e| format!("Couldn't change opening at login: {e}"))?;
-    #[cfg(target_os = "linux")]
-    platform::setup::reload_autostart();
+    platform::reload_autostart();
     crate::login_item::is_enabled(app)
 }
 

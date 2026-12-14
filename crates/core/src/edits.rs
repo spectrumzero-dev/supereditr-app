@@ -21,8 +21,6 @@ const MAX_EDIT_LENGTH: usize = 40;
 pub struct Edit {
     /// Where `old` starts in the original (where `new` goes, for an insertion), in characters.
     pub start: usize,
-    /// The same, in UTF-16 code units, as Accessibility counts.
-    pub start_utf16: usize,
     pub old: String,
     pub new: String,
     pub anchor: Option<Anchor>,
@@ -100,8 +98,7 @@ pub fn plan(original: &str, revised: &str, proofread: bool, code: &[(usize, usiz
             return Err(Whole::NotLocal);
         }
         let anchor = if old.is_empty() { Some(anchor(&chars, start).ok_or(Whole::NotLocal)?) } else { None };
-        let start_utf16 = chars[..start].iter().map(|c| c.len_utf16()).sum();
-        edits.push(Edit { start, start_utf16, old, new, anchor });
+        edits.push(Edit { start, old, new, anchor });
     }
     edits.reverse();
     Ok(edits)
@@ -222,12 +219,11 @@ mod tests {
     }
 
     #[test]
-    fn offsets_count_utf16_units_for_emoji_and_accents() {
+    fn offsets_count_characters_across_emoji_and_accents() {
         let original = "Café 👩‍💻 teh plan.";
         let revised = "Café 👩‍💻 the plan.";
         let edits = plan(original, revised, true, &[]).unwrap();
         assert_eq!(pairs(&edits), vec![(9, "teh", "the")]);
-        assert_eq!(edits[0].start_utf16, "Café 👩‍💻 ".encode_utf16().count());
         assert_eq!(apply(original, &edits), revised);
     }
 

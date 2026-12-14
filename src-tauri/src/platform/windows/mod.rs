@@ -7,8 +7,8 @@
 //! started with the shortcut, so the reviewed window keeps the keyboard; until the hook is installed,
 //! the panel takes keyboard focus instead and gives it back when it closes (`overlay`). While
 //! automatic suggestions are on, UI Automation's selection reports start a review too
-//! (`selections`). Windows needs
-//! no permission to read other apps, so Accessibility always counts as granted.
+//! (`selections`). Windows needs no permission to read other apps, so Accessibility always counts
+//! as granted.
 //!
 //! Positions are physical pixels on the virtual desktop, as UI Automation reports them.
 
@@ -36,7 +36,7 @@ pub(in crate::platform) use log::log_dir;
 pub use selections::{start_selection_watcher, watch_selections};
 pub use watch::{WindowWatch, mouse_button_down, pressed_on_window, watch_window};
 
-use super::{PlatformError, Rect, ReplaceOutcome};
+use super::{PlatformError, Rect, ReplaceOutcome, own_pid};
 use capture::{Class, Desktop, Key, Services};
 use clipboard::Clipboard;
 use std::sync::{LazyLock, Mutex};
@@ -237,27 +237,6 @@ pub fn accessibility_trusted(_prompt: bool) -> bool {
     true
 }
 
-pub fn open_accessibility_settings() {}
-
-/// System Settings is macOS's; this platform only ever reports it closed.
-pub enum SettingsWindow {
-    #[allow(dead_code)]
-    Front(Rect, i64),
-    #[allow(dead_code)]
-    Prompt,
-    #[allow(dead_code)]
-    Behind,
-    Closed,
-}
-
-pub fn system_settings_window() -> SettingsWindow {
-    SettingsWindow::Closed
-}
-
-pub fn own_bundle() -> Option<std::path::PathBuf> {
-    None
-}
-
 pub use keyboard::{pause_double_presses, set_double_presses, set_review_app, take_review_keys};
 
 /// Starts the keyboard hook (`keyboard`), which watches for double presses and passes the panel its
@@ -313,10 +292,6 @@ pub fn return_to_field(capture: &Capture) -> bool {
     }
 }
 
-pub fn own_pid() -> i32 {
-    std::process::id() as i32
-}
-
 /// How long since the user last typed or moved the mouse in this session.
 pub fn input_idle() -> std::time::Duration {
     use windows::Win32::System::SystemInformation::GetTickCount;
@@ -337,7 +312,7 @@ pub fn capture(
     allow_clipboard: bool,
     _select_sentence: bool,
 ) -> Result<Capture, PlatformError> {
-    let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one_at_a_time = super::lock(&CHAIN);
     *super::lock(&TARGET) = window::foreground().filter(|w| w.pid as i32 != own_pid());
     capture::capture(&services(), allow_clipboard)
 }
@@ -370,7 +345,7 @@ fn replace_with(
     clip: replace::Clip,
     mode: super::ReplaceMode<'_>,
 ) -> ReplaceOutcome {
-    let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one_at_a_time = super::lock(&CHAIN);
     let _acting = selections::Acting::begin();
     replace::replace(&services(), capture, text, proofread, clip, mode)
 }
@@ -379,19 +354,19 @@ fn replace_with(
 /// emptying the clipboard can wait up to 5 s for its owner.
 pub fn copy_to_clipboard(text: &str) -> bool {
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    let _one_at_a_time = CHAIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _one_at_a_time = super::lock(&CHAIN);
     CLIPBOARD.copy(&text)
 }
 
 /// The program's clipboard-snapshot mode ([`CLIPBOARD_SNAPSHOT_COMMAND`]): reads the clipboard
 /// with the limits in `args` and writes it to standard output for SuperEditr, which started it and
 /// kills it at its deadline. Returns the exit code.
-pub fn serve_clipboard_snapshot(args: &[String]) -> i32 {
+fn serve_clipboard_snapshot(args: &[String]) -> i32 {
     let mut out = std::io::stdout().lock();
     clipboard::serve_snapshot(&clipboard::system::System, args, &mut out)
 }
 
-pub use clipboard::SNAPSHOT_COMMAND as CLIPBOARD_SNAPSHOT_COMMAND;
+use clipboard::SNAPSHOT_COMMAND as CLIPBOARD_SNAPSHOT_COMMAND;
 
 /// A mode of the program that runs instead of the app, named by its first argument: the clipboard
 /// snapshot a replacement reads the clipboard through ([`serve_clipboard_snapshot`]), a short-lived

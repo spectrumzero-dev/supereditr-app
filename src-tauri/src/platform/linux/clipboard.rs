@@ -295,8 +295,8 @@ pub mod fake {
     use super::*;
     use std::sync::Mutex;
 
-    /// A clipboard in memory. `slow` types never answer; `on_offer` runs after each offer, as an
-    /// app copying in response to a key would.
+    /// A clipboard in memory. Reading a `slow` type never answers, and `offers_made` counts the
+    /// offers.
     #[derive(Default)]
     pub struct FakeClipboard {
         pub items: Mutex<Vec<(String, Vec<u8>)>>,

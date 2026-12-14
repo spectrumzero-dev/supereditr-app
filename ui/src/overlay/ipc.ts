@@ -4,7 +4,7 @@ import type { EngineEvent, PanelKeyPayload, SessionPayload, StatusPayload } from
 import type { RunRequest } from "./review";
 import { demo } from "./demo";
 
-export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 async function invoke<T>(cmd: Command, args?: Record<string, unknown>): Promise<T | undefined> {
   if (!inTauri) return demo.invoke(cmd, args) as T;

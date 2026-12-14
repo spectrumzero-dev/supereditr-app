@@ -24,7 +24,6 @@ mod window;
 
 pub use super::diagnostic_log::{log_path, set_trace, trace};
 pub use apps::{app_identity, focused_app_identity, frontmost_pid, return_focus, return_to_field};
-pub use ax::Element;
 pub use capture::capture;
 pub use glide::{glide_own_window, stop_own_window_glide};
 pub use keys::{
@@ -41,8 +40,8 @@ pub use watch::{
 };
 pub use window::{WindowWatch, watch_window};
 
-use super::Rect;
-use ax::{AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
+use super::{Rect, own_pid};
+use ax::{AXIsProcessTrusted, AXIsProcessTrustedWithOptions, Element, kAXTrustedCheckOptionPrompt};
 use core_foundation::base::TCFType;
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
@@ -118,10 +117,6 @@ pub fn playground_capture(text: String, bounds: Rect) -> Capture {
         markers: Vec::new(),
         formatted: false,
     }
-}
-
-pub fn own_pid() -> i32 {
-    std::process::id() as i32
 }
 
 pub fn accessibility_trusted(prompt: bool) -> bool {

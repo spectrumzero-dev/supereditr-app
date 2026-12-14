@@ -16,30 +16,6 @@ use std::time::Instant;
 use supereditr_core::provider::{ProviderKind, ProviderProfile, preferred_model};
 use supereditr_core::{Config, Engine, Event, Job};
 
-fn kind_from(name: &str) -> Option<ProviderKind> {
-    Some(match name {
-        "anthropic" | "claude" => ProviderKind::Anthropic,
-        "openai" => ProviderKind::OpenAi,
-        "gemini" | "google" => ProviderKind::Gemini,
-        "ollama" => ProviderKind::Ollama,
-        "compatible" | "lmstudio" => ProviderKind::OpenAiCompatible,
-        "claude-cli" => ProviderKind::ClaudeCli,
-        "apple" => ProviderKind::AppleIntelligence,
-        _ => return None,
-    })
-}
-
-fn env_key(kind: ProviderKind) -> Option<String> {
-    let names: &[&str] = match kind {
-        ProviderKind::Anthropic => &["ANTHROPIC_API_KEY"],
-        ProviderKind::OpenAi => &["OPENAI_API_KEY"],
-        ProviderKind::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
-        ProviderKind::OpenAiCompatible => &["OPENAI_COMPATIBLE_API_KEY"],
-        _ => &[],
-    };
-    names.iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))
-}
-
 struct Args {
     command: String,
     flags: std::collections::HashMap<String, String>,
@@ -101,13 +77,13 @@ fn profile_from(args: &Args) -> Option<ProviderProfile> {
         return None;
     }
     let kind = match args.flags.get("provider") {
-        Some(name) => kind_from(name).unwrap_or_else(|| usage()),
+        Some(name) => ProviderKind::from_short_name(name).unwrap_or_else(|| usage()),
         None => [ProviderKind::Anthropic, ProviderKind::OpenAi, ProviderKind::Gemini]
             .into_iter()
-            .find(|k| env_key(*k).is_some())?,
+            .find(|k| k.env_key().is_some())?,
     };
     let mut profile = ProviderProfile::new(kind);
-    profile.api_key = env_key(kind);
+    profile.api_key = kind.env_key();
     if let Some(url) = args.flags.get("base-url") {
         profile.base_url = url.clone();
     }

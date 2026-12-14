@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyView, changeLabel, changes, keySymbols, sourceLabel, summarize } from "./diff";
+import { applyView, changeLabel, changes, sourceLabel, summarize } from "./diff";
 import type { DiffView } from "./types";
 
 const view: DiffView = {
@@ -22,7 +22,7 @@ describe("applyView", () => {
   });
 });
 
-describe("summaries and keys", () => {
+describe("summaries and labels", () => {
   it("summarizes change kinds", () => {
     expect(summarize(view)).toBe("1 grammar, 1 spelling");
   });
@@ -36,12 +36,5 @@ describe("summaries and keys", () => {
     expect(changeLabel(rule)).toBe("Spelling · Rule-based checker");
     expect(sourceLabel("gemma3:4b", checked)).toBe("gemma3:4b + rule-based checker");
     expect(sourceLabel("gemma3:4b", view)).toBe("gemma3:4b");
-  });
-  it("formats accelerators", () => {
-    expect(keySymbols("Control+Alt+E")).toBe("⌃⌥E");
-    expect(keySymbols("Control+Alt+Shift+E")).toBe("⌃⌥⇧E");
-    expect(keySymbols("Control+Alt+E", false)).toBe("Ctrl+Alt+E");
-    expect(keySymbols("Super+Control+Alt+E", false)).toBe("Super+Ctrl+Alt+E");
-    expect(keySymbols("Command+E Command+E")).toBe("⌘E E");
   });
 });

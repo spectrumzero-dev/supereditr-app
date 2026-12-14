@@ -19,6 +19,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// The models Claude Code takes by name: it has no list to ask for.
+const CLAUDE_CODE_MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
+
+fn claude_code_models() -> Vec<String> {
+    CLAUDE_CODE_MODELS.map(String::from).into()
+}
+
 // The authentication and option-retry error fixtures in tests/providers/http.rs are at most
 // 110 bytes. Keep room for provider diagnostics and structured context before falling back to a
 // short text preview. Statuses with dedicated errors need no body at all.
@@ -92,6 +99,56 @@ impl ProviderKind {
             Self::ClaudeCli => "Claude Code subscription",
             Self::AppleIntelligence => "Apple Intelligence (on this Mac)",
         }
+    }
+
+    /// The name the command-line tools take after `--provider`, which the eval also writes into its
+    /// results files.
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+            Self::Gemini => "gemini",
+            Self::Ollama => "ollama",
+            Self::OpenAiCompatible => "compatible",
+            Self::ClaudeCli => "claude-cli",
+            Self::AppleIntelligence => "apple",
+        }
+    }
+
+    /// The kind a command-line tool's `--provider` names: a [`short_name`](Self::short_name), or
+    /// "claude", "google" or "lmstudio".
+    pub fn from_short_name(name: &str) -> Option<Self> {
+        const KINDS: [ProviderKind; 7] = [
+            ProviderKind::Anthropic,
+            ProviderKind::OpenAi,
+            ProviderKind::Gemini,
+            ProviderKind::Ollama,
+            ProviderKind::OpenAiCompatible,
+            ProviderKind::ClaudeCli,
+            ProviderKind::AppleIntelligence,
+        ];
+        match name {
+            "claude" => Some(Self::Anthropic),
+            "google" => Some(Self::Gemini),
+            "lmstudio" => Some(Self::OpenAiCompatible),
+            _ => KINDS.into_iter().find(|kind| kind.short_name() == name),
+        }
+    }
+
+    /// The environment variables the command-line tools read this AI's API key from, in order.
+    pub fn env_key_names(self) -> &'static [&'static str] {
+        match self {
+            Self::Anthropic => &["ANTHROPIC_API_KEY"],
+            Self::OpenAi => &["OPENAI_API_KEY"],
+            Self::Gemini => &["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+            Self::OpenAiCompatible => &["OPENAI_COMPATIBLE_API_KEY"],
+            _ => &[],
+        }
+    }
+
+    /// The value of the first of [`env_key_names`](Self::env_key_names) that is set and not empty.
+    pub fn env_key(self) -> Option<String> {
+        self.env_key_names().iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()))
     }
 }
 
@@ -247,7 +304,7 @@ impl Providers {
             ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => openai::list_models(self, profile).await?,
             ProviderKind::Gemini => gemini::list_models(self, profile).await?,
             ProviderKind::Ollama => ollama::list_models(self, profile).await?,
-            ProviderKind::ClaudeCli => vec!["haiku".into(), "sonnet".into(), "opus".into()],
+            ProviderKind::ClaudeCli => claude_code_models(),
             ProviderKind::AppleIntelligence => apple::list_models(self, profile).await?,
         };
         models.sort();
@@ -272,7 +329,7 @@ impl Providers {
             .await;
             let Ok(Ok(out)) = ran else { return Err(format!("Claude Code didn’t run at {program}").into()) };
             claude_auth_status(&out.stdout, program)?;
-            return Ok(vec!["haiku".into(), "sonnet".into(), "opus".into()]);
+            return Ok(claude_code_models());
         }
         match tokio::time::timeout(std::time::Duration::from_secs(8), self.list_models(profile)).await {
             Ok(Ok(models)) if models.is_empty() => Err(if profile.kind == ProviderKind::Ollama {
@@ -297,7 +354,7 @@ impl Providers {
         let _ = self.client.head(profile.url("/")).timeout(Duration::from_secs(3)).send().await;
     }
 
-    pub fn http(&self) -> &reqwest::Client {
+    pub(crate) fn http(&self) -> &reqwest::Client {
         &self.client
     }
 
@@ -445,18 +502,6 @@ pub enum CheckCode {
     NoModels,
 }
 
-impl CheckCode {
-    /// The name it's serialized as.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ClaudeSignIn => "claude_sign_in",
-            Self::NeedsKey => "needs_key",
-            Self::ChooseModel => "choose_model",
-            Self::NoModels => "no_models",
-        }
-    }
-}
-
 impl CheckProblem {
     /// The code of a problem the settings UI recognizes.
     pub fn check_code(&self) -> Option<CheckCode> {
@@ -466,11 +511,6 @@ impl CheckProblem {
             Self::NoModelsDownloaded => Some(CheckCode::NoModels),
             Self::Other(_) => None,
         }
-    }
-
-    /// `check_code` as the name it's serialized as.
-    pub fn code(&self) -> Option<&'static str> {
-        self.check_code().map(CheckCode::as_str)
     }
 }
 
@@ -566,21 +606,27 @@ mod tests {
         assert_eq!(claude_auth_status(br#"{"loggedIn": true, "authMethod": "claude.ai"}"#, "claude"), Ok(()));
         let signed_out = claude_auth_status(br#"{"loggedIn": false}"#, "claude").unwrap_err();
         assert_eq!(signed_out, CheckProblem::ClaudeSignIn);
-        assert_eq!(signed_out.code(), Some("claude_sign_in"));
+        assert_eq!(signed_out.check_code(), Some(CheckCode::ClaudeSignIn));
         let silent = claude_auth_status(b"not json", "claude").unwrap_err();
-        assert_eq!(silent.code(), None, "no code: its words are shown as they are");
+        assert_eq!(silent.check_code(), None, "no code: its words are shown as they are");
         assert!(silent.to_string().contains("didn’t report"));
-        assert_eq!(CheckProblem::from("Add an API key").code(), None);
+        assert_eq!(CheckProblem::from("Add an API key").check_code(), None);
     }
 
     #[test]
     fn check_codes_are_serialized_as_their_names() {
-        for code in [CheckCode::ClaudeSignIn, CheckCode::NeedsKey, CheckCode::ChooseModel, CheckCode::NoModels] {
-            assert_eq!(serde_json::to_value(code).unwrap(), code.as_str());
+        let names = [
+            (CheckCode::ClaudeSignIn, "claude_sign_in"),
+            (CheckCode::NeedsKey, "needs_key"),
+            (CheckCode::ChooseModel, "choose_model"),
+            (CheckCode::NoModels, "no_models"),
+        ];
+        for (code, name) in names {
+            assert_eq!(serde_json::to_value(code).unwrap(), name);
         }
-        assert_eq!(CheckProblem::NeedsKey.code(), Some("needs_key"));
+        assert_eq!(CheckProblem::NeedsKey.check_code(), Some(CheckCode::NeedsKey));
         assert_eq!(CheckProblem::NeedsKey.to_string(), "Add an API key");
-        assert_eq!(CheckProblem::NoModelsDownloaded.code(), Some("no_models"));
+        assert_eq!(CheckProblem::NoModelsDownloaded.check_code(), Some(CheckCode::NoModels));
     }
 
     /// A stand-in for Claude Code whose `auth status` reports signed in once `signed-in` exists in
@@ -647,12 +693,35 @@ mod tests {
         assert_eq!(preferred_model(ProviderKind::OpenAi, &models), "gpt-4o-mini");
         assert_eq!(preferred_model(ProviderKind::Ollama, &["llama3.2:3b".into()]), "llama3.2:3b");
         assert_eq!(preferred_model(ProviderKind::Gemini, &[]), "gemini-3.5-flash-lite");
-        let claude_code = ["haiku".to_string(), "sonnet".to_string(), "opus".to_string()];
+        let claude_code = claude_code_models();
         assert_eq!(preferred_model(ProviderKind::ClaudeCli, &claude_code), "sonnet");
         assert_eq!(ProviderKind::ClaudeCli.default_model(), "sonnet");
         let api = ["claude-haiku-5-5".to_string(), "claude-sonnet-5-5".to_string()];
         assert_eq!(preferred_model(ProviderKind::Anthropic, &api), "claude-sonnet-5-5");
         assert_eq!(preferred_model(ProviderKind::Anthropic, &["claude-haiku-5-5".into()]), "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn short_names_round_trip() {
+        let names = [
+            (ProviderKind::Anthropic, "anthropic"),
+            (ProviderKind::OpenAi, "openai"),
+            (ProviderKind::Gemini, "gemini"),
+            (ProviderKind::Ollama, "ollama"),
+            (ProviderKind::OpenAiCompatible, "compatible"),
+            (ProviderKind::ClaudeCli, "claude-cli"),
+            (ProviderKind::AppleIntelligence, "apple"),
+        ];
+        for (kind, name) in names {
+            assert_eq!(kind.short_name(), name);
+            assert_eq!(ProviderKind::from_short_name(name), Some(kind));
+        }
+        assert_eq!(ProviderKind::from_short_name("claude"), Some(ProviderKind::Anthropic));
+        assert_eq!(ProviderKind::from_short_name("google"), Some(ProviderKind::Gemini));
+        assert_eq!(ProviderKind::from_short_name("lmstudio"), Some(ProviderKind::OpenAiCompatible));
+        assert_eq!(ProviderKind::from_short_name("quillpoint"), None);
+        assert_eq!(ProviderKind::Gemini.env_key_names(), ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+        assert!(ProviderKind::Ollama.env_key_names().is_empty());
     }
 
     #[test]

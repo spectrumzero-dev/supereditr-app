@@ -64,8 +64,11 @@ development:
           - 'scripts/third-party-notices.py'
           - 'scripts/third-party-extra.json'
           - 'scripts/third-party-spdx/**'
-          - scripts/count-lines.sh
           - scripts/sync-gitleaks.py
+          - scripts/ci-scope.sh
+          - scripts/eval.sh
+          - crates/eval/**
+          - crates/cli/**
           - crates/core/examples/**
           - .markdownlint.json
           - rustfmt.toml
@@ -118,8 +121,11 @@ shared:
           - '!scripts/third-party-notices.py'
           - '!scripts/third-party-extra.json'
           - '!scripts/third-party-spdx/**'
-          - '!scripts/count-lines.sh'
           - '!scripts/sync-gitleaks.py'
+          - '!scripts/ci-scope.sh'
+          - '!scripts/eval.sh'
+          - '!crates/eval/**'
+          - '!crates/cli/**'
           - '!crates/core/examples/**'
           - '!.markdownlint.json'
           - '!rustfmt.toml'

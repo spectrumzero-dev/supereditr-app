@@ -34,6 +34,9 @@ pub const PAD_TOP: f64 = 16.0;
 pub const PAD_BOTTOM: f64 = 38.0;
 pub const GAP: f64 = 8.0;
 pub const MARGIN: f64 = 10.0;
+/// The shortest and tallest the window gets, whatever height the panel asks for.
+pub const MIN_HEIGHT: f64 = 90.0;
+pub const MAX_HEIGHT: f64 = 670.0;
 
 fn window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("overlay")

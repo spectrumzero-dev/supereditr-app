@@ -101,6 +101,30 @@ pub struct PromptInput<'a> {
     pub language: Option<&'a str>,
 }
 
+/// The request for reviewing `text`, as `Engine::run` sends it: [`build`] with the entries of the
+/// author's word list that appear in the text, and the text's language when it is detected reliably
+/// and isn't English.
+pub fn request_for(
+    text: &str,
+    preset: &Preset,
+    steer: Option<&str>,
+    style_notes: &str,
+    dialect: &str,
+    words: &[String],
+) -> ChatRequest {
+    let detected = crate::lang::detect(text);
+    let language = detected.as_ref().filter(|d| d.reliable && d.code != "eng").map(|d| d.name);
+    build(&PromptInput {
+        text,
+        preset,
+        steer,
+        style_notes,
+        dialect,
+        words: &crate::words::found_in(text, words),
+        language,
+    })
+}
+
 pub fn build(input: &PromptInput) -> ChatRequest {
     let mut system = String::from(RULES);
     system.push_str("\n\nTask: ");

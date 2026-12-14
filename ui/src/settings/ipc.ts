@@ -1,7 +1,7 @@
 import type { Command, EventName, EventPayloads } from "../lib/ipc-names";
 import type { AppInfo, BuiltinAi, Candidate, ProviderCheck, Config, LinuxSetup, Preset, ProviderKind, PickedApps, ProviderProfile, Saved, SettingsPayload, TestResult } from "../lib/types";
 
-export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 let demoConfig: Config = {
   providers: [{ id: "anthropic", kind: "anthropic", label: "Claude (Anthropic API)", base_url: "https://api.anthropic.com", model: "claude-haiku-5-5" }],

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use supereditr_core::provider::{ProviderError, ProviderKind, ProviderProfile};
-use supereditr_core::{Engine, Event, Job, lang, prompts, words};
+use supereditr_core::{Engine, Event, Job, prompts};
 
 /// How a sample is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,18 +152,6 @@ pub struct Options {
     pub dialect: String,
 }
 
-fn kind_name(kind: ProviderKind) -> &'static str {
-    match kind {
-        ProviderKind::Anthropic => "anthropic",
-        ProviderKind::OpenAi => "openai",
-        ProviderKind::Gemini => "gemini",
-        ProviderKind::Ollama => "ollama",
-        ProviderKind::OpenAiCompatible => "compatible",
-        ProviderKind::ClaudeCli => "claude-cli",
-        ProviderKind::AppleIntelligence => "apple",
-    }
-}
-
 /// Runs every sample `runs` times in each mode, appending a record per run to `out` as it goes.
 pub async fn run(samples: &[Sample], options: &Options, out: &mut dyn Write) -> Result<usize, String> {
     // The app never sends a selection holding a secret to any AI; neither does the eval, in any mode.
@@ -192,7 +180,7 @@ pub async fn run(samples: &[Sample], options: &Options, out: &mut dyn Write) -> 
     let started_unix = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut written = 0;
     for &mode in &options.modes {
-        let run_id = format!("{}-{}-{}", kind_name(profile.kind), mode.name(), started_unix);
+        let run_id = format!("{}-{}-{}", profile.kind.short_name(), mode.name(), started_unix);
         // The first request pays for loading the model or opening a connection; it isn't measured.
         engine.providers.warm(profile).await;
         let warmup = Sample {
@@ -213,7 +201,7 @@ pub async fn run(samples: &[Sample], options: &Options, out: &mut dyn Write) -> 
                     run_id: run_id.clone(),
                     started_unix,
                     env: env.clone(),
-                    provider: kind_name(profile.kind).into(),
+                    provider: profile.kind.short_name().into(),
                     model: profile.model.clone(),
                     model_identity: model_identity.clone(),
                     mode: mode.name().into(),
@@ -284,17 +272,7 @@ async fn once(engine: &Engine, options: &Options, mode: Mode, sample: &Sample) -
 async fn direct(engine: &Engine, options: &Options, guided: bool, sample: &Sample) -> RunResult {
     let presets = prompts::builtin_presets();
     let preset = presets.iter().find(|p| p.id == sample.preset).expect("the corpus names built-in presets");
-    let detected = lang::detect(&sample.text);
-    let language = detected.as_ref().filter(|d| d.reliable && d.code != "eng").map(|d| d.name);
-    let mut request = prompts::build(&prompts::PromptInput {
-        text: &sample.text,
-        preset,
-        steer: None,
-        style_notes: "",
-        dialect: &options.dialect,
-        words: &words::found_in(&sample.text, &sample.words),
-        language,
-    });
+    let mut request = prompts::request_for(&sample.text, preset, None, "", &options.dialect, &sample.words);
     request.guided = guided;
     let started = Instant::now();
     let mut first_token = None;

@@ -142,13 +142,10 @@ export interface Chip {
 export interface PanelView {
   chips: Chip[];
   changes: Change[];
-  focusedChange: Change | null;
   /** The note under the text for the focused change. */
   note: { label: string; text: string } | null;
   /** The finished answer changes nothing. */
   unchanged: boolean;
-  /** The engine is still answering. */
-  busy: boolean;
   /** A finished result that can be applied or copied. */
   usable: boolean;
   keptTerms: string[];
@@ -185,13 +182,11 @@ export function viewOf(s: ViewState): PanelView {
   return {
     chips: s.presets.slice(0, CHIPS).map((p, i) => ({ id: p.id, name: p.name, key: i + 1, active: p.id === s.presetId })),
     changes: list,
-    focusedChange,
     note: focusedChange && {
       label: changeLabel(focusedChange),
       text: focusedChange.note ?? (rejected.has(focusedChange.id) ? "Keeping your original." : `“${focusedChange.old.trim()}” → “${focusedChange.new.trim()}”`),
     },
     unchanged,
-    busy,
     usable: canUse(review),
     keptTerms: keptWording(review, rejected),
     keepOffer: offerToKeep(review, rejected, focusedId, s.added),

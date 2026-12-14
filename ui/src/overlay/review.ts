@@ -91,7 +91,7 @@ export function reduce(review: Review, event: EngineEvent, remembered = false): 
 }
 
 /** "0.8 s": one number is enough for the user; the split into first words and total isn't. */
-export function seconds(ms: number): string {
+function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)} s`;
 }
 

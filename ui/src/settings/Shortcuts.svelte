@@ -80,14 +80,7 @@
 
 <style>
   .hint {
-    color: var(--text-3);
-    font-size: 12px;
-    margin-top: 2px;
     max-width: 480px;
-    line-height: 1.4;
-  }
-  .label {
-    font-weight: 500;
   }
   .keys {
     align-items: flex-start;
@@ -100,9 +93,5 @@
     max-width: 420px;
     color: var(--text-2);
     font-size: 12px;
-  }
-  .warn {
-    color: var(--warn);
-    background: var(--warn-bg);
   }
 </style>

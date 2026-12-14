@@ -1,5 +1,4 @@
-import { keySymbols } from "./diff";
-import { isMac, isWindows } from "./platform";
+import { isMac, isWindows, keyLabel } from "./platform";
 
 /** Windows virtual keys with names of their own; other keys are saved as `VkXX`. */
 const WINDOWS_NAMED: Record<number, string> = {
@@ -48,6 +47,27 @@ export function acceleratorFromEvent(e: KeyboardEvent): string | null {
   // Plain letters would hijack normal typing everywhere; require a modifier other than Shift.
   if (!isFunctionKey && !mods.some((m) => m !== "Shift")) return null;
   return [...mods, key].join("+");
+}
+
+/** Formats an accelerator like "Control+Alt+E" as macOS key symbols ("⌃⌥E"), or elsewhere as key
+ * names ("Ctrl+Alt+E"). A chord pressed twice ("Command+E Command+E") reads as holding the
+ * modifiers and pressing the key twice: "⌘E E". */
+export function keySymbols(accelerator: string, mac = isMac()): string {
+  if (!accelerator) return "";
+  const [first, second] = accelerator.trim().split(/\s+/);
+  if (second && second.toLowerCase() === first.toLowerCase()) {
+    const key = first.split("+").pop() ?? "";
+    return `${keySymbols(first, mac)} ${key.toUpperCase()}`;
+  }
+  // The key with the Windows logo is Super on Linux.
+  const logo = isWindows() ? "Win+" : "Super+";
+  const map: Record<string, string> = mac
+    ? { control: "⌃", ctrl: "⌃", alt: "⌥", option: "⌥", shift: "⇧", command: "⌘", cmd: "⌘", cmdorctrl: "⌘", super: "⌘", enter: "↩", escape: "⎋", space: "Space", tab: "⇥" }
+    : { control: "Ctrl+", ctrl: "Ctrl+", alt: "Alt+", shift: "Shift+", command: logo, super: logo, cmdorctrl: "Ctrl+", enter: "Enter", escape: "Esc", space: "Space", tab: "Tab" };
+  return accelerator
+    .split("+")
+    .map((part) => map[part.toLowerCase()] ?? keyLabel(part) ?? part.toUpperCase())
+    .join("");
 }
 
 /** Keycaps for an accelerator: each modifier and the key on its own cap; a double press

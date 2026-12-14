@@ -531,7 +531,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/core 3.35.1 (MIT)
+@tiptap/core 3.35.2 (MIT)
 
 MIT License
 
@@ -556,7 +556,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-blockquote 3.35.1 (MIT)
+@tiptap/extension-blockquote 3.35.2 (MIT)
 
 MIT License
 
@@ -581,7 +581,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-bold 3.35.1 (MIT)
+@tiptap/extension-bold 3.35.2 (MIT)
 
 MIT License
 
@@ -606,7 +606,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-code 3.35.1 (MIT)
+@tiptap/extension-code 3.35.2 (MIT)
 
 MIT License
 
@@ -631,7 +631,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-code-block 3.35.1 (MIT)
+@tiptap/extension-code-block 3.35.2 (MIT)
 
 MIT License
 
@@ -656,7 +656,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-document 3.35.1 (MIT)
+@tiptap/extension-document 3.35.2 (MIT)
 
 MIT License
 
@@ -681,7 +681,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-hard-break 3.35.1 (MIT)
+@tiptap/extension-hard-break 3.35.2 (MIT)
 
 MIT License
 
@@ -706,7 +706,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-heading 3.35.1 (MIT)
+@tiptap/extension-heading 3.35.2 (MIT)
 
 MIT License
 
@@ -731,7 +731,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-horizontal-rule 3.35.1 (MIT)
+@tiptap/extension-horizontal-rule 3.35.2 (MIT)
 
 MIT License
 
@@ -756,7 +756,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-italic 3.35.1 (MIT)
+@tiptap/extension-italic 3.35.2 (MIT)
 
 MIT License
 
@@ -781,7 +781,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-link 3.35.1 (MIT)
+@tiptap/extension-link 3.35.2 (MIT)
 
 MIT License
 
@@ -806,7 +806,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-list 3.35.1 (MIT)
+@tiptap/extension-list 3.35.2 (MIT)
 
 MIT License
 
@@ -831,7 +831,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-paragraph 3.35.1 (MIT)
+@tiptap/extension-paragraph 3.35.2 (MIT)
 
 MIT License
 
@@ -856,7 +856,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-strike 3.35.1 (MIT)
+@tiptap/extension-strike 3.35.2 (MIT)
 
 MIT License
 
@@ -881,7 +881,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-text 3.35.1 (MIT)
+@tiptap/extension-text 3.35.2 (MIT)
 
 MIT License
 
@@ -906,7 +906,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extension-underline 3.35.1 (MIT)
+@tiptap/extension-underline 3.35.2 (MIT)
 
 MIT License
 
@@ -931,7 +931,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/extensions 3.35.1 (MIT)
+@tiptap/extensions 3.35.2 (MIT)
 
 MIT License
 
@@ -956,7 +956,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/pm 3.35.1 (MIT)
+@tiptap/pm 3.35.2 (MIT)
 
 MIT License
 
@@ -981,7 +981,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-@tiptap/starter-kit 3.35.1 (MIT)
+@tiptap/starter-kit 3.35.2 (MIT)
 
 MIT License
 
@@ -2014,7 +2014,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ========================================================================
-slate 0.147.7 (MIT)
+slate 0.147.8 (MIT)
 
 The MIT License
 

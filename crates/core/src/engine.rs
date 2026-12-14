@@ -341,6 +341,8 @@ impl Engine {
         );
 
         let original = job.text.clone();
+        // The original is split into words once for the whole stream, not once per frame.
+        let preview = diff::StreamPreview::new(&original);
         let mut raw = String::new();
         let mut first_token: Option<u64> = None;
         let mut last_frame = None;
@@ -355,7 +357,7 @@ impl Engine {
                     if preview_due(&mut last_frame, elapsed) {
                         let partial = prompts::clean_partial(&original, &raw);
                         on_event(Event::Partial {
-                            view: diff::stream_view(&original, &partial),
+                            view: preview.view(&partial),
                             first_token_ms: first,
                             source: source.clone(),
                         });

@@ -42,8 +42,7 @@ done
         log = log.display(),
         status = dir.join("status.json").display()
     );
-    std::fs::write(&script, body).unwrap();
-    std::process::Command::new("chmod").arg("+x").arg(&script).status().unwrap();
+    crate::write_script(&script, &body);
     (script, log)
 }
 

@@ -645,11 +645,20 @@ mod tests {
         }
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
+            use std::io::Write;
             let program = dir.join("claude");
             let script = "#!/bin/sh\nif [ -e \"$(dirname \"$0\")/signed-in\" ]; then echo '{\"loggedIn\": true}'; else echo '{\"loggedIn\": false}'; fi\n";
-            std::fs::write(&program, script).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            // A child process writes the script: a file this process has open for writing is also
+            // open, for a moment, in a child another test's thread starts just then, and Linux
+            // refuses to run a file that is open for writing ("Text file busy").
+            let mut shell = std::process::Command::new("/bin/sh")
+                .args(["-c", r#"cat > "$0" && chmod 755 "$0""#])
+                .arg(&program)
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            shell.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+            assert!(shell.wait().unwrap().success());
             program
         }
     }

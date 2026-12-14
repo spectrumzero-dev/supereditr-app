@@ -490,8 +490,7 @@ fn fake_claude(name: &str, lines: &[&str], exit_code: i32) -> ProviderProfile {
         body.push_str(&format!("printf '%s\\n' '{line}'\n"));
     }
     body.push_str(&format!("exit {exit_code}\n"));
-    std::fs::write(&script, body).unwrap();
-    std::process::Command::new("chmod").arg("+x").arg(&script).status().unwrap();
+    crate::write_script(&script, &body);
     let mut p = ProviderProfile::new(ProviderKind::ClaudeCli);
     p.base_url = script.display().to_string();
     p

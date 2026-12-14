@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use supereditr_core::provider::{ChatRequest, ProviderKind, ProviderProfile, Providers};
@@ -25,8 +24,7 @@ printf '.\n' >> launches
 printf '%s\000' "$@" > arguments
 printf '%s\n' "$5" > prompt-path
 "#;
-    fs::write(&script, format!("{setup}{body}\n")).unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    crate::write_script(&script, &format!("{setup}{body}\n"));
     let mut profile = ProviderProfile::new(ProviderKind::ClaudeCli);
     profile.base_url = script.to_str().unwrap().into();
     (dir, profile)

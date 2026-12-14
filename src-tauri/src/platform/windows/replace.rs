@@ -586,7 +586,7 @@ fn in_place<R: Raw>(
             // Edge answered a request to select the second change's words, made right after the
             // first change's paste, and never acted on it: the caret stayed where the paste left it
             // for the whole wait. Nothing is pasted yet, so the words are selected again.
-            if let (Ok(now), Some(before)) = (selected, before)
+            if let (Ok(now), Some(before)) = (selected.clone(), before)
                 && now == before
                 && asked.elapsed() >= RESELECT
             {

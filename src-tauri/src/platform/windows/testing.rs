@@ -136,6 +136,9 @@ pub enum Selecting {
     RefusedAt(usize),
     /// The app selects the words and then moves the selection back to where it was.
     MovesBack,
+    /// The app answers the first request to select the words that start at this unit and doesn't
+    /// act on it; it selects them when asked again.
+    IgnoredOnceAt(usize),
     /// The app selects the words, but its next this many reads of the selection still report the
     /// one before, as a busy Chromium's UI Automation does until the page tells it of the change.
     ReportsLate(usize),
@@ -801,8 +804,10 @@ impl Fields for World {
         self.selections.lock().unwrap().push((start, end));
         self.find(token, start, end)?;
         let mut doc = self.doc.lock().unwrap();
-        match *self.selecting.lock().unwrap() {
+        let mut selecting = self.selecting.lock().unwrap();
+        match *selecting {
             Selecting::MovesBack => {}
+            Selecting::IgnoredOnceAt(at) if at == start => *selecting = Selecting::Yes,
             Selecting::ReportsLate(reads) => {
                 *self.reported_late.lock().unwrap() = Some((doc.selection, reads));
                 doc.selection = (start, end);

@@ -80,6 +80,9 @@ const MAX_WRITES: usize = 4;
 /// (Slate) handles selection changes at most once in 100 ms, and pastes at its old caret until it
 /// has.
 const SELECTION_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
+/// How long a selection may read as it did before the words to fix were selected, before they are
+/// selected again.
+const RESELECT: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 300 });
 
 /// What becomes of the user's clipboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -536,6 +539,9 @@ fn in_place<R: Raw>(
         if !in_front() {
             return refused(PlatformError::FocusNotReturned, "another window came to the front");
         }
+        // Where the selection is before the words are selected: one that still reads so afterwards
+        // was moved by nobody, so selecting the words again can't undo what the user did.
+        let before = ask(patience, &mut calls, |limit| services.fields.selection(field.token, limit)).ok();
         if let Err(error) =
             ask(patience, &mut calls, |limit| services.fields.select(field.token, write.start, write.end, limit))
         {
@@ -567,6 +573,7 @@ fn in_place<R: Raw>(
         // slow test machine. Only the words read as selected let the paste go ahead.
         let words = (write.start, write.end);
         let waiting = Instant::now();
+        let mut asked = waiting;
         let selected = loop {
             let selected = ask(patience, &mut calls, |limit| services.fields.selection(field.token, limit));
             if selected == Ok(words)
@@ -575,6 +582,34 @@ fn in_place<R: Raw>(
                 || waiting.elapsed() >= patience.total
             {
                 break selected;
+            }
+            // Edge answered a request to select the second change's words, made right after the
+            // first change's paste, and never acted on it: the caret stayed where the paste left it
+            // for the whole wait. Nothing is pasted yet, so the words are selected again.
+            if let (Ok(now), Some(before)) = (selected, before)
+                && now == before
+                && asked.elapsed() >= RESELECT
+            {
+                // Offsets only: capture.log holds no text.
+                trace(format_args!(
+                    "replace: {app}: write {} of {}: the selection still read {}..{} {:?} after {}..{} was selected; selecting again",
+                    i + 1,
+                    writes.len(),
+                    now.0,
+                    now.1,
+                    waiting.elapsed(),
+                    write.start,
+                    write.end,
+                ));
+                let again = ask(patience, &mut calls, |limit| {
+                    services.fields.select(field.token, write.start, write.end, limit)
+                });
+                if again.is_err() {
+                    break selected;
+                }
+                asked = Instant::now();
+                std::thread::sleep(SELECTION_SETTLE);
+                continue;
             }
             std::thread::sleep(POLL);
         };
@@ -1445,6 +1480,22 @@ mod tests {
         assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
         assert!(world.keys_sent().is_empty());
         assert_eq!(world.document(), ORIGINAL);
+        clipboard_is_back(&world);
+    }
+
+    #[test]
+    fn words_the_browser_didnt_select_when_asked_are_selected_again() {
+        // Edge answered the request to select the second change's words and left its caret where
+        // the first change's paste put it.
+        let their = units("Rhyan 👋🏽 said ");
+        let world = formatted_world().selecting(Selecting::IgnoredOnceAt(their));
+        let capture = world.capture(true).unwrap();
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        let have = units("Rhyan 👋🏽 said their going today. Kyndal ");
+        assert_eq!(world.selections(), [(have, have + 4), (their, their + 5), (their, their + 5)]);
+        assert_eq!(world.keys_sent(), ["Ctrl+V", "Ctrl+V"]);
+        assert_eq!(world.document(), FIXED);
         clipboard_is_back(&world);
     }
 

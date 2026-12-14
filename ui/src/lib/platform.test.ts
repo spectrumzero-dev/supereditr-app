@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { isLinux, isMac, isWindows, setPlatform, words } from "./platform";
-import { keySymbols } from "./diff";
+import { keySymbols } from "./accelerator";
 
 describe("platform", () => {
   afterEach(() => setPlatform("macos"));

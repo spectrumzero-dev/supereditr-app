@@ -13,7 +13,6 @@ reqwest.workspace = true
 http = "1"
 futures-util.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
 similar = "3.2"
 whatlang = "0.18"
 harper-core = { version = "3.2", default-features = false, features = ["concurrent"] }

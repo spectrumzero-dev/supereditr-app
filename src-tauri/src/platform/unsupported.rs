@@ -1,8 +1,7 @@
-//! Placeholder for platforms without an integration yet. On Windows, this interface could be
-//! implemented with UI Automation (TextPattern2 for selection and bounds, ValuePattern or
-//! SendInput Ctrl+V for replacement, and a WinEvent hook for selection changes).
+//! Placeholder for systems without an integration: anything but macOS, Linux and Windows, which
+//! have their own modules. It reads and writes nothing.
 
-use super::{PlatformError, Rect, ReplaceOutcome};
+use super::{PlatformError, Rect, ReplaceOutcome, own_pid};
 
 #[derive(Debug, Clone)]
 pub struct Capture {
@@ -48,8 +47,6 @@ pub fn accessibility_trusted(_prompt: bool) -> bool {
     false
 }
 
-pub fn open_accessibility_settings() {}
-
 pub fn run_helper_command() -> Option<i32> {
     None
 }
@@ -73,25 +70,6 @@ pub fn desktop_set_up() -> bool {
 
 pub fn init_overlay(_window: &tauri::WebviewWindow) {}
 
-/// System Settings is macOS's; this platform only ever reports it closed.
-pub enum SettingsWindow {
-    #[allow(dead_code)]
-    Front(Rect, i64),
-    #[allow(dead_code)]
-    Prompt,
-    #[allow(dead_code)]
-    Behind,
-    Closed,
-}
-
-pub fn system_settings_window() -> SettingsWindow {
-    SettingsWindow::Closed
-}
-
-pub fn own_bundle() -> Option<std::path::PathBuf> {
-    None
-}
-
 pub fn set_double_presses(_chords: Vec<crate::double_press::Chord>) {}
 
 pub fn pause_double_presses(_paused: bool) {}
@@ -110,10 +88,6 @@ pub fn return_focus(_pid: i32) {}
 
 pub fn return_to_field(_capture: &Capture) -> bool {
     true
-}
-
-pub fn own_pid() -> i32 {
-    std::process::id() as i32
 }
 
 pub fn capture(

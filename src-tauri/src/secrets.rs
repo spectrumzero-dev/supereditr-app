@@ -6,7 +6,7 @@
 
 use supereditr_core::provider::ProviderKind;
 
-const SERVICE: &str = "app.supereditr";
+const SERVICE: &str = crate::IDENTIFIER;
 /// Where versions before 0.1.2 kept keys. Only ever deleted from, never read.
 const OLD_SERVICE: &str = crate::OLD_IDENTIFIER;
 

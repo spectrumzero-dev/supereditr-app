@@ -1,8 +1,7 @@
 <script lang="ts">
   // The keys for reviewing, as large keycaps: a reference. The panel's own keys are learned in
   // the panel (it shows tips for the first few reviews), and Try it now tests ⌘E E for real.
-  import { keycaps } from "../lib/accelerator";
-  import { keySymbols } from "../lib/diff";
+  import { keycaps, keySymbols } from "../lib/accelerator";
   import { isLinux, isMac, words } from "../lib/platform";
 
   interface Props {
@@ -22,7 +21,7 @@
   ]);
 </script>
 
-<div class="shortcuts">
+<div>
   <p class="intro">
     Select text anywhere, then press {keySymbols(review)} to review it with these keys.{#if auto && isLinux()}{" "}Or
       just wait a moment: a suggestion appears on its own, and {keySymbols(review)} gives it these keys (until then

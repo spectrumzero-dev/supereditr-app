@@ -320,7 +320,7 @@ pub fn window_changed(app: &AppHandle, id: u64, change: WindowChange) {
         current.anchor = Some(moved);
         (moved, current.height, dragged)
     };
-    overlay::glide(app, anchor, height.clamp(90.0, 670.0));
+    overlay::glide(app, anchor, height.clamp(overlay::MIN_HEIGHT, overlay::MAX_HEIGHT));
     #[cfg(windows)]
     if dragged {
         overlay::take_focus_back(app);

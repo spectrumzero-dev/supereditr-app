@@ -32,7 +32,7 @@ export const isDefault = (current: Preset[], defaults: Preset[]) =>
   current.length === defaults.length && !losesWork(resetLosses(current, defaults));
 
 /** "Proofread", "Proofread and Polish", "Proofread, Polish, and Shorter". */
-export function listNames(names: string[]): string {
+function listNames(names: string[]): string {
   const quoted = names.map((n) => `“${n}”`);
   if (quoted.length < 3) return quoted.join(" and ");
   return `${quoted.slice(0, -1).join(", ")}, and ${quoted.at(-1)}`;

@@ -8,6 +8,9 @@
 //! This module is the platform-neutral part: parsing and the decision for each key press. The macOS
 //! event tap lives in `platform::macos`, and the Windows keyboard hook in `platform::windows::keyboard`.
 
+// A panic in a replay must not leave the tap's locks poisoned, which would stop every later key
+// press and teardown. The detector's state is valid between calls, so `lock` uses the guard as is.
+use crate::platform::lock;
 use std::time::{Duration, Instant};
 
 /// How long the first press waits for the second.
@@ -162,13 +165,6 @@ impl Shared {
         let _replaying = lock(&self.replaying);
         std::mem::take(&mut *lock(&self.detector)).held.map(|h| h.chord)
     }
-}
-
-/// A panic in a replay must not leave the tap's locks poisoned, which would stop every later key
-/// press and teardown. The detector's state is valid between calls, so the guard is used as is.
-#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

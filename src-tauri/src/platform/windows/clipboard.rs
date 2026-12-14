@@ -162,7 +162,6 @@ pub struct Snapshot {
 }
 
 /// Why the clipboard couldn't be put aside. The format numbers are for capture.log.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Incomplete {
     /// Another app kept it open. Holds that app's name when known.
@@ -392,14 +391,13 @@ impl<R: Raw> Clipboard<R> {
         }
         let id = self.watches.fetch_add(1, Ordering::SeqCst) + 1;
         let seen = self.raw.sequence();
-        *self.late.lock().unwrap_or_else(|p| p.into_inner()) =
-            Some(Late { id, snapshot, app, seen, copies, user_acted });
+        *crate::platform::lock(&self.late) = Some(Late { id, snapshot, app, seen, copies, user_acted });
         let (raw, late) = (self.raw.clone(), self.late.clone());
         let watching = std::thread::Builder::new().name("late copy".into()).spawn(move || {
             let until = Instant::now() + LATE_WAIT;
             loop {
                 std::thread::sleep(LATE_POLL);
-                let mut slot = late.lock().unwrap_or_else(|p| p.into_inner());
+                let mut slot = crate::platform::lock(&late);
                 // Settled by a later transaction, or replaced by a newer watch.
                 let Some(watch) = slot.as_mut().filter(|w| w.id == id) else { return };
                 if !undo_late_copy(&*raw, watch) || Instant::now() >= until {
@@ -416,7 +414,7 @@ impl<R: Raw> Clipboard<R> {
 
     /// Before any other transaction: a late copy that already came is undone, and the watch ends.
     fn settle_late(&self) {
-        let watch = self.late.lock().unwrap_or_else(|p| p.into_inner()).take();
+        let watch = crate::platform::lock(&self.late).take();
         if let Some(mut watch) = watch {
             undo_late_copy(&*self.raw, &mut watch);
         }

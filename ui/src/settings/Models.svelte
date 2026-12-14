@@ -419,7 +419,7 @@
   <div class="group-title">Choose an AI</div>
   {#if choosing && !pullRequest}<p role="status">Checking…</p>{/if}
   {#if choiceError}<p class="problem" role="alert">⚠︎ {choiceError}</p>{/if}
-  <div class="group choices">
+  <div class="group">
     {#if builtin?.supported}
       <div class="choice" class:open={shown === "builtin"}>
         <label class="pick">
@@ -550,7 +550,7 @@
               <div class="row progress" role="status"><span>{pulling.status}</span><progress aria-label="Model download" max="100" value={pulling.pct}></progress></div>
             {/if}
           {/if}
-          <div class="row actions-row">
+          <div class="row">
             <span class="inline">
               <button class="btn small" disabled={c === "checking" || choosing} onclick={() => (setupAction(p, config.active_provider) === "check" ? checkAgain(p) : makeChoice(() => tryActivate(p)))}>
                 {c === "checking" ? "Checking…" : setupAction(p, config.active_provider) === "check" ? "Check again" : "Use this AI"}
@@ -687,7 +687,6 @@
     font-size: 12px;
     margin-top: 3px;
   }
-  .actions,
   .inline {
     display: flex;
     gap: 8px;

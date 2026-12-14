@@ -39,7 +39,7 @@ pub fn encode(fragment: &str) -> Vec<u8> {
 
 /// The offsets a CF_HTML payload's header gives: `StartHTML`, `EndHTML`, `StartFragment` and
 /// `EndFragment`, in bytes. None when one is missing or isn't a number.
-pub fn offsets(payload: &[u8]) -> Option<[usize; 4]> {
+fn offsets(payload: &[u8]) -> Option<[usize; 4]> {
     let fragment_start = payload.iter().position(|&b| b == b'<').unwrap_or(payload.len());
     let header = std::str::from_utf8(&payload[..fragment_start]).ok()?;
     let value = |key: &str| {

@@ -309,7 +309,7 @@ fn read_field(fields: &dyn Fields, profile: Profile, image: &str, pid: u32) -> R
     // When this read's own time began: at its first call UI Automation took.
     let mut started = first_started;
     let browser = profile.chromium || profile.gecko;
-    let first = !READ_IN.lock().unwrap_or_else(|p| p.into_inner()).contains(&pid);
+    let first = !crate::platform::lock(&READ_IN).contains(&pid);
     let (total, call) = match (browser, first) {
         (true, true) => (FIRST_READ_BUDGET, READ_BUDGET),
         (true, false) | (false, true) => (READ_BUDGET, READ_BUDGET),
@@ -354,7 +354,7 @@ fn read_field(fields: &dyn Fields, profile: Profile, image: &str, pid: u32) -> R
                 if patience.retry_unanswered { ", a Chromium browser" } else { "" }
             ));
             if result.is_ok() && first {
-                let mut read_in = READ_IN.lock().unwrap_or_else(|p| p.into_inner());
+                let mut read_in = crate::platform::lock(&READ_IN);
                 if read_in.len() >= 64 {
                     read_in.remove(0);
                 }

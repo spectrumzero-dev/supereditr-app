@@ -82,7 +82,7 @@ impl<C: 'static> Worker<C> {
     }
 
     /// The number of the latest call, which a caller can keep to know whether it's still current.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
@@ -93,7 +93,7 @@ impl<C: 'static> Worker<C> {
         limit: Duration,
         job: impl FnOnce(&mut C, u64) -> R + Send + 'static,
     ) -> Result<R, CallError> {
-        let _one = self.calls.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _one = crate::platform::lock(&self.calls);
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let deadline = Instant::now() + limit;
         let (jobs, busy) = {

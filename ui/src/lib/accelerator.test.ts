@@ -1,8 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { acceleratorFromEvent, keycaps, windowsKeyName } from "./accelerator";
-import { keySymbols } from "./diff";
+import { afterEach, describe, expect, it } from "vitest";
+import { acceleratorFromEvent, keycaps, keySymbols, windowsKeyName } from "./accelerator";
 import { setKeyLabels, setPlatform } from "./platform";
-import { afterEach } from "vitest";
 
 const ev = (code: string, mods: Partial<KeyboardEvent> = {}) => ({ code, ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, ...mods }) as KeyboardEvent;
 
@@ -25,6 +23,16 @@ describe("keycaps", () => {
     expect(keycaps("Command+E Command+E")).toEqual(["⌘", "E", "E"]);
     expect(keycaps("")).toEqual([]);
     expect(keycaps("Super+Alt+E", false)).toEqual(["Super", "Alt", "E"]);
+  });
+});
+
+describe("keySymbols", () => {
+  it("formats accelerators", () => {
+    expect(keySymbols("Control+Alt+E")).toBe("⌃⌥E");
+    expect(keySymbols("Control+Alt+Shift+E")).toBe("⌃⌥⇧E");
+    expect(keySymbols("Control+Alt+E", false)).toBe("Ctrl+Alt+E");
+    expect(keySymbols("Super+Control+Alt+E", false)).toBe("Super+Ctrl+Alt+E");
+    expect(keySymbols("Command+E Command+E")).toBe("⌘E E");
   });
 });
 

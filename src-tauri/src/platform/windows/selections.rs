@@ -17,11 +17,12 @@
 
 use crate::platform::WatchEvent;
 use crate::platform::log_lines::SelectionReportsStarted;
+use crate::platform::own_changes::{Change, OwnChanges};
 use crate::platform::selection_reports::{Held, Key, Retry, Selections};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use supereditr_core::policy::selection_report_counts;
 
 /// What the watcher's thread hears.
@@ -39,37 +40,26 @@ enum Message {
 static MESSAGES: OnceLock<Sender<Message>> = OnceLock::new();
 /// Whether automatic suggestions are on, so the keyboard hook sends nothing while they're off.
 static WATCHING: AtomicBool = AtomicBool::new(false);
-/// How many of SuperEditr's own changes to another app's selection or text are under way (a copy
-/// to read the selection, and a replacement), and when the last one ended. A read through UI
-/// Automation changes nothing, so it isn't one: a selection the user makes straight after a
-/// shortcut read that way, with the notice it opened still showing, counts.
-static ACTING: Mutex<(usize, Option<Instant>)> = Mutex::new((0, None));
-/// How long after SuperEditr changes an app's selection or text the app's reports of it may still
-/// arrive. The watcher takes none of them for the user's.
-const ECHO: Duration = Duration::from_millis(400);
+/// SuperEditr's own changes to another app's selection or text under way (a copy to read the
+/// selection, and a replacement), and when the last one ended. A read through UI Automation changes
+/// nothing, so it isn't one: a selection the user makes straight after a shortcut read that way,
+/// with the notice it opened still showing, counts.
+static ACTING: OwnChanges = OwnChanges::new();
 
 /// One of SuperEditr's own changes to another app, while it lasts.
-pub(super) struct Acting;
+pub(super) struct Acting {
+    _change: Change,
+}
 
 impl Acting {
     pub(super) fn begin() -> Self {
-        crate::platform::lock(&ACTING).0 += 1;
-        Self
-    }
-}
-
-impl Drop for Acting {
-    fn drop(&mut self) {
-        let mut acting = crate::platform::lock(&ACTING);
-        acting.0 = acting.0.saturating_sub(1);
-        acting.1 = Some(Instant::now());
+        Self { _change: ACTING.begin() }
     }
 }
 
 /// Whether SuperEditr is changing another app's selection or text, or did a moment ago.
 fn acting() -> bool {
-    let (running, ended) = *crate::platform::lock(&ACTING);
-    running > 0 || ended.is_some_and(|at| at.elapsed() < ECHO)
+    ACTING.acting()
 }
 
 fn send(message: Message) {

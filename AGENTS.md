@@ -25,6 +25,7 @@ Each contract is a file both sides depend on, checked by a test on each side. `s
 | Payload types in `ui/src/lib/generated/`, written by ts-rs from Rust types | `cargo test --workspace` writes them | `check.sh` fails when the committed files differ |
 | Command and event names: `ipc-names.json` | `src-tauri/src/ipc_contract.rs` | `ui/src/lib/ipc-names.ts`, checked by `ui/src/lib/contracts.test.ts` |
 | Recorded shortcut strings: `accelerators.json` | `src-tauri/src/accelerator_contract.rs` | `ui/src/lib/contracts.test.ts` |
+| One review between Rust and the panel, its session and engine events and the `apply_text` call that applies it: `overlay-review.json` | `overlay_review_matches_the_sequence_the_ui_replays` in `src-tauri/src/review/tests_runs.rs` | `ui/src/overlay/ipc.svelte.test.ts` |
 | Diff views and the text rejected changes rebuild: `diff-apply.json` | `shared_fixture_views_and_rejections` in `crates/core/src/diff.rs` | `ui/src/lib/contracts.test.ts` |
 | Words the live UI drivers look for: `ui-wording.json` | `src-tauri/src/ui_wording_contract.rs` | `ui/src/lib/ui-wording.svelte.test.ts` |
 | `capture.log` lines the live UI drivers read: `log-lines.json` | `src-tauri/src/platform/log_lines/tests.rs` | the drivers' patterns, checked against their source by the same tests |

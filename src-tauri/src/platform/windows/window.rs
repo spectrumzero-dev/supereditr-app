@@ -17,8 +17,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GA_ROOTOWNER, GUITHREADINFO, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    GUITHREADINFO, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible,
 };
 use windows::core::PWSTR;
 
@@ -82,13 +82,6 @@ pub fn class_name(handle: isize) -> String {
     // makes it return 0.
     let n = unsafe { GetClassNameW(hwnd(handle), &mut buffer) };
     String::from_utf16_lossy(&buffer[..n.max(0) as usize])
-}
-
-/// The top-level owner of a window, for comparing a dialog with its app.
-#[allow(dead_code)]
-pub fn root_owner(handle: isize) -> isize {
-    // SAFETY: an invalid handle makes GetAncestor return null.
-    unsafe { GetAncestor(hwnd(handle), GA_ROOTOWNER) }.0 as isize
 }
 
 /// The process's program file, such as `C:\Windows\System32\notepad.exe`.
@@ -190,12 +183,9 @@ pub fn cursor() -> Option<POINT> {
     Some(point)
 }
 
-/// A monitor's whole area and work area (without the taskbar), in physical pixels, and its scale
-/// (1.0 at 96 DPI).
+/// A monitor's work area (without the taskbar), in physical pixels, and its scale (1.0 at 96 DPI).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Monitor {
-    #[allow(dead_code)]
-    pub area: RECT,
     pub work: RECT,
     pub scale: f64,
 }
@@ -207,7 +197,7 @@ fn monitor_info(monitor: HMONITOR) -> Option<Monitor> {
     let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
     // SAFETY: both outputs are live locals.
     let _ = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
-    Some(Monitor { area: info.rcMonitor, work: info.rcWork, scale: f64::from(dpi_x.max(48)) / 96.0 })
+    Some(Monitor { work: info.rcWork, scale: f64::from(dpi_x.max(48)) / 96.0 })
 }
 
 /// The monitor holding most of `rect`, or the nearest one.

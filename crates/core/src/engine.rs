@@ -4,7 +4,7 @@ use crate::diff::{self, DiffView};
 use crate::guard;
 use crate::lang;
 use crate::local::LocalChecker;
-use crate::prompts::{self, Preset, PromptInput};
+use crate::prompts::{self, Preset};
 use crate::provider::{ChatRequest, ProviderError, ProviderKind, ProviderProfile, Providers};
 use serde::Serialize;
 use std::sync::{Arc, Mutex};
@@ -80,8 +80,8 @@ impl Outcome {
     ) -> Self {
         Self {
             changed_tokens: guard::changed_tokens(original, &text),
-            grade_before: guard::readability(original).map(|r| r.grade),
-            grade_after: guard::readability(&text).map(|r| r.grade),
+            grade_before: guard::readability_grade(original),
+            grade_after: guard::readability_grade(&text),
             view,
             text,
             source,
@@ -331,17 +331,14 @@ impl Engine {
             return;
         };
 
-        let detected = lang::detect(&job.text);
-        let language = detected.as_ref().filter(|d| d.reliable && d.code != "eng").map(|d| d.name);
-        let mut request = prompts::build(&PromptInput {
-            text: &job.text,
-            preset: &job.preset,
-            steer: job.steer.as_deref(),
-            style_notes: &job.style_notes,
-            dialect: &job.dialect,
-            words: &crate::words::found_in(&job.text, &job.words),
-            language,
-        });
+        let mut request = prompts::request_for(
+            &job.text,
+            &job.preset,
+            job.steer.as_deref(),
+            &job.style_notes,
+            &job.dialect,
+            &job.words,
+        );
 
         let original = job.text.clone();
         let mut raw = String::new();

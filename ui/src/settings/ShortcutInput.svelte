@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { acceleratorFromEvent } from "../lib/accelerator";
-  import { keySymbols } from "../lib/diff";
+  import { acceleratorFromEvent, keySymbols } from "../lib/accelerator";
   import { isMac, isWindows } from "../lib/platform";
   import { api } from "./ipc";
 

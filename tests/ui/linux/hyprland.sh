@@ -51,11 +51,6 @@ d_binds() { hyprctl binds -j | jq '[.[] | select(.description | startswith("Supe
 # Starts a program as a desktop app (uwsm puts it in the session's app slice).
 d_exec() { hyprctl dispatch "hl.dsp.exec_cmd(\"uwsm app -- $1\")" > /dev/null; }
 
-# d_to_workspace ADDRESS WORKSPACE moves a window to a workspace without following it.
-d_to_workspace() { hyprctl dispatch "hl.dsp.window.move({ workspace = \"$2\", window = \"address:$1\", follow = false })" > /dev/null; }
-
-d_workspace() { hyprctl dispatch "hl.dsp.focus({ workspace = \"$1\" })" > /dev/null; }
-
 # A second output with no screen behind it, which grim can still capture.
 d_output_add() { hyprctl output create headless "$1" > /dev/null; }
 d_output_remove() { hyprctl output remove "$1" > /dev/null; }

@@ -207,7 +207,6 @@ describe("what the panel shows", () => {
 
   it("shows a spinner and Checking until the engine answers", () => {
     const panel = viewOf({ ...base, review: emptyReview() });
-    expect(panel.busy).toBe(true);
     expect(panel.action).toBe("working");
     expect(panel.status).toMatchObject({ dot: "pulsing", text: "Checking…" });
   });

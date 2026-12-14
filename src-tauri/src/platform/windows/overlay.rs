@@ -498,7 +498,7 @@ mod tests {
 
     fn monitor(left: i32, top: i32, width: i32, height: i32, scale: f64) -> Monitor {
         let area = RECT { left, top, right: left + width, bottom: top + height };
-        Monitor { area, work: RECT { bottom: area.bottom - 48, ..area }, scale }
+        Monitor { work: RECT { bottom: area.bottom - 48, ..area }, scale }
     }
 
     fn at(x: f64, y: f64) -> Rect {

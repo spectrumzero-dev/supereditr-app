@@ -71,10 +71,6 @@
 </div>
 
 <style>
-  .column {
-    flex-direction: column;
-    align-items: stretch;
-  }
   .words {
     display: flex;
     flex-wrap: wrap;

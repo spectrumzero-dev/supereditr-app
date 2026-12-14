@@ -46,8 +46,9 @@ async function picker(active: ProviderProfile) {
   const saveNow = vi.fn(async () => true);
   const reload = vi.fn(async () => {});
   const onWriteFailure = vi.fn();
+  const edited = $state({ ...structuredClone(config), providers: [ollama, openAi], active_provider: active.id });
   render(Models, {
-    config: { ...structuredClone(config), providers: [ollama, openAi], active_provider: active.id },
+    config: edited,
     keys: {},
     saveNow,
     reload,

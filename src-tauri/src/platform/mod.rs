@@ -21,10 +21,12 @@
 //!   file provides for a platform that can't watch another app's window.
 //! - **Hotkeys**: `pause_double_presses` and `start_double_press_tap`, which also passes the panel
 //!   its keys; and, on every system but Linux, `set_double_presses`.
-//! - **App info and start-up**: `own_pid`, `own_bundle`, `frontmost_pid`, `app_identity`,
-//!   `accessibility_trusted`, `open_accessibility_settings`, `SettingsWindow` with
-//!   `system_settings_window`, `set_in_dock`, `lasting_app_path`, `reload_autostart`,
-//!   `desktop_set_up`, `run_helper_command`, and the log: `log_path`, `set_trace` and `trace`.
+//! - **App info and start-up**: `frontmost_pid`, `app_identity`, `accessibility_trusted`,
+//!   `set_in_dock`, `lasting_app_path`, `reload_autostart`, `desktop_set_up`,
+//!   `run_helper_command`, and the log: `log_path`, `set_trace` and `trace`. `own_pid` is the same
+//!   everywhere, so this file provides it; `own_bundle`, `open_accessibility_settings` and
+//!   `SettingsWindow` with `system_settings_window` come from `macos`, and from this file on every
+//!   other system.
 //!
 //! A module also has functions of its own that the app calls only inside a `cfg` for that system:
 //! the selection watcher on macOS, Linux and Windows (`start_selection_watcher`, and on Linux and
@@ -57,6 +59,8 @@ pub async fn copy_suggestion(text: String) -> bool {
 
 pub mod gesture;
 pub mod log_lines;
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
+mod own_changes;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod selection_reports;
 
@@ -100,6 +104,39 @@ const _: fn(&str) -> bool = lasting_app_path;
 const _: fn() = reload_autostart;
 const _: fn() -> bool = desktop_set_up;
 const _: fn() -> Option<i32> = run_helper_command;
+
+/// SuperEditr's own process ID.
+pub fn own_pid() -> i32 {
+    std::process::id() as i32
+}
+
+/// Opens the system's Accessibility permission settings. Only macOS has them, so elsewhere this
+/// does nothing.
+#[cfg(not(target_os = "macos"))]
+pub fn open_accessibility_settings() {}
+
+/// System Settings is macOS's; every other system only ever reports it closed.
+#[cfg(not(target_os = "macos"))]
+pub enum SettingsWindow {
+    #[allow(dead_code)]
+    Front(Rect, i64),
+    #[allow(dead_code)]
+    Prompt,
+    #[allow(dead_code)]
+    Behind,
+    Closed,
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn system_settings_window() -> SettingsWindow {
+    SettingsWindow::Closed
+}
+
+/// The app bundle SuperEditr runs from. Only macOS has bundles.
+#[cfg(not(target_os = "macos"))]
+pub fn own_bundle() -> Option<std::path::PathBuf> {
+    None
+}
 
 /// The app approved for capture before the capture worker starts.
 #[derive(Debug, Clone, PartialEq, Eq)]

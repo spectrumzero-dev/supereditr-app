@@ -86,7 +86,9 @@
 # Exit status: 0 when every check passed, 1 otherwise. OUT/summary.txt lists every check, OUT/results.tsv
 # has one line per check (case, PASS, FAIL or SKIP, check, milliseconds into the case, detail; SKIP for
 # a check whose own step failed before it), OUT/timings.tsv the seconds each case took (case, seconds; slowest first, then the total), OUT/shots holds the
-# screenshots and OUT/capture.log SuperEditr's log.
+# screenshots, OUT/capture.log SuperEditr's log, and OUT/antivirus.txt what Windows' antivirus found or
+# blocked during the run. When Windows refuses to start SuperEditr as a virus, or removes it, one check
+# fails saying so and the remaining cases don't run.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -124,7 +126,7 @@ ROLLS_BACK=0
 
 REMOTE='C:\SmokeWin'
 mkdir -p "$OUT"
-rm -rf "${OUT:?}/shots" "$OUT/results.tsv" "$OUT/summary.txt" "$OUT/capture.log" "$OUT/timings.tsv" "$OUT/vm"
+rm -rf "${OUT:?}/shots" "$OUT/results.tsv" "$OUT/summary.txt" "$OUT/capture.log" "$OUT/timings.tsv" "$OUT/antivirus.txt" "$OUT/vm"
 SSH_OPTS=(-o ConnectTimeout=10 -o ServerAliveInterval=10 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR)
 [[ -n "$IDENTITY" ]] && SSH_OPTS+=(-i "$IDENTITY" -o IdentitiesOnly=yes)
 say() { printf '%s\n' "$*" >&2; }
@@ -424,6 +426,11 @@ for i in $(seq 480); do
 done
 say "The driver: $state"
 admin stop > /dev/null
+
+# Before the rollback, which takes the antivirus's own record with it.
+antivirus="$(admin detections "$REMOTE" 2>&1)" || antivirus="Couldn't read what Windows' antivirus found: $antivirus"
+printf '%s\n' "$antivirus" > "$OUT/antivirus.txt"
+say "$antivirus"
 
 copy_to -r "$VM:C:/SmokeWin/out" "$OUT/vm" || say "Couldn't fetch the results"
 for f in results.tsv summary.txt capture.log timings.tsv; do [[ -f "$OUT/vm/$f" ]] && mv "$OUT/vm/$f" "$OUT/"; done

@@ -111,6 +111,44 @@ foreach ($file in Get-ChildItem $here -Filter *.ps1) {
     Is 'no retry after access denied' $script:Asked 1
   }
   if ($file.Name -ne 'driver.ps1') { continue }
+  # Load only what tells an antivirus block from another error, and what each case's end does with one.
+  foreach ($name in 'Virus-Error', 'App-Blocked', 'App-Present', 'App-Start', 'Run-Case') {
+    $part = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+    . ([scriptblock]::Create($part.Extent.Text))
+  }
+  function Check($name, $ok, $detail) { if (-not $ok) { $script:Fails += "$name" } }
+  function Panel-Close { }
+  function End-Case { $script:OpenCase = '' }
+  function Start-Process { throw $script:StartError }
+  # The helper Run-Case calls is compiled only on a test machine.
+  if (-not ('Desk' -as [type])) { Add-Type 'public static class Desk { public static void ReleaseModifiers() {} }' }
+  $virus = ([ComponentModel.Win32Exception]225).Message
+  $App = $file.FullName
+  $script:Blocked = $false; $script:Fails = @(); $script:Ran = 0
+  $script:StartError = "This command cannot be run due to the error: $virus"
+  Run-Case { $script:OpenCase = 'one'; App-Start }
+  Run-Case { $script:Ran++ }
+  Is 'a start blocked as a virus fails one check' ($script:Fails -join '/') 'Windows lets SuperEditr run'
+  Is 'and closes its case' $script:OpenCase ''
+  Is 'and no other case runs' $script:Ran 0
+  $script:Blocked = $false; $script:Fails = @()
+  $script:StartError = 'The system cannot find the file specified'
+  Run-Case { App-Start }
+  Run-Case { $script:Ran++ }
+  Is 'another failure to start fails its own case' ($script:Fails -join '/') 'the case ran to the end'
+  Is 'and the next case runs' $script:Ran 1
+  $App = "$here\removed.exe"
+  $script:Fails = @()
+  Run-Case { $script:Case = 'two' }
+  Run-Case { $script:Ran++ }
+  Is 'a removed program fails one check' ($script:Fails -join '/') 'Windows lets SuperEditr run'
+  Is 'and the rest do not run' $script:Ran 1
+  $script:Blocked = $false; $script:Fails = @()
+  Run-Case { App-Start }
+  Is 'a program removed before a start fails only that check' ($script:Fails -join '/') 'Windows lets SuperEditr run'
+  $script:Blocked = $false; $script:Fails = @()
+  App-Present 'soon after the install' | Out-Null
+  Is 'and so does one removed soon after the install' ($script:Fails -join '/') 'Windows lets SuperEditr run'
   # A loop that sleeps is a wait of its own, with a time limit a slow machine can miss. Pacing
   # the retry of a notification or a browser's answers isn't one; those functions are named here.
   $paced = 'Select-BrowserFieldQuickly'

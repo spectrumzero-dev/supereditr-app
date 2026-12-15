@@ -149,6 +149,10 @@ case "$cmd" in
     ;;
   *admin.ps1\ start*) echo "tests" >> "$F/events" ;;
   *admin.ps1\ session*) echo yes ;;
+  *admin.ps1\ detections*)
+    [[ -z "${FAKE_DETECTIONS_FAIL:-}" ]] || { echo "access denied" >&2; exit 1; }
+    echo "Threat Name: QuillPoint.Test"
+    ;;
   *admin.ps1*) echo ok ;;
 esac
 exit 0
@@ -188,6 +192,14 @@ lacks "and unrelated capture lines stay private" "$said" "unrelated capture line
 check "a run from a snapshot passes" "$rc" 0
 check "and rolls back before and after the tests" "$events" "rollback clean; tests; rollback clean"
 check "and leaves no lock" "$(lock_left)" ""
+
+contains "and says what the antivirus found" "$said" "Threat Name: QuillPoint.Test"
+check "and saves it" "$(cat "$F/out/antivirus.txt")" "Threat Name: QuillPoint.Test"
+
+# The antivirus's record can't be read: the run says so, and its result stays the tests'.
+smoke no-detections FAKE_DETECTIONS_FAIL=1 -- --from-snapshot clean
+check "a run that can't read the antivirus's record keeps its result" "$rc" 0
+contains "and says why" "$(cat "$F/out/antivirus.txt")" "Couldn't read what Windows' antivirus found: access denied"
 
 # A snapshot without memory: the machine starts after the rollback and doesn't answer for a while.
 # That is no other run: the run waits for it and goes on, without rolling back again.

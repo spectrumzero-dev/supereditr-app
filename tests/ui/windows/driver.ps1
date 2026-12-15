@@ -363,7 +363,37 @@ function Key($chord) { [Desk]::Press($chord); Start-Sleep -Milliseconds 150 }
 
 # SuperEditr ---------------------------------------------------------------------------------
 
-function App-Start { Start-Process $App | Out-Null }
+# Whether an error is Windows refusing to open a file its antivirus flagged (ERROR_VIRUS_INFECTED) or
+# removed (ERROR_VIRUS_DELETED), by Windows' own words for them, in its own language.
+function Virus-Error($problem) {
+  foreach ($code in 225, 226) {
+    if ("$problem".Contains(([ComponentModel.Win32Exception]$code).Message.TrimEnd('.'))) { return $true }
+  }
+  $false
+}
+# Windows' antivirus stopped SuperEditr: one failed check says so, and no other case runs, since each
+# would fail for the same reason. The controller saves what the antivirus found (admin.ps1 detections).
+$script:Blocked = $false
+function App-Blocked($why) {
+  if ($script:Blocked) { return }
+  $script:Blocked = $true
+  Check 'Windows lets SuperEditr run' $false $why
+  Note "the remaining cases don't run; antivirus.txt has what the antivirus found"
+}
+# An installed SuperEditr whose program file is gone was removed by the antivirus: no test removes it.
+function App-Present($when) {
+  if (-not (Test-Path $App)) { App-Blocked "$App is gone $when" }
+  -not $script:Blocked
+}
+function App-Start {
+  if (-not (App-Present 'before a start')) { throw 'Case stopped: Windows blocked SuperEditr' }
+  try { Start-Process $App -ErrorAction Stop | Out-Null }
+  catch {
+    if (-not (Virus-Error $_)) { throw }
+    App-Blocked "$_"
+    throw 'Case stopped: Windows blocked SuperEditr'
+  }
+}
 function App-Quit { Close-App supereditr }
 # Starts SuperEditr again, after App-Quit, and waits until it takes shortcuts: 5 s at least, then
 # until its keyboard hook is installed, usually within 30 s more. On a busy test machine the hook
@@ -459,10 +489,13 @@ function Install-Case {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $p = Start-Process "$Root\setup.exe" -ArgumentList '/S' -Wait -PassThru
   $version = (Get-Item $App -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
-  Check 'the installer installs per user without asking' ($p.ExitCode -eq 0 -and (Test-Path $App)) "exit $($p.ExitCode) in $([int]$sw.Elapsed.TotalSeconds) s, version $version"
+  $installed = $p.ExitCode -eq 0 -and (Test-Path $App)
+  Check 'the installer installs per user without asking' $installed "exit $($p.ExitCode) in $([int]$sw.Elapsed.TotalSeconds) s, version $version"
   Check 'the install is recorded for this user only' ((Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SuperEditr') -and -not (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SuperEditr'))
   Start-Sleep 2
   App-Quit
+  # The antivirus can take a moment to remove a new program.
+  if ($installed) { App-Present 'soon after the install' | Out-Null }
   End-Case
   Test-Path $App
 }
@@ -1546,7 +1579,9 @@ function WarmUp-Case {
 # Runs one case. A case that stops early fails, saying why, and the next case still runs: each
 # starts its own apps. A case that couldn't bring its window to the front has already failed a check
 # naming what had the foreground.
+# Once Windows has blocked SuperEditr, or its program file is gone, no other case runs.
 function Run-Case($case) {
+  if ($script:Blocked) { return }
   try { & $case }
   catch {
     if ("$_" -like 'Case stopped:*') { Note "$_" }
@@ -1555,6 +1590,7 @@ function Run-Case($case) {
     Panel-Close
     if ($script:OpenCase) { End-Case }
   }
+  App-Present "after the $script:Case case" | Out-Null
 }
 
 Remove-Item "$Out\results.tsv", "$Out\summary.txt", "$Out\done.txt", "$Out\capture.log", "$Out\timings.tsv" -ErrorAction SilentlyContinue
@@ -1576,9 +1612,11 @@ try {
     if (Wants races) { Run-Case { Races-Case } }
     if (Wants lock) { Run-Case { Lock-Case } }
     if (Wants webview) { Run-Case { Webview-Case } }
-    Begin-Case watchdog "SuperEditr kept running"
-    Check 'SuperEditr is still running' ([bool](Get-Process supereditr -ErrorAction SilentlyContinue))
-    End-Case
+    if (-not $script:Blocked) {
+      Begin-Case watchdog "SuperEditr kept running"
+      Check 'SuperEditr is still running' ([bool](Get-Process supereditr -ErrorAction SilentlyContinue))
+      End-Case
+    }
   }
 } catch {
   $script:Case = 'driver'

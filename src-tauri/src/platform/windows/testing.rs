@@ -50,13 +50,13 @@ pub fn field(text: &str) -> Field {
 /// between the blocks around it.
 pub fn formatted_field(elements: &[super::formatting::Element]) -> Field {
     use super::formatting::{empty_lines_shared, rich_of};
-    web_field_reading(&empty_lines_shared(rich_of(elements)).text, elements)
+    web_field_reading(&empty_lines_shared(rich_of(elements)).text, Some(elements))
 }
 
 /// A field in a web page whose text is `text`, all of it selected, with `elements` read for its
 /// formatting as the app reads a browser's: used only when they read as `text`.
-pub fn web_field_reading(text: &str, elements: &[super::formatting::Element]) -> Field {
-    let (read, unread) = super::formatting::read(text, elements);
+pub fn web_field_reading(text: &str, elements: Option<&[super::formatting::Element]>) -> Field {
+    let (read, unread) = super::formatting::read_walk(text, elements);
     let mut field = field(text);
     field.framework = "Chrome".into();
     if let Some(read) = read {

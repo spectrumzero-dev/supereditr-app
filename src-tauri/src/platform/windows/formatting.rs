@@ -273,10 +273,16 @@ pub fn rich_of(elements: &[Element]) -> Rich {
     rich::assemble(&pieces(elements, Style::default(), false, &mut 0))
 }
 
+/// An interrupted walk says nothing about whether the selection is plain. Keep the original
+/// intact, just as when known formatting can't be matched to the selection.
+pub fn read_walk(selected: &str, elements: Option<&[Element]>) -> (Option<Rich>, bool) {
+    elements.map_or((None, true), |elements| read(selected, elements))
+}
+
 /// The selection's formatting, as [`rich`] reads it, and, when the elements don't read as
 /// `selected`, whether they hold formatting all the same (headings, lists, quotes, code, links,
 /// bold, italics, line breaks), which a paste of plain paragraphs would lose.
-pub fn read(selected: &str, elements: &[Element]) -> (Option<Rich>, bool) {
+fn read(selected: &str, elements: &[Element]) -> (Option<Rich>, bool) {
     let read = rich(selected, elements);
     let unread = read.is_none() && {
         let anyway = rich_of(elements);
@@ -586,6 +592,13 @@ mod tests {
         let read = rich("A\nB", &elements).expect("the tree reads as Edge's text");
         let html = rich::html("A\nB", &read.root, "A\nThe B").expect("HTML that holds the revision");
         assert!(html.ends_with("<p>A</p><p><br></p><p>The <strong>B</strong></p>"), "{html}");
+    }
+
+    #[test]
+    fn interrupted_walk_does_not_allow_plain_text_replacement() {
+        let (selected, _) = edge_steps_document();
+        assert!(matches!(read_walk(selected, None), (None, true)));
+        assert!(matches!(read_walk(selected, Some(&[])), (None, false)));
     }
 
     #[test]

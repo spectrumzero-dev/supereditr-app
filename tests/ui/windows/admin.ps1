@@ -9,8 +9,9 @@
 #   admin.ps1 state ROOT                  "done", "running", "asking <what>" (the driver waits for the
 #                                         controller to do something) or "stopped (<task result>)"
 #   admin.ps1 stop                        ends the driver's task and removes it
-#   admin.ps1 detections ROOT             what Windows' antivirus found or blocked since ROOT was made,
-#                                         and its definitions' version; changes nothing
+#   admin.ps1 detections ROOT USER        what Windows' antivirus found or blocked since ROOT was made,
+#                                         its definitions' version, and what a scan of the installer
+#                                         and of USER's SuperEditr finds now; removes nothing
 #   admin.ps1 session ROOT USER           "yes" when USER is signed in at the console
 #   admin.ps1 unlock ROOT USER            disconnects USER's locked console session and connects it to
 #                                         the console again, which skips the password (test machines only)
@@ -211,24 +212,38 @@ switch ($Action) {
     "clock set to $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
   }
   'detections' {
-    # Read from Defender's event log, which keeps each detection's name even once the file is gone.
-    # Only these fields are printed.
+    # Read from Defender's event log and its history, which keep each detection's name even once the
+    # file is gone. Only these fields are printed. Defender can refuse a file and record nothing for
+    # minutes, so the files still there are scanned too, which names what it refuses.
     $status = Get-MpComputerStatus
     "Defender: real-time protection $(if ($status.RealTimeProtectionEnabled) { 'on' } else { 'off' }), definitions $($status.AntivirusSignatureVersion), engine $($status.AMEngineVersion)"
-    # 1116 found, 1117 acted, 1118 and 1119 couldn't act, 1121 an attack surface reduction rule
-    # blocked, 1160 a potentially unwanted app.
-    $wanted = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117, 1118, 1119, 1121, 1160; StartTime = (Get-Item $Root).CreationTime }
+    # 1006 a scan found, 1007 acted, 1008 couldn't act, 1015 suspicious behavior, 1116 found,
+    # 1117 acted, 1118 and 1119 couldn't act, 1121 an attack surface reduction rule blocked, 1160 a
+    # potentially unwanted app.
+    $wanted = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1006, 1007, 1008, 1015, 1116, 1117, 1118, 1119, 1121, 1160; StartTime = (Get-Item $Root).CreationTime }
     try { $events = @(Get-WinEvent -FilterHashtable $wanted -ErrorAction Stop) }
     catch {
       if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
       $events = @()
     }
-    if (-not $events.Count) { 'no detections' }
+    $history = @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -ge $wanted.StartTime })
+    if (-not $events.Count -and -not $history.Count) { 'no detections recorded' }
     foreach ($e in $events | Sort-Object TimeCreated) {
       $fields = foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) {
         if ($d.Name -in 'Threat Name', 'Severity Name', 'Category Name', 'Path', 'Source Name', 'Process Name', 'Action Name', 'Error Description', 'ID') { "$($d.Name): $($d.'#text')" }
       }
       "$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) event $($e.Id); $($fields -join '; ')"
+    }
+    foreach ($d in $history) {
+      $name = (Get-MpThreat -ThreatID $d.ThreatID -ErrorAction SilentlyContinue).ThreatName
+      "$($d.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm:ss')) history; Threat Name: $name; ID: $($d.ThreatID); Path: $($d.Resources -join ', ')"
+    }
+    foreach ($file in "$Root\setup.exe", "$env:SystemDrive\Users\$User\AppData\Local\SuperEditr\supereditr.exe") {
+      if (-not (Test-Path $file)) { "scan: $file isn't there"; continue }
+      $said = & "$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -Scan -ScanType 3 -File $file -DisableRemediation
+      $code = $LASTEXITCODE
+      $threats = @($said | Where-Object { $_ -match '^\s*Threat\s*:' } | ForEach-Object { ($_ -split ':', 2)[1].Trim() })
+      "scan: $file $(if ($code -eq 0) { 'is clean' } elseif ($threats.Count) { "is flagged as $($threats -join ', ')" } else { "wasn't scanned (exit $code)" })"
     }
   }
   'session' {

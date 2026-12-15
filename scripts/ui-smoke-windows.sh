@@ -428,7 +428,7 @@ say "The driver: $state"
 admin stop > /dev/null
 
 # Before the rollback, which takes the antivirus's own record with it.
-antivirus="$(admin detections "$REMOTE" 2>&1)" || antivirus="Couldn't read what Windows' antivirus found: $antivirus"
+antivirus="$(admin detections "$REMOTE" "$USER_NAME" 2>&1)" || antivirus="Couldn't read what Windows' antivirus found: $antivirus"
 printf '%s\n' "$antivirus" > "$OUT/antivirus.txt"
 say "$antivirus"
 

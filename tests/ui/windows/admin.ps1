@@ -9,6 +9,8 @@
 #   admin.ps1 state ROOT                  "done", "running", "asking <what>" (the driver waits for the
 #                                         controller to do something) or "stopped (<task result>)"
 #   admin.ps1 stop                        ends the driver's task and removes it
+#   admin.ps1 detections ROOT             what Windows' antivirus found or blocked since ROOT was made,
+#                                         and its definitions' version; changes nothing
 #   admin.ps1 session ROOT USER           "yes" when USER is signed in at the console
 #   admin.ps1 unlock ROOT USER            disconnects USER's locked console session and connects it to
 #                                         the console again, which skips the password (test machines only)
@@ -207,6 +209,27 @@ switch ($Action) {
   'clock' {
     Set-Date ([DateTimeOffset]::FromUnixTimeSeconds($Seconds).LocalDateTime) | Out-Null
     "clock set to $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
+  }
+  'detections' {
+    # Read from Defender's event log, which keeps each detection's name even once the file is gone.
+    # Only these fields are printed.
+    $status = Get-MpComputerStatus
+    "Defender: real-time protection $(if ($status.RealTimeProtectionEnabled) { 'on' } else { 'off' }), definitions $($status.AntivirusSignatureVersion), engine $($status.AMEngineVersion)"
+    # 1116 found, 1117 acted, 1118 and 1119 couldn't act, 1121 an attack surface reduction rule
+    # blocked, 1160 a potentially unwanted app.
+    $wanted = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117, 1118, 1119, 1121, 1160; StartTime = (Get-Item $Root).CreationTime }
+    try { $events = @(Get-WinEvent -FilterHashtable $wanted -ErrorAction Stop) }
+    catch {
+      if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
+      $events = @()
+    }
+    if (-not $events.Count) { 'no detections' }
+    foreach ($e in $events | Sort-Object TimeCreated) {
+      $fields = foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) {
+        if ($d.Name -in 'Threat Name', 'Severity Name', 'Category Name', 'Path', 'Source Name', 'Process Name', 'Action Name', 'Error Description', 'ID') { "$($d.Name): $($d.'#text')" }
+      }
+      "$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) event $($e.Id); $($fields -join '; ')"
+    }
   }
   'session' {
     $who = (Get-CimInstance Win32_ComputerSystem).UserName

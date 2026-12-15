@@ -63,6 +63,10 @@ A notification on screen takes the foreground when the window in front closes, a
 
 A browser with a fresh profile builds its accessibility tree when a client first asks, and its first answers can take seconds. A browser busy with the page, as after a paste, can answer as slowly. Before each field's review the driver asks for the focused field until an answer takes under 250 ms, up to nine times, and notes the answers when it asked more than once.
 
+## When Windows blocks SuperEditr
+
+Windows' antivirus judges each unsigned build as a new file, so it can block one build and not the next. When it refuses to start SuperEditr, or removes its program file, the driver fails one check, `Windows lets SuperEditr run`, and runs no further cases. After every run `admin.ps1 detections` reads Defender's event log, before the machine is rolled back, and the run prints and saves it as `antivirus.txt`: each detection's name, file and time, and the version of Defender's definitions. Report a wrong detection to Microsoft with that name. Don't exclude SuperEditr from the antivirus or turn protection off to get a run through, because the people who install the build have neither.
+
 ## Testing Windows smoke rollback and locking
 
 Run `tests/ui/windows/smoke-lock-test.sh` on any platform to check when the Windows smoke script may roll back a machine. It runs the driver against fake SSH and file-copy commands. The fake host keeps the lock with each snapshot and replies to lock requests by owner token. A simulated clock advances on each sleep, including the one-minute waits between backup retries.

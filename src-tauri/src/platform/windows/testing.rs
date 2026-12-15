@@ -183,6 +183,8 @@ pub struct World {
     read_limits: Mutex<Vec<Duration>>,
     /// How many more answered reads find the field with nothing selected.
     blank_answers: AtomicUsize,
+    /// The first field read can report a missing or stale window while Chrome gains focus.
+    first_root: Mutex<Option<Option<isize>>>,
     /// How many more rechecks answer without the field's text.
     rechecks_without_text: AtomicUsize,
     /// Runs while SuperEditr waits for the user to let go of their modifiers.
@@ -269,6 +271,7 @@ impl World {
             actings: AtomicUsize::new(0),
             copies_not_set_aside: AtomicUsize::new(0),
             blank_answers: AtomicUsize::new(0),
+            first_root: Mutex::new(None),
             rechecks_without_text: AtomicUsize::new(0),
             read_limits: Mutex::default(),
             clipboard: Clipboard::new(Fake::with(&[
@@ -304,6 +307,11 @@ impl World {
 
     pub fn select_now(&self, start: usize, end: usize) {
         self.doc.lock().unwrap().selection = (start, end);
+    }
+
+    pub fn first_root(self, root: Option<isize>) -> Self {
+        *self.first_root.lock().unwrap() = Some(root);
+        self
     }
 
     /// The app answers its first `n` reads with no field, as Chromium does.
@@ -743,6 +751,9 @@ impl Fields for World {
             return Err(ReadError::NoText);
         }
         let Some(mut field) = self.template.lock().unwrap().clone() else { return Err(ReadError::NoText) };
+        if let Some(root) = self.first_root.lock().unwrap().take() {
+            field.root_window = root;
+        }
         if field.password {
             return Err(ReadError::Password);
         }

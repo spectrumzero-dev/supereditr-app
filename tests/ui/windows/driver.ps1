@@ -380,7 +380,13 @@ function App-Blocked($why) {
   Check 'Windows lets SuperEditr run' $false $why
   Note "the remaining cases don't run; antivirus.txt has what the antivirus found"
 }
+# An installed SuperEditr whose program file is gone was removed by the antivirus: no test removes it.
+function App-Present($when) {
+  if (-not (Test-Path $App)) { App-Blocked "$App is gone $when" }
+  -not $script:Blocked
+}
 function App-Start {
+  if (-not (App-Present 'before a start')) { throw 'Case stopped: Windows blocked SuperEditr' }
   try { Start-Process $App -ErrorAction Stop | Out-Null }
   catch {
     if (-not (Virus-Error $_)) { throw }
@@ -483,10 +489,13 @@ function Install-Case {
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $p = Start-Process "$Root\setup.exe" -ArgumentList '/S' -Wait -PassThru
   $version = (Get-Item $App -ErrorAction SilentlyContinue).VersionInfo.ProductVersion
-  Check 'the installer installs per user without asking' ($p.ExitCode -eq 0 -and (Test-Path $App)) "exit $($p.ExitCode) in $([int]$sw.Elapsed.TotalSeconds) s, version $version"
+  $installed = $p.ExitCode -eq 0 -and (Test-Path $App)
+  Check 'the installer installs per user without asking' $installed "exit $($p.ExitCode) in $([int]$sw.Elapsed.TotalSeconds) s, version $version"
   Check 'the install is recorded for this user only' ((Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SuperEditr') -and -not (Test-Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\SuperEditr'))
   Start-Sleep 2
   App-Quit
+  # The antivirus can take a moment to remove a new program.
+  if ($installed) { App-Present 'soon after the install' | Out-Null }
   End-Case
   Test-Path $App
 }
@@ -1581,7 +1590,7 @@ function Run-Case($case) {
     Panel-Close
     if ($script:OpenCase) { End-Case }
   }
-  if (-not (Test-Path $App)) { App-Blocked "$App is gone after the $script:Case case" }
+  App-Present "after the $script:Case case" | Out-Null
 }
 
 Remove-Item "$Out\results.tsv", "$Out\summary.txt", "$Out\done.txt", "$Out\capture.log", "$Out\timings.tsv" -ErrorAction SilentlyContinue

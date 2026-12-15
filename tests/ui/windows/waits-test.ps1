@@ -112,7 +112,7 @@ foreach ($file in Get-ChildItem $here -Filter *.ps1) {
   }
   if ($file.Name -ne 'driver.ps1') { continue }
   # Load only what tells an antivirus block from another error, and what each case's end does with one.
-  foreach ($name in 'Virus-Error', 'App-Blocked', 'App-Start', 'Run-Case') {
+  foreach ($name in 'Virus-Error', 'App-Blocked', 'App-Present', 'App-Start', 'Run-Case') {
     $part = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
     . ([scriptblock]::Create($part.Extent.Text))
   }
@@ -143,6 +143,12 @@ foreach ($file in Get-ChildItem $here -Filter *.ps1) {
   Run-Case { $script:Ran++ }
   Is 'a removed program fails one check' ($script:Fails -join '/') 'Windows lets SuperEditr run'
   Is 'and the rest do not run' $script:Ran 1
+  $script:Blocked = $false; $script:Fails = @()
+  Run-Case { App-Start }
+  Is 'a program removed before a start fails only that check' ($script:Fails -join '/') 'Windows lets SuperEditr run'
+  $script:Blocked = $false; $script:Fails = @()
+  App-Present 'soon after the install' | Out-Null
+  Is 'and so does one removed soon after the install' ($script:Fails -join '/') 'Windows lets SuperEditr run'
   # A loop that sleeps is a wait of its own, with a time limit a slow machine can miss. Pacing
   # the retry of a notification or a browser's answers isn't one; those functions are named here.
   $paced = 'Select-BrowserFieldQuickly'

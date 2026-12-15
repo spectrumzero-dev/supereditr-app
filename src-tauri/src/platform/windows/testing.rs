@@ -50,13 +50,13 @@ pub fn field(text: &str) -> Field {
 /// between the blocks around it.
 pub fn formatted_field(elements: &[super::formatting::Element]) -> Field {
     use super::formatting::{empty_lines_shared, rich_of};
-    web_field_reading(&empty_lines_shared(rich_of(elements)).text, elements)
+    web_field_reading(&empty_lines_shared(rich_of(elements)).text, Some(elements))
 }
 
 /// A field in a web page whose text is `text`, all of it selected, with `elements` read for its
 /// formatting as the app reads a browser's: used only when they read as `text`.
-pub fn web_field_reading(text: &str, elements: &[super::formatting::Element]) -> Field {
-    let (read, unread) = super::formatting::read(text, elements);
+pub fn web_field_reading(text: &str, elements: Option<&[super::formatting::Element]>) -> Field {
+    let (read, unread) = super::formatting::read_walk(text, elements);
     let mut field = field(text);
     field.framework = "Chrome".into();
     if let Some(read) = read {
@@ -183,6 +183,8 @@ pub struct World {
     read_limits: Mutex<Vec<Duration>>,
     /// How many more answered reads find the field with nothing selected.
     blank_answers: AtomicUsize,
+    /// The first field read can report a missing or stale window while Chrome gains focus.
+    first_root: Mutex<Option<Option<isize>>>,
     /// How many more rechecks answer without the field's text.
     rechecks_without_text: AtomicUsize,
     /// Runs while SuperEditr waits for the user to let go of their modifiers.
@@ -269,6 +271,7 @@ impl World {
             actings: AtomicUsize::new(0),
             copies_not_set_aside: AtomicUsize::new(0),
             blank_answers: AtomicUsize::new(0),
+            first_root: Mutex::new(None),
             rechecks_without_text: AtomicUsize::new(0),
             read_limits: Mutex::default(),
             clipboard: Clipboard::new(Fake::with(&[
@@ -304,6 +307,11 @@ impl World {
 
     pub fn select_now(&self, start: usize, end: usize) {
         self.doc.lock().unwrap().selection = (start, end);
+    }
+
+    pub fn first_root(self, root: Option<isize>) -> Self {
+        *self.first_root.lock().unwrap() = Some(root);
+        self
     }
 
     /// The app answers its first `n` reads with no field, as Chromium does.
@@ -743,6 +751,9 @@ impl Fields for World {
             return Err(ReadError::NoText);
         }
         let Some(mut field) = self.template.lock().unwrap().clone() else { return Err(ReadError::NoText) };
+        if let Some(root) = self.first_root.lock().unwrap().take() {
+            field.root_window = root;
+        }
         if field.password {
             return Err(ReadError::Password);
         }

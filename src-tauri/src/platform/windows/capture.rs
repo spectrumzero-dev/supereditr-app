@@ -211,7 +211,7 @@ fn read<R: Raw>(
     }
     let mut not_answering = false;
     let mut terminal = profile.terminal;
-    let field = match read_field(services.fields, profile, image, window.pid) {
+    let field = match read_field(services.fields, profile, image, window, allow_copy) {
         Ok(field) => Some(field),
         Err(ReadError::Password) => return Err(PlatformError::SecureField),
         Err(ReadError::Call(error)) => {
@@ -237,7 +237,7 @@ fn read<R: Raw>(
     if let Some(field) = &field
         && field.root_window.is_none_or(|root| root != window.hwnd)
     {
-        trace(format_args!("{image}: the field read is in another window"));
+        trace(format_args!("{image}: {}", window_problem(field)));
         return Err(PlatformError::Stale);
     }
     let capture = |field: Field, class: Class| {
@@ -294,6 +294,13 @@ fn read<R: Raw>(
     }
 }
 
+fn window_problem(field: &Field) -> &'static str {
+    match field.root_window {
+        None => "couldn't find the field's window",
+        Some(_) => "the field read is in another window",
+    }
+}
+
 /// Processes a field was read in. The first read in any other process gets longer too: an app UI
 /// Automation hasn't spoken to yet can take a few hundred milliseconds to answer, as a freshly started
 /// Notepad did on the test machine, and the review would otherwise fall back to a copy.
@@ -304,7 +311,14 @@ static READ_IN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// still busy with an earlier request, such as the one SuperEditr makes when a window comes to the
 /// front. Any other app's read first waits, for a second at most, for UI Automation to finish an
 /// earlier call, such as an automatic read SuperEditr gave up on, and then gets its usual time.
-fn read_field(fields: &dyn Fields, profile: Profile, image: &str, pid: u32) -> Result<Field, ReadError> {
+fn read_field(
+    fields: &dyn Fields,
+    profile: Profile,
+    image: &str,
+    window: WindowRef,
+    allow_copy: bool,
+) -> Result<Field, ReadError> {
+    let pid = window.pid;
     let first_started = Instant::now();
     // When this read's own time began: at its first call UI Automation took.
     let mut started = first_started;
@@ -342,6 +356,13 @@ fn read_field(fields: &dyn Fields, profile: Profile, image: &str, pid: u32) -> R
             answers += 1;
         }
         let again = match &result {
+            // Chrome can report a selection before its window can be verified. For an automatic
+            // suggestion discard that answer and ask afresh within the same three tries. A
+            // shortcut must still stop on a stale field, never fall through to a guarded copy.
+            Ok(field) if !allow_copy && profile.chromium_browser && field.root_window != Some(window.hwnd) => {
+                trace(format_args!("{image}: automatic read {answers}: {}", window_problem(field)));
+                answers < 3
+            }
             Ok(field) => field.text.is_empty() && browser && answers < 3,
             Err(ReadError::NoText | ReadError::Gone | ReadError::Failed(_)) => true,
             Err(ReadError::Call(CallError::Timeout | CallError::Wedged)) => patience.retry_unanswered,
@@ -570,6 +591,28 @@ mod tests {
         let world = World::new("notepad.exe").with_field(other);
         assert!(matches!(world.capture(true), Err(PlatformError::Stale)));
         assert!(world.keys_sent().is_empty());
+    }
+
+    #[test]
+    fn a_chrome_suggestion_waits_for_a_field_in_the_foreground_window() {
+        for root in [None, Some(300)] {
+            let world = World::new("chrome.exe").with_field(field("Their going")).first_root(root);
+            assert_eq!(world.capture(false).unwrap().source, Source::Uia);
+            assert_eq!(world.reads(), 2);
+            assert!(world.keys_sent().is_empty());
+
+            let mut stale = field("Their going");
+            stale.root_window = root;
+            let world = World::new("chrome.exe").with_field(stale);
+            assert!(matches!(world.capture(false), Err(PlatformError::Stale)));
+            assert_eq!(world.reads(), 3);
+            assert!(world.keys_sent().is_empty());
+
+            let world = World::new("chrome.exe").with_field(field("Their going")).first_root(root);
+            assert!(matches!(world.capture(true), Err(PlatformError::Stale)));
+            assert_eq!(world.reads(), 1);
+            assert!(world.keys_sent().is_empty());
+        }
     }
 
     #[test]

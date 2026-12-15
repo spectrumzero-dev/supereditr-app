@@ -204,8 +204,8 @@ pub struct Field {
     /// Where each stretch of `text` is held: characters of the text of one leaf element, numbered
     /// in order. A proofread applied in place finds the words it changes by them.
     pub runs: Vec<rich::Run>,
-    /// The field's elements hold formatting (a list, a heading, a link, code...) but don't read as
-    /// `text`, so it isn't known where that formatting is: a paste of plain text would lose it.
+    /// The walk stopped early or found formatting that couldn't be matched to `text`.
+    /// Pasting plain text could lose it.
     pub formatting_unread: bool,
 }
 
@@ -456,9 +456,7 @@ pub mod system {
     const ROOT_PARENTS: usize = 40;
     /// The longest document read whole.
     const MAX_TEXT: i32 = 4_000_000;
-    /// How long reading a web field's formatting may take, and how many elements it may visit.
-    /// Past either, the selection is read without its formatting.
-    const FORMATTING_TIME: Duration = Duration::from_millis(400);
+    /// Bound the walk even when a page has a very large tree.
     const FORMATTING_ELEMENTS: usize = 600;
     /// The most matches of the words to fix a search passes before reaching theirs.
     const MAX_SEARCHES: usize = 200;
@@ -655,7 +653,7 @@ pub mod system {
             unsafe { self.automation.CompareElements(a, b) }.is_ok_and(|same| same.as_bool())
         }
 
-        fn read(&mut self, token: u64) -> Result<Field, ReadError> {
+        fn read(&mut self, token: u64, formatting_until: Instant) -> Result<Field, ReadError> {
             let focused = self.focused_element()?;
             let password = self.password(&focused);
             if password {
@@ -688,7 +686,7 @@ pub mod system {
             let (control_type, class, framework, name) = element(&focused);
             // A web field's formatting, which a fix keeps: read only where the selection has text.
             let (read, formatting_unread) = match framework.eq_ignore_ascii_case("Chrome") && !text.is_empty() {
-                true => self.formatting(&pattern, &editor, &range, &String::from_utf16_lossy(&text)),
+                true => self.formatting(&pattern, &editor, &range, &String::from_utf16_lossy(&text), formatting_until),
                 false => (None, false),
             };
             let (rich, runs) = read.map_or((None, Vec::new()), |read| (Some(read.root), read.runs));
@@ -882,23 +880,25 @@ pub mod system {
 
         /// The formatting of `selection`, `selected`, in `editor`'s web field, from the elements
         /// that overlap it: None when they can't all be read in time, or don't read as `selected`,
-        /// and whether they hold formatting all the same.
+        /// and whether a plain paste would risk losing formatting.
         fn formatting(
             &self,
             pattern: &IUIAutomationTextPattern,
             editor: &IUIAutomationElement,
             selection: &IUIAutomationTextRange,
             selected: &str,
+            until: Instant,
         ) -> (Option<supereditr_core::rich::Rich>, bool) {
             let started = Instant::now();
-            let mut budget = Budget { until: started + FORMATTING_TIME, elements: FORMATTING_ELEMENTS };
+            let mut budget = Budget { until, elements: FORMATTING_ELEMENTS };
             let elements = self.walk(pattern, editor, selection, &mut budget);
-            let (read, unread) =
-                elements.as_deref().map_or((None, false), |elements| formatting::read(selected, elements));
+            let (read, unread) = formatting::read_walk(selected, elements.as_deref());
             super::super::trace(format_args!(
                 "formatting: {} in {:?}",
                 match (&elements, &read) {
-                    (None, _) => "not read: the field has too many elements to read in time".to_string(),
+                    (None, _) if Instant::now() >= until => "not read: time limit reached".to_string(),
+                    (None, _) if budget.elements == 0 => "not read: element limit reached".to_string(),
+                    (None, _) => "not read: UI Automation couldn't finish the walk".to_string(),
                     (Some(elements), None) => format!(
                         "not used: {} elements don't read as the selection{}",
                         elements.len(),
@@ -1076,7 +1076,10 @@ pub mod system {
 
     impl Fields for System {
         fn focused(&self, limit: Duration) -> Result<Field, ReadError> {
-            flatten(self.worker.call(limit, |uia, generation| uia.read(generation)))
+            // Leave the last third for the remaining field checks. A browser's three-second
+            // call can spend up to two seconds reaching and reading the selected elements.
+            let formatting_until = Instant::now() + limit * 2 / 3;
+            flatten(self.worker.call(limit, move |uia, generation| uia.read(generation, formatting_until)))
         }
         fn recheck(&self, token: u64, limit: Duration) -> Result<Recheck, ReadError> {
             flatten(self.worker.call(limit, move |uia, _| uia.recheck(token)))

@@ -30,6 +30,18 @@ param([string]$Action, [string]$Root = 'C:\SmokeWin', [string]$User = '', [strin
 $ErrorActionPreference = 'Stop'
 $Task = 'SuperEditrSmoke'
 
+# Task Scheduler once reported a just-started task missing even though the desktop came back.
+# Retry only the status query. Never start the task again on account of a missing answer.
+function Get-SmokeTaskState($name) {
+  for ($attempt = 1; $attempt -le 4; $attempt++) {
+    try { return (Get-ScheduledTask $name -ErrorAction Stop).State }
+    catch {
+      if ($_.CategoryInfo.Category -ne 'ObjectNotFound' -or $attempt -eq 4) { throw }
+      Start-Sleep -Milliseconds 250
+    }
+  }
+}
+
 switch ($Action) {
   'smart-app-control-off' {
     # Only on a machine rolled back afterwards: there's no turning it back on without a reinstall.
@@ -240,7 +252,7 @@ switch ($Action) {
       $p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
       Register-ScheduledTask -TaskName "$Task-Unlock" -Action $a -Principal $p -Force | Out-Null
       Start-ScheduledTask "$Task-Unlock"
-      for ($i = 0; $i -lt 120 -and (Get-ScheduledTask "$Task-Unlock").State -eq 'Running'; $i++) { Start-Sleep -Milliseconds 250 }
+      for ($i = 0; $i -lt 120 -and (Get-SmokeTaskState "$Task-Unlock") -eq 'Running'; $i++) { Start-Sleep -Milliseconds 250 }
       Start-Sleep 1
       $result = (Get-ScheduledTaskInfo "$Task-Unlock").LastTaskResult
       Unregister-ScheduledTask "$Task-Unlock" -Confirm:$false

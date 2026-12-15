@@ -1359,7 +1359,7 @@ mod tests {
     fn a_proofread_of_edges_formatted_document_with_an_empty_paragraph_is_applied_in_place() {
         let (selected, elements) = edge_steps_document();
         let world = World::new("msedge.exe")
-            .with_field(web_field_reading(selected, &elements))
+            .with_field(web_field_reading(selected, Some(&elements)))
             .with_private_clipboard_format(PRIVATE, b"QuillPoint private data");
         let capture = world.capture(true).unwrap();
         let fixed = selected
@@ -1381,7 +1381,12 @@ mod tests {
         let (selected, elements) = edge_steps_document();
         // The elements hold one more item than the selected text: where each list is isn't known.
         let text = selected.replace("\n• Plums", "");
-        let world = World::new("msedge.exe").with_field(web_field_reading(&text, &elements));
+        assert_formatting_protected(&text, Some(&elements));
+        assert_formatting_protected(selected, None);
+    }
+
+    fn assert_formatting_protected(text: &str, elements: Option<&[super::super::formatting::Element]>) {
+        let world = World::new("msedge.exe").with_field(web_field_reading(text, elements));
         let capture = world.capture(true).unwrap();
         let outcome = world.proofread(&capture, &text.replace("Secend", "Second"));
         assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::FormattingUnread)), "{outcome:?}");

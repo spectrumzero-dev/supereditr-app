@@ -86,6 +86,30 @@ foreach ($file in Get-ChildItem $here -Filter *.ps1) {
   $tree = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
   Is "$($file.Name) parses" ($errors -join '; ') ''
   Is "$($file.Name) is ASCII" ([regex]::Match([IO.File]::ReadAllText($file.FullName), '[^\x00-\x7f]').Value) ''
+  if ($file.Name -eq 'admin.ps1') {
+    # Load only the status reader. No task is registered or run by this test.
+    $reader = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-SmokeTaskState' }, $true)
+    . ([scriptblock]::Create($reader.Extent.Text))
+    function Get-ScheduledTask($name) {
+      $script:Asked++
+      if ($name -eq 'denied') { Write-Error 'access denied' -Category PermissionDenied -ErrorAction Stop }
+      if ($script:Asked -le $script:Misses) { Write-Error 'missing task' -Category ObjectNotFound -ErrorAction Stop }
+      @{ State = 'Running' }
+    }
+    $script:Asked = 0
+    $script:Misses = 1
+    Is 'a missing first status does not mean the task stopped' (Get-SmokeTaskState 'test') 'Running'
+    Is 'the reader asked again' $script:Asked 2
+    $script:Asked = 0
+    $script:Misses = 100
+    $failure = try { Get-SmokeTaskState 'test' } catch { $_.CategoryInfo.Category }
+    Is 'a task still missing fails the read' $failure 'ObjectNotFound'
+    Is 'the reader stops after four asks' $script:Asked 4
+    $script:Asked = 0
+    $failure = try { Get-SmokeTaskState 'denied' } catch { $_.CategoryInfo.Category }
+    Is 'other status errors are reported immediately' $failure 'PermissionDenied'
+    Is 'no retry after access denied' $script:Asked 1
+  }
   if ($file.Name -ne 'driver.ps1') { continue }
   # A loop that sleeps is a wait of its own, with a time limit a slow machine can miss. Pacing
   # the retry of a notification or a browser's answers isn't one; those functions are named here.

@@ -311,6 +311,35 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
+# The antivirus's record ----------------------------------------------------------------------
+
+# What the antivirus found, read before the rollback, which takes its record along. It has a time
+# limit well inside the lock's, and comes after any results are saved, so a scan that hangs costs neither.
+# The reader runs as a process group of its own (set -m), so ending it ends its ssh too, and writes
+# straight to the file, so what it had read by then is kept.
+SCAN_LIMIT="${SMOKE_WIN_SCAN_LIMIT:-300}"
+save_antivirus() {
+  local reader ticks=0 raw="$OUT/antivirus.raw" missed=""
+  keep_lock
+  set -m
+  retry_ssh ssh "${SSH_OPTS[@]}" "$VM" "powershell -NoProfile -ExecutionPolicy Bypass -File $REMOTE\\admin.ps1 detections $REMOTE $USER_NAME" > "$raw" 2>&1 < /dev/null &
+  reader=$!
+  set +m
+  while kill -0 "$reader" 2> /dev/null; do
+    if ((ticks++ >= SCAN_LIMIT * 5)); then
+      kill -- "-$reader" 2> /dev/null
+      missed=": no answer in $SCAN_LIMIT s"
+      break
+    fi
+    command sleep 0.2
+  done
+  if wait "$reader" 2> /dev/null; then missed=""; else missed="Couldn't read all that Windows' antivirus found$missed"; fi
+  { tr -d '\r' < "$raw"; [[ -z "$missed" ]] || printf '%s\n' "$missed"; } > "$OUT/antivirus.txt"
+  rm -f "$raw"
+  say "$(cat "$OUT/antivirus.txt")"
+  keep_lock
+}
+
 # Run -------------------------------------------------------------------------------------------
 
 # A stopped machine can't be asked for its lock. A rollback would start it anyway.
@@ -330,7 +359,8 @@ copy_to "$ROOT/tests/ui/windows/"{driver.ps1,admin.ps1,helpers.ps1,waits.ps1,des
 if [[ "$PREPARE" == 1 ]]; then
   SAC_OFF=1 ONLY=warm-up
 else
-  copy_to "$INSTALLER" "$VM:C:/SmokeWin/setup.exe" || { say "Couldn't copy the installer"; exit 1; }
+  # The antivirus can refuse the installer as it is written.
+  copy_to "$INSTALLER" "$VM:C:/SmokeWin/setup.exe" || { say "Couldn't copy the installer"; save_antivirus; exit 1; }
 fi
 # admin_ok ACTION...: runs a step that needs an administrator and says what it printed. If the step
 # failed, the run ends there, so no test runs on a machine left half prepared.
@@ -433,33 +463,7 @@ for f in results.tsv summary.txt capture.log timings.tsv; do [[ -f "$OUT/vm/$f" 
 [[ -d "$OUT/vm/shots" ]] && find "$OUT/vm/shots" -type f -exec mv {} "$OUT/shots/" \;
 rm -rf "$OUT/vm"
 
-# What the antivirus found, read before the rollback, which takes its record along. It comes after the
-# results are saved and has a time limit well inside the lock's, so a scan that hangs costs neither.
-# The reader runs as a process group of its own (set -m), so ending it ends its ssh too, and writes
-# straight to the file, so what it had read by then is kept.
-SCAN_LIMIT="${SMOKE_WIN_SCAN_LIMIT:-300}"
-save_antivirus() {
-  local reader ticks=0 raw="$OUT/antivirus.raw" missed=""
-  set -m
-  retry_ssh ssh "${SSH_OPTS[@]}" "$VM" "powershell -NoProfile -ExecutionPolicy Bypass -File $REMOTE\\admin.ps1 detections $REMOTE $USER_NAME" > "$raw" 2>&1 < /dev/null &
-  reader=$!
-  set +m
-  while kill -0 "$reader" 2> /dev/null; do
-    if ((ticks++ >= SCAN_LIMIT * 5)); then
-      kill -- "-$reader" 2> /dev/null
-      missed=": no answer in $SCAN_LIMIT s"
-      break
-    fi
-    command sleep 0.2
-  done
-  if wait "$reader" 2> /dev/null; then missed=""; else missed="Couldn't read all that Windows' antivirus found$missed"; fi
-  { tr -d '\r' < "$raw"; [[ -z "$missed" ]] || printf '%s\n' "$missed"; } > "$OUT/antivirus.txt"
-  rm -f "$raw"
-}
-keep_lock
 save_antivirus
-say "$(cat "$OUT/antivirus.txt")"
-keep_lock
 vm "Remove-Item -Recurse -Force $REMOTE -ErrorAction SilentlyContinue" > /dev/null
 
 [[ -f "$OUT/summary.txt" ]] && cat "$OUT/summary.txt"

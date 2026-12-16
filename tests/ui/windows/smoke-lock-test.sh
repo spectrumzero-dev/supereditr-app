@@ -24,6 +24,7 @@ EOF
 cat > "$TMP/bin/scp" << 'EOF'
 #!/usr/bin/env bash
 dest="${*: -1}"
+[[ "$dest" == */setup.exe && -n "${FAKE_UPLOAD_FAIL:-}" ]] && exit 1
 if [[ "$dest" == */vm ]]; then
   mkdir -p "$dest"
   printf 'case\tPASS\tcheck\t0\t\n' > "$dest/results.tsv"
@@ -218,6 +219,13 @@ contains "and says the scan didn't end" "$said" "no answer in 1 s"
 check "and rolls back" "$events" "rollback clean; tests; rollback clean"
 check "and leaves no lock" "$(lock_left)" ""
 check "and no connection open" "$(kill -0 "$(<"$F/hanging")" 2> /dev/null && echo open)" ""
+
+# The antivirus refuses the installer as it is copied: the run fails, with what the antivirus found.
+smoke upload-refused FAKE_UPLOAD_FAIL=1 -- --from-snapshot clean
+check "a run that can't copy the installer fails" "$rc" 1
+check "and saves what the antivirus found" "$(cat "$F/out/antivirus.txt")" "Threat Name: QuillPoint.Test"
+check "and runs no tests, and rolls back" "$events" "rollback clean; rollback clean"
+check "and leaves no lock" "$(lock_left)" ""
 
 # A snapshot without memory: the machine starts after the rollback and doesn't answer for a while.
 # That is no other run: the run waits for it and goes on, without rolling back again.

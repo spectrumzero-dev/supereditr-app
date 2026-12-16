@@ -1,5 +1,6 @@
 //! Minimal incremental parsers for server-sent events and newline-delimited JSON.
-//! Both accept arbitrary chunk boundaries, including splits inside UTF-8 sequences.
+//! Both accept arbitrary chunk boundaries, including splits inside UTF-8 sequences. An event stream's
+//! lines may end in LF, CRLF or CR, mixed in one stream, as the WHATWG HTML standard allows.
 
 // The provider fixtures in tests/providers/http.rs have SSE events up to 124 bytes.
 // A synthetic 75,599-byte multilingual revision sent as one Gemini event takes 77,478 bytes.
@@ -35,7 +36,7 @@ impl Default for SseParser {
 }
 
 impl SseParser {
-    /// Sets the raw byte budget per event, excluding its terminating blank line.
+    /// Sets the byte budget per event, excluding its terminating blank line. A CRLF counts as one byte.
     pub fn with_limit(limit: usize) -> Self {
         Self(Framer::new(Format::Sse, limit))
     }
@@ -49,7 +50,8 @@ impl SseParser {
 fn parse_event(text: &str) -> Option<SseEvent> {
     let mut event = None;
     let mut data: Vec<&str> = Vec::new();
-    for line in text.lines() {
+    // A stream may open with a byte-order mark, which isn't part of its first line.
+    for line in text.strip_prefix('\u{FEFF}').unwrap_or(text).lines() {
         if let Some(rest) = line.strip_prefix("data:") {
             data.push(rest.strip_prefix(' ').unwrap_or(rest));
         } else if let Some(rest) = line.strip_prefix("event:") {
@@ -102,12 +104,10 @@ impl Format {
     // The complete separator length and the longest partial separator ending at this byte.
     fn boundary(self, buffer: &[u8], byte: u8) -> (usize, usize) {
         match (self, byte) {
-            (Self::Sse, b'\n') if buffer.ends_with(b"\r\n\r") => (4, 0),
+            // `push` has made every SSE line ending an LF.
             (Self::Sse, b'\n') if buffer.ends_with(b"\n") => (2, 0),
-            (Self::Sse, b'\n') if buffer.ends_with(b"\r") => (0, 2),
             (Self::Sse, b'\n') => (0, 1),
-            (Self::Sse, b'\r') if buffer.ends_with(b"\r\n") => (0, 3),
-            (Self::Sse | Self::Line, b'\r') => (0, 1),
+            (Self::Line, b'\r') => (0, 1),
             (Self::Line, b'\n') if buffer.ends_with(b"\r") => (2, 0),
             (Self::Line, b'\n') => (1, 0),
             _ => (0, 0),
@@ -127,11 +127,14 @@ struct Framer {
     format: Format,
     limit: usize,
     failed: bool,
+    /// The last SSE byte was a CR, already taken as a line ending: an LF right after it is the rest of
+    /// the same one, even in the next chunk.
+    after_cr: bool,
 }
 
 impl Framer {
     fn new(format: Format, limit: usize) -> Self {
-        Self { buffer: Vec::new(), format, limit, failed: false }
+        Self { buffer: Vec::new(), format, limit, failed: false, after_cr: false }
     }
 
     fn push<'a, T>(
@@ -144,8 +147,19 @@ impl Framer {
             if self.failed {
                 return None;
             }
-            for byte in bytes.by_ref() {
-                // Look only at the new byte and at most three saved suffix bytes.
+            for mut byte in bytes.by_ref() {
+                if matches!(self.format, Format::Sse) {
+                    let rest_of_crlf = byte == b'\n' && self.after_cr;
+                    self.after_cr = byte == b'\r';
+                    if self.after_cr {
+                        byte = b'\n';
+                    }
+                    // Blank lines between events hold nothing.
+                    if rest_of_crlf || (byte == b'\n' && self.buffer.is_empty()) {
+                        continue;
+                    }
+                }
+                // Look only at the new byte and the last saved one.
                 let (separator, pending) = self.format.boundary(&self.buffer, byte);
                 let frame_len = self.buffer.len() + 1 - separator - pending;
                 if frame_len > self.limit {
@@ -192,6 +206,26 @@ mod tests {
         let events: Vec<_> =
             parser.push(b": keepalive\r\n\r\ndata: a\r\ndata: b\r\n\r\n").map(Result::unwrap).collect();
         assert_eq!(events, vec![SseEvent { event: None, data: "a\nb".into() }]);
+    }
+
+    #[test]
+    fn sse_accepts_mixed_line_endings_and_a_byte_order_mark_across_every_split() {
+        for body in [
+            "data: a\n\r\ndata: b\n\n",
+            "data: a\r\n\ndata: b\r\n\r\n",
+            "data: a\r\rdata: b\r\r",
+            "data: a\r\n\rdata: b\n\r",
+            "\u{FEFF}data: a\n\n\n\ndata: b\n\n",
+        ] {
+            for split in 0..=body.len() {
+                let mut parser = SseParser::default();
+                let (first, last) = body.as_bytes().split_at(split);
+                let mut events: Vec<_> = parser.push(first).map(Result::unwrap).collect();
+                events.extend(parser.push(last).map(Result::unwrap));
+                let data: Vec<_> = events.iter().map(|event| event.data.as_str()).collect();
+                assert_eq!(data, ["a", "b"], "{body:?} split at {split}");
+            }
+        }
     }
 
     #[test]

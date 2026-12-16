@@ -59,15 +59,23 @@ export function keySymbols(accelerator: string, mac = isMac()): string {
     const key = first.split("+").pop() ?? "";
     return `${keySymbols(first, mac)} ${key.toUpperCase()}`;
   }
+  return symbols(accelerator, mac).join("");
+}
+
+/** How modifiers and named keys read. Off macOS a modifier carries the "+" that follows it. */
+function partSymbols(mac: boolean): Record<string, string> {
   // The key with the Windows logo is Super on Linux.
   const logo = isWindows() ? "Win+" : "Super+";
   const map: Record<string, string> = mac
     ? { control: "⌃", ctrl: "⌃", alt: "⌥", option: "⌥", shift: "⇧", command: "⌘", cmd: "⌘", cmdorctrl: "⌘", super: "⌘", enter: "↩", escape: "⎋", space: "Space", tab: "⇥" }
     : { control: "Ctrl+", ctrl: "Ctrl+", alt: "Alt+", shift: "Shift+", command: logo, super: logo, cmdorctrl: "Ctrl+", enter: "Enter", escape: "Esc", space: "Space", tab: "Tab" };
-  return accelerator
-    .split("+")
-    .map((part) => map[part.toLowerCase()] ?? keyLabel(part) ?? part.toUpperCase())
-    .join("");
+  return map;
+}
+
+/** Each part of one accelerator ("Control+Alt+E") as it reads: "⌃", "⌥", "E", or off macOS "Ctrl+", "Alt+", "E". */
+function symbols(accelerator: string, mac: boolean): string[] {
+  const map = partSymbols(mac);
+  return accelerator.split("+").map((part) => map[part.toLowerCase()] ?? keyLabel(part) ?? part.toUpperCase());
 }
 
 /** Keycaps for an accelerator: each modifier and the key on its own cap; a double press
@@ -75,8 +83,7 @@ export function keySymbols(accelerator: string, mac = isMac()): string {
 export function keycaps(accelerator: string, mac = isMac()): string[] {
   const [first, second] = accelerator.trim().split(/\s+/);
   if (!first) return [];
-  const parts = mac
-    ? (keySymbols(first, mac).match(/[⌃⌥⇧⌘]|[^⌃⌥⇧⌘]+/g) ?? [])
-    : keySymbols(first, mac).split("+").filter(Boolean);
+  // A key the layout labels "+" stays: only a modifier's joining "+" is dropped.
+  const parts = symbols(first, mac).map((part) => (part.length > 1 && part.endsWith("+") ? part.slice(0, -1) : part));
   return second ? [...parts, parts.at(-1) ?? ""] : parts;
 }

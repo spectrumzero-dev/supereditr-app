@@ -25,7 +25,11 @@ pub struct Rule {
     pub name: &'static str,
     /// A regular expression in Rust's `regex` syntax, which runs in time linear in the text, so no
     /// selection can make the check slow. Named patterns start at the token and pass the whole
-    /// match to `accept`. Heuristics pass capture group 1 when present, or the whole match.
+    /// match to `accept`. Heuristics pass capture group 1 when present, or the whole match. A group
+    /// named `window` is text after a label that may hold another label, so when `accept` refuses it
+    /// the search goes on from the window's start.
+    /// Word boundaries are `(?-u:\b)`, which counts only ASCII letters as part of a word: a plain
+    /// `\b` finds no boundary between Japanese, Chinese or accented text and a key right beside it.
     pub pattern: &'static str,
     /// A second look at the match, for formats that the pattern alone would confuse with ordinary
     /// text.
@@ -50,37 +54,37 @@ const NAMED_RULES: &[Rule] = &[
     },
     Rule {
         name: "an age secret key",
-        pattern: r"\bAGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}\b",
+        pattern: r"(?-u:\b)AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}(?-u:\b)",
         accept: not_an_example,
         source: "age specification (C2SP age.md): X25519 identity, Bech32 uppercase",
     },
     Rule {
         name: "a GitHub token",
-        pattern: r"\bgh[pousr]_[A-Za-z0-9]{36}\b",
+        pattern: r"(?-u:\b)gh[pousr]_[A-Za-z0-9]{36}(?-u:\b)",
         accept: not_an_example,
         source: "GitHub Docs: About authentication to GitHub, GitHub's token formats",
     },
     Rule {
         name: "a GitHub token",
-        pattern: r"\bgithub_pat_[A-Za-z0-9_]{40,}",
+        pattern: r"(?-u:\b)github_pat_[A-Za-z0-9_]{40,}",
         accept: not_an_example,
         source: "GitHub Docs: Managing your personal access tokens (fine-grained)",
     },
     Rule {
         name: "a GitLab token",
-        pattern: r"\bglpat-[A-Za-z0-9_-]{20,}",
+        pattern: r"(?-u:\b)glpat-[A-Za-z0-9_-]{20,}",
         accept: not_an_example,
         source: "GitLab Docs: Personal access tokens, token prefixes",
     },
     Rule {
         name: "an AWS access key",
-        pattern: r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b",
+        pattern: r"(?-u:\b)(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}(?-u:\b)",
         accept: not_an_example,
         source: "AWS IAM User Guide: IAM identifiers, unique ID prefixes",
     },
     Rule {
         name: "a Slack token",
-        pattern: r"\bxox[abeoprs]-[A-Za-z0-9-]{10,}",
+        pattern: r"(?-u:\b)xox[abeoprs]-[A-Za-z0-9-]{10,}",
         accept: not_an_example,
         source: "Slack API: Token types",
     },
@@ -92,70 +96,70 @@ const NAMED_RULES: &[Rule] = &[
     },
     Rule {
         name: "a Stripe key",
-        pattern: r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{20,}",
+        pattern: r"(?-u:\b)[rs]k_(?:live|test)_[A-Za-z0-9]{20,}",
         accept: not_an_example,
         source: "Stripe Docs: API keys",
     },
     Rule {
         name: "an Anthropic API key",
-        pattern: r"\bsk-ant-[A-Za-z0-9_-]{32,}",
+        pattern: r"(?-u:\b)sk-ant-[A-Za-z0-9_-]{32,}",
         accept: not_an_example,
         source: "Anthropic API docs: Authentication (keys start with sk-ant-)",
     },
     Rule {
         name: "an OpenAI API key",
-        pattern: r"\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{32,}",
+        pattern: r"(?-u:\b)sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{32,}",
         accept: not_an_example,
         source: "OpenAI API reference: Authentication (project and service-account keys)",
     },
     Rule {
         name: "an OpenAI API key",
         // The original format: no hyphens after the prefix, so `sk-learn-…` words don't match.
-        pattern: r"\bsk-[A-Za-z0-9]{48}\b",
+        pattern: r"(?-u:\b)sk-[A-Za-z0-9]{48}(?-u:\b)",
         accept: not_an_example,
         source: "OpenAI API reference: Authentication (user keys)",
     },
     Rule {
         name: "a Google API key",
-        pattern: r"\bAIza[0-9A-Za-z_-]{35}",
+        pattern: r"(?-u:\b)AIza[0-9A-Za-z_-]{35}",
         accept: not_an_example,
         source: "Google Cloud Docs: Manage API keys",
     },
     Rule {
         name: "a Hugging Face token",
-        pattern: r"\bhf_[A-Za-z0-9]{34,}",
+        pattern: r"(?-u:\b)hf_[A-Za-z0-9]{34,}",
         accept: not_an_example,
         source: "Hugging Face Hub docs: User access tokens",
     },
     Rule {
         name: "an npm token",
-        pattern: r"\bnpm_[A-Za-z0-9]{36}\b",
+        pattern: r"(?-u:\b)npm_[A-Za-z0-9]{36}(?-u:\b)",
         accept: not_an_example,
         source: "npm Docs: About access tokens",
     },
     Rule {
         name: "a PyPI token",
         // Every PyPI token is a macaroon whose first bytes encode "pypi.org".
-        pattern: r"\bpypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}",
+        pattern: r"(?-u:\b)pypi-AgEIcHlwaS5vcmc[A-Za-z0-9_-]{50,}",
         accept: not_an_example,
         source: "PyPI help: API tokens",
     },
     Rule {
         name: "a DigitalOcean token",
-        pattern: r"\bdo[opr]_v1_[a-f0-9]{64}\b",
+        pattern: r"(?-u:\b)do[opr]_v1_[a-f0-9]{64}(?-u:\b)",
         accept: not_an_example,
         source: "DigitalOcean Docs: Personal access tokens (dop_v1_, doo_v1_, dor_v1_)",
     },
     Rule {
         name: "a SendGrid key",
-        pattern: r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}",
+        pattern: r"(?-u:\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}",
         accept: not_an_example,
         source: "Twilio SendGrid Docs: API keys",
     },
     Rule {
         name: "a signed access token (JWT)",
         // A JSON header and payload both start `{"`, which is `eyJ` in base64url.
-        pattern: r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
+        pattern: r"(?-u:\b)eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}",
         accept: not_an_example,
         source: "RFC 7519 (JWT) and RFC 7515 (JWS compact serialization)",
     },
@@ -182,16 +186,16 @@ const HEURISTIC_RULES: &[Rule] = &[
     // A password inside a link: `postgres://app:hunter2@db.internal/prod`.
     Rule {
         name: "a password in a link",
-        pattern: r"\b[a-z][a-z0-9+.-]*://[^\s:/?#@]+:([^\s/?#@]+)@",
+        pattern: r"(?-u:\b)[a-z][a-z0-9+.-]*://[^\s:/?#@]+:([^\s/?#@]+)@",
         accept: link_password,
         source: "RFC 3986 §3.2.1 (user information in a URI)",
     },
     // A random-looking string a few words after "token", "secret", "API key" and the like: "my
     // token is …". Finish any word reached within the search window, so a candidate isn't tested
-    // using only a prefix.
+    // using only a prefix; the limit keeps many labels in one long word from each reading all of it.
     Rule {
         name: "a key or token",
-        pattern: r"(?i)\b(?:(?:api|access|secret|private)[ _-]?key|password|passphrase|secret|token)s?\b([^\r\n]{1,60}\S*)",
+        pattern: r"(?i)(?-u:\b)(?:(?:api|access|secret|private)[ _-]?key|password|passphrase|secret|token)s?(?-u:\b)(?<window>[^\r\n]{1,60}(?-u:[!-~]){0,128})",
         accept: has_random_string,
         source: "credentials shared in messages and notes",
     },
@@ -199,7 +203,7 @@ const HEURISTIC_RULES: &[Rule] = &[
     // the label immediately before the break.
     Rule {
         name: "a key or token",
-        pattern: r"(?i)\b(?:(?:api|access|secret|private)[ _-]?key|password|passphrase|secret|token)s?\b(?:[ \t]+(?:is|was))?[ \t]*[:=]?[ \t]*\r?\n[ \t]*(\S+)",
+        pattern: r"(?i)(?-u:\b)(?:(?:api|access|secret|private)[ _-]?key|password|passphrase|secret|token)s?(?-u:\b)(?:[ \t]+(?:is|was))?[ \t]*[:=]?[ \t]*\r?\n[ \t]*(?<window>\S+)",
         accept: has_random_string,
         source: "credentials shared in messages and notes",
     },
@@ -255,11 +259,15 @@ fn first_match(text: &str) -> Option<(usize, usize)> {
                     .find(|found| (rule.accept)(found.as_str()))
                     .map(|found| (found.start(), index));
             }
-            regex
-                .captures_iter(text)
-                .find(|found| (rule.accept)(found.get(1).or(found.get(0)).map_or("", |m| m.as_str())))
-                .and_then(|found| found.get(0))
-                .map(|whole| (whole.start(), index))
+            let mut from = 0;
+            while let Some(found) = regex.captures_at(text, from) {
+                let whole = found.get(0)?;
+                if (rule.accept)(found.get(1).unwrap_or(whole).as_str()) {
+                    return Some((whole.start(), index));
+                }
+                from = found.name("window").map_or(whole.end(), |window| window.start());
+            }
+            None
         })
         .min_by_key(|&(start, index)| (line(start), index))
 }

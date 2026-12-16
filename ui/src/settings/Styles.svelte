@@ -56,6 +56,14 @@
     onchange();
   }
 
+  /** Saves a shortcut for the style it was recorded for: another may be selected by now. */
+  function setShortcut(value: string, slot: string) {
+    const recordedFor = config.presets.find((p) => `preset:${p.id}` === slot);
+    if (!recordedFor) return;
+    recordedFor.shortcut = value || null;
+    onchange();
+  }
+
   /** Any style can be deleted except the last one; Reset to default brings built-ins back. */
   function removePreset(id: string) {
     if (config.presets.length <= 1) return;
@@ -155,7 +163,7 @@
             <span class="label" id="style-shortcut-label">Shortcut</span>
             <span class="hint" id="style-shortcut-hint">Runs this style on the selection from any app.</span>
           </span>
-          <ShortcutInput slot={`preset:${preset.id}`} labelledby="style-shortcut-label" describedby="style-shortcut-hint" value={preset.shortcut ?? ""} onchange={(v) => { preset.shortcut = v || null; onchange(); }} placeholder="None" />
+          <ShortcutInput slot={`preset:${preset.id}`} labelledby="style-shortcut-label" describedby="style-shortcut-hint" value={preset.shortcut ?? ""} onchange={setShortcut} placeholder="None" />
         </div>
         <div class="line">
           <span class="actions">

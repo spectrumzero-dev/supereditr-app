@@ -101,6 +101,37 @@ describe("the review panel", () => {
     expect(screen.getByText("1 change")).toBeTruthy();
   });
 
+  it("keeps a change rejected while the answer was arriving rejected once it's in", async () => {
+    const partly: DiffView = { ...fixes, pending: " at QuillPoint." };
+    await openReview();
+    await engine("proofread", 0, { type: "partial", view: partly, firstTokenMs: 300, source: "claude-haiku-5-5" });
+    await fireEvent.click(screen.getByRole("button", { name: /Brynlee/ }));
+    // The finished answer numbers its changes afresh: the same change is now the second.
+    // A retry starts again with a preview that hasn't reached it yet.
+    await engine("proofread", 0, { type: "partial", view: { segments: [], pending: session.text, changeCount: 0 }, firstTokenMs: 300, source: "claude-haiku-5-5" });
+    const whole: DiffView = {
+      segments: [
+        { type: "change", id: 0, old: "Rhyan", new: "Rhyan,", kind: "punctuation", oldStart: 0 },
+        { type: "equal", text: " met " },
+        { type: "change", id: 1, old: "brynlee", new: "Brynlee", kind: "capitalization", oldStart: 10 },
+        { type: "equal", text: " at QuillPoint." },
+      ],
+      pending: "",
+      changeCount: 2,
+    };
+    // Nothing can be replaced until the text as chosen has been checked for protected words.
+    let checked!: (changed: string[]) => void;
+    vi.mocked(ipc.checkProtectedTokens).mockReturnValueOnce(new Promise((resolve) => (checked = resolve)));
+    await engine("proofread", 0, done(whole));
+    expect(replaceKey()).toBeNull();
+    await fireEvent.keyDown(window, { key: "Enter" });
+    expect(ipc.apply).not.toHaveBeenCalled();
+    checked([]);
+    await vi.waitFor(() => expect(replaceKey()).not.toBeNull());
+    await fireEvent.click(replaceKey()!);
+    expect(vi.mocked(ipc.apply).mock.calls[0]).toEqual([7, "Rhyan, met brynlee at QuillPoint.", false]);
+  });
+
   it("shows a refusal without offering to apply or copy the selection", async () => {
     await openReview();
     const message = "This text has what looks like a GitHub token, so SuperEditr didn’t check it or send it anywhere.";
@@ -239,5 +270,28 @@ describe("the review panel", () => {
     expect(ipc.checkProtectedTokens).toHaveBeenLastCalledWith(session.id, "Send 120 notes.");
     expect(screen.getByText(/this version changes 12, 120/)).toBeTruthy();
     expect(replaceKey()).not.toBeNull();
+  });
+
+  it("replaces and copies nothing until the text as chosen has been checked", async () => {
+    await openReview();
+    await engine("proofread", 0, done(fixes));
+    await fireEvent.keyDown(window, { key: "ArrowRight" });
+
+    let checked!: (changed: string[]) => void;
+    vi.mocked(ipc.checkProtectedTokens).mockReturnValueOnce(new Promise((resolve) => (checked = resolve)));
+    await fireEvent.keyDown(window, { key: " " });
+    await fireEvent.keyDown(window, { key: "Enter" });
+    await fireEvent.keyDown(window, { key: "c", metaKey: true });
+    expect(ipc.apply).not.toHaveBeenCalled();
+    expect(ipc.copy).not.toHaveBeenCalled();
+    checked([]);
+    await vi.waitFor(() => expect(replaceKey()).not.toBeNull());
+
+    // A check that fails leaves the text unusable and says what to do.
+    vi.mocked(ipc.checkProtectedTokens).mockRejectedValueOnce(new Error("no answer"));
+    await fireEvent.keyDown(window, { key: " " });
+    await vi.waitFor(() => expect(screen.getByText(/Press R to try again/)).toBeTruthy());
+    await fireEvent.keyDown(window, { key: "Enter" });
+    expect(ipc.apply).not.toHaveBeenCalled();
   });
 });

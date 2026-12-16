@@ -16,6 +16,8 @@ export interface Review {
   timing: string;
   error: string;
   changedTokens: string[];
+  /** `changedTokens` is being asked for again, for the text as now chosen, or couldn't be read. */
+  checking: boolean;
   /** The author's own terms a rewrite would have dropped; those changes start out rejected. */
   keptTerms: KeptTerm[];
   /** Why Apple Intelligence stood in for the chosen AI. */
@@ -54,8 +56,21 @@ export function isCurrentRun(current: RunKey | null, event: RunKey): boolean {
   return current !== null && event.id === current.id && event.presetId === current.presetId && event.run === current.run;
 }
 
+type Change = ReturnType<typeof changes>[number];
+
+/** Whether two results make the same change. Each result numbers its changes from 0, so it's the same
+ *  one when it replaces the same words at the same place with the same words. */
+export function sameChange(a: Change, b: Change): boolean {
+  return a.oldStart === b.oldStart && a.old === b.old && a.new === b.new;
+}
+
+/** The changes of `view` the author has turned down in this run, by their numbers in it. */
+export function carryRejected(turnedDown: readonly Change[], view: DiffView | null): Set<number> {
+  return new Set(changes(view).filter((c) => turnedDown.some((t) => sameChange(t, c))).map((c) => c.id));
+}
+
 export function emptyReview(): Review {
-  return { view: null, localView: null, complete: false, phase: "idle", source: "", timing: "", error: "", changedTokens: [], keptTerms: [], backupFor: "", learnable: [], remembered: false };
+  return { view: null, localView: null, complete: false, phase: "idle", source: "", timing: "", error: "", changedTokens: [], checking: false, keptTerms: [], backupFor: "", learnable: [], remembered: false };
 }
 
 /** `remembered`: the event is an earlier review's result, shown again, so it has no timing of its own. */
@@ -123,7 +138,7 @@ export function keptWording(review: Review, rejected: ReadonlySet<number>): stri
 }
 
 export function canUse(review: Review): boolean {
-  return review.complete && review.view !== null;
+  return review.complete && !review.checking && review.view !== null;
 }
 
 /** What the footer shows where the replace key goes. */
@@ -135,7 +150,7 @@ export type FooterAction = "working" | "replace" | "copy" | "none";
  * no result to use, there is no key to show.
  */
 export function footerAction(review: Review, canApply: boolean): FooterAction {
-  if (review.phase === "idle" || review.phase === "local" || review.phase === "streaming") return "working";
+  if (review.phase === "idle" || review.phase === "local" || review.phase === "streaming" || review.checking) return "working";
   if (!canUse(review) || changes(review.view).length === 0) return "none";
   return canApply ? "replace" : "copy";
 }

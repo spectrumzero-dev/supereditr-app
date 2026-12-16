@@ -107,7 +107,9 @@ fn without_flag(text: &str) -> Without {
         if line.starts_with(MARK) && next_is_flag {
             found = true;
             created |= line.contains(CREATED.trim());
-            if line.contains(JOINED.trim()) && kept.ends_with('\n') {
+            // A line added after SuperEditr's still needs the break before it.
+            let last = i + 2 == lines.len();
+            if last && line.contains(JOINED.trim()) && kept.ends_with('\n') {
                 kept.pop();
             }
             i += 2;
@@ -197,6 +199,11 @@ pub fn remove_flags(config: &Path) -> std::io::Result<Vec<String>> {
                 write_whole(&path, &text)?;
                 done.push(format!("Removed SuperEditr’s {FLAG} lines from {}", tilde(&path)));
             }
+            // A link is the user's, whoever made the file: it stays, and so does the file, empty.
+            Without::Delete if path.is_symlink() => {
+                write_whole(&path, "")?;
+                done.push(format!("Removed SuperEditr’s {FLAG} lines from {}", tilde(&path)));
+            }
             Without::Delete => {
                 std::fs::remove_file(&path)?;
                 done.push(format!("Deleted {}, which SuperEditr created", tilde(&path)));
@@ -211,14 +218,36 @@ pub fn remove_flags(config: &Path) -> std::io::Result<Vec<String>> {
     Ok(done)
 }
 
-/// Writes a file in one step, keeping its permissions, so a crash can't leave half of it.
+/// Writes a file in one step, keeping its permissions, so a crash can't leave half of it. A link,
+/// such as one a dotfile manager made, stays a link: the file it points to is the one written,
+/// or created when the link points to nothing.
 fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let path = &link_target(path)?;
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
     let tmp = path.with_extension("conf.supereditr-tmp");
     std::fs::write(&tmp, text)?;
     if let Ok(meta) = std::fs::metadata(path) {
         std::fs::set_permissions(&tmp, meta.permissions())?;
     }
     std::fs::rename(tmp, path)
+}
+
+/// The path `path` leads to through any links, whether or not a file is there.
+fn link_target(path: &Path) -> std::io::Result<PathBuf> {
+    /// As many links as Linux itself follows.
+    const MOST_LINKS: usize = 40;
+    let mut path = path.to_path_buf();
+    for _ in 0..MOST_LINKS {
+        if !path.is_symlink() {
+            return Ok(path);
+        }
+        // A relative link counts from its own folder; joining an absolute one replaces the path.
+        let target = std::fs::read_link(&path)?;
+        path = path.parent().unwrap_or(Path::new("")).join(target);
+    }
+    Err(std::io::Error::other(format!("{} is a link that leads back to itself", tilde(&path))))
 }
 
 /// Removes the autostart entry. Returns what it did.
@@ -539,6 +568,41 @@ mod tests {
         let added = with_flag(Some(theirs)).unwrap();
         assert_eq!(without_flag(&added), Without::Text(theirs.into()));
         assert_eq!(with_flag(Some("")).map(|text| without_flag(&text)), Some(Without::Text(String::new())));
+    }
+
+    #[test]
+    fn a_line_added_after_supereditrs_isnt_joined_to_the_one_before() {
+        let added = with_flag(Some("--ozone-platform=wayland")).unwrap();
+        assert_eq!(
+            without_flag(&format!("{added}--enable-foo\n")),
+            Without::Text("--ozone-platform=wayland\n--enable-foo\n".into())
+        );
+    }
+
+    #[test]
+    fn a_linked_flag_file_stays_a_link() {
+        let config = folder("linked");
+        let real = config.join("dotfiles-chromium.conf");
+        let link = config.join("chromium-flags.conf");
+        std::fs::write(&real, OMARCHY).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        add_flags(&config).unwrap();
+        assert!(has_flag(&std::fs::read_to_string(&real).unwrap()));
+        remove_flags(&config).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), OMARCHY);
+
+        // The link points to nothing: the file is made where it points, and emptied, not unlinked.
+        std::fs::remove_file(&real).unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink("dotfiles-chromium.conf", &link).unwrap();
+        add_flags(&config).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert!(has_flag(&std::fs::read_to_string(&real).unwrap()));
+        remove_flags(&config).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "");
+        std::fs::remove_dir_all(config).unwrap();
     }
 
     #[test]

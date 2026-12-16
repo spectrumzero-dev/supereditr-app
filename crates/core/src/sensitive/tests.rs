@@ -27,6 +27,29 @@ fn random(len: usize) -> String {
     scrambled(BASE62, len, len as u64)
 }
 
+#[test]
+fn a_key_touching_text_that_isnt_ascii_is_caught() {
+    let github = format!("{}{}", "ghp_", random(36));
+    let aws = format!("{}{}", "AKIA", scrambled(UPPER_DIGITS, 16, 2));
+    for (key, name) in [(github, "a GitHub token"), (aws, "an AWS access key")] {
+        for (before, after) in [
+            ("トークンは", "です"),
+            ("密钥", "。"),
+            ("é", " "),
+            ("cafe\u{301}", ""),
+            ("", "\u{200d}"),
+            ("열쇠", "입니다"),
+        ] {
+            let text = format!("{before}{key}{after}");
+            assert_eq!(find(&text).map(|found| found.name), Some(name), "between {before:?} and {after:?}");
+        }
+        // Inside a longer ASCII word it still isn't a key.
+        assert_eq!(find(&format!("x{key}")), None);
+    }
+    let link = format!("接続先は{}://app:{}@db.internal/prod", "postgres", "hunter2");
+    assert_eq!(find(&link).map(|found| found.name), Some("a password in a link"));
+}
+
 /// Texts each rule must catch, with the rule's name. Each is set in ordinary words, as a pasted
 /// secret would be.
 fn caught() -> Vec<(&'static str, String)> {
@@ -308,4 +331,25 @@ fn tells_references_from_passwords_by_their_whole_shape() {
     ] {
         assert!(!refers_elsewhere(password), "{password} should count as a password");
     }
+}
+
+#[test]
+fn a_label_inside_anothers_window_is_still_read() {
+    let key = random(40);
+    let filler = "の説明をここに書いておきますので後でゆっくり読んでください、";
+    for text in [
+        format!("日本語token{filler}{filler} token {key}"),
+        format!("The token is explained below, at some length, in words, and my token is {key}"),
+        format!("token\ntoken\n{key}"),
+    ] {
+        assert_eq!(find(&text).map(|found| found.name), Some("a key or token"), "{text}");
+    }
+}
+
+#[test]
+fn many_labels_in_one_long_word_are_checked_quickly() {
+    let text = "token,".repeat(50_000);
+    let started = std::time::Instant::now();
+    assert_eq!(find(&text), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
 }

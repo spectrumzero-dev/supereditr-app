@@ -2,11 +2,11 @@
   import { onMount, tick } from "svelte";
   import { slide } from "svelte/transition";
   import DiffText from "../lib/DiffText.svelte";
-  import { applyView } from "../lib/diff";
+  import { applyView, changes } from "../lib/diff";
   import type { EngineEvent, SessionPayload, StatusPayload } from "../lib/types";
   import { ipc } from "./ipc";
   import { keyAction, viewOf, type KeyPress } from "./panel";
-  import { emptyReview, isCurrentRun, notReplacing, offerAnyway, reduce, runRequest, startReplacing, type Replacing, type Review } from "./review";
+  import { carryRejected, emptyReview, isCurrentRun, notReplacing, offerAnyway, reduce, runRequest, sameChange, startReplacing, type Replacing, type Review } from "./review";
   import { closeTips, countTip } from "./tips";
   import { words } from "../lib/platform";
 
@@ -31,6 +31,9 @@
   }
 
   let rejected = $state(new Set<number>());
+  /** The changes the author turned down in this run. One can be missing from a result that is still
+   *  arriving and come back in a later one, so they're kept apart from the result shown. */
+  let turnedDown: ReturnType<typeof changes> = [];
   let focusedId = $state<number | null>(null);
   /** The panel takes the review keys: a review the user opened, or "use keyboard". */
   let keyboard = $state(true);
@@ -86,6 +89,7 @@
     notice = "";
     noticeCopy = null;
     rejected = new Set();
+    turnedDown = [];
     focusedId = null;
     keyboard = !next.auto;
     showTips = keyboard && countTip(next.alwaysShowTips);
@@ -100,11 +104,15 @@
   function onEngine(id: number, eventPreset: string, eventRun: number, event: EngineEvent, fromEarlier = false) {
     const current = session ? { id: session.id, presetId, run } : null;
     if (!isCurrentRun(current, { id, presetId: eventPreset, run: eventRun })) return;
-    const wasStreaming = review.phase === "streaming";
+    const before = review.view;
     review = reduce(review, event, fromEarlier);
+    if (review.view === before) return;
+    // What the author turned down while the answer was still arriving stays turned down.
+    const carried = carryRejected(turnedDown, review.view);
     // Changes that would drop the author's own terms start out rejected (␣ accepts one).
-    if (event.type === "done") rejected = new Set(event.kept);
-    else if (event.type === "failed" && wasStreaming) rejected = new Set();
+    rejected = event.type === "done" ? new Set([...event.kept, ...carried]) : carried;
+    // The result's protected tokens were checked without those.
+    if (carried.size) checkProtected();
   }
 
   /** Shows a style's result: the one this selection already has, or the AI's. `fresh` (R) asks the AI again. */
@@ -116,6 +124,7 @@
     resetCopy();
     review = emptyReview();
     rejected = new Set();
+    turnedDown = [];
     focusedId = null;
     ipc.runPreset(session.id, run, runRequest(id, instruction, fresh));
   }
@@ -130,17 +139,27 @@
   function toggle(id: number) {
     resetCopy();
     const next = new Set(rejected);
-    next.has(id) ? next.delete(id) : next.add(id);
+    const accepting = next.has(id);
+    accepting ? next.delete(id) : next.add(id);
     rejected = next;
+    const change = changes(view).find((c) => c.id === id);
+    if (change) turnedDown = [...turnedDown.filter((t) => !sameChange(t, change)), ...(accepting ? [] : [change])];
+    checkProtected();
+  }
+
+  /** Asks again which protected tokens the text as now chosen would change. The text can't be
+   *  replaced or copied until the answer for it is in. */
+  function checkProtected() {
     if (!session || !view || !review.complete) return;
     const sessionId = session.id;
     const checkedRun = run;
     const check = ++protectedCheck;
-    ipc.checkProtectedTokens(sessionId, applyView(view, next)).then((changedTokens) => {
-      if (changedTokens && session?.id === sessionId && run === checkedRun && check === protectedCheck) {
-        review = { ...review, changedTokens };
-      }
-    }).catch(() => {});
+    review = { ...review, checking: true };
+    ipc.checkProtectedTokens(sessionId, applyView(view, rejected)).catch(() => null).then((changedTokens) => {
+      if (session?.id !== sessionId || run !== checkedRun || check !== protectedCheck) return;
+      if (changedTokens) review = { ...review, checking: false, changedTokens };
+      else showFlash("Couldn’t check the text for changed numbers and links. Press R to try again.", 4000);
+    });
   }
 
   async function apply() {

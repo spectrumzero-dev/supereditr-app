@@ -85,8 +85,7 @@ pub fn plan(original: &str, revised: &str, proofread: bool, code: &[(usize, usiz
         return Err(Whole::TooMany(changes.len()));
     }
     let local = |text: &str| {
-        text.chars().count() <= MAX_EDIT_LENGTH
-            && !text.chars().any(|c| c == '\n' || c == '\r' || crate::diff::is_invisible(c))
+        text.chars().count() <= MAX_EDIT_LENGTH && !text.chars().any(|c| line_break(c) || crate::diff::is_invisible(c))
     };
     let mut edits = Vec::with_capacity(changes.len());
     for (start, old, new) in changes {
@@ -104,6 +103,11 @@ pub fn plan(original: &str, revised: &str, proofread: bool, code: &[(usize, usiz
     Ok(edits)
 }
 
+/// Whether `c` ends a line: an app can read any of these back as another.
+fn line_break(c: char) -> bool {
+    matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+}
+
 /// The visible word, space or mark beside an insertion at `at`: the one before it, past any
 /// invisible padding, or at the start the one after it. None when there is none on its line.
 fn anchor(chars: &[char], at: usize) -> Option<Anchor> {
@@ -114,12 +118,12 @@ fn anchor(chars: &[char], at: usize) -> Option<Anchor> {
     while end > 0 && skip(chars[end - 1]) {
         end -= 1;
     }
-    if end > 0 && chars[end - 1] != '\n' {
+    if end > 0 && !line_break(chars[end - 1]) {
         let kind = |c: char| c.is_alphanumeric();
         let mut start = end - 1;
         while start > 0
             && !skip(chars[start - 1])
-            && chars[start - 1] != '\n'
+            && !line_break(chars[start - 1])
             && kind(chars[start - 1]) == kind(chars[end - 1])
         {
             start -= 1;
@@ -131,10 +135,14 @@ fn anchor(chars: &[char], at: usize) -> Option<Anchor> {
     while start < chars.len() && skip(chars[start]) {
         start += 1;
     }
-    if start < chars.len() && chars[start] != '\n' {
+    if start < chars.len() && !line_break(chars[start]) {
         let kind = |c: char| c.is_alphanumeric();
         let mut end = start + 1;
-        while end < chars.len() && !skip(chars[end]) && chars[end] != '\n' && kind(chars[end]) == kind(chars[start]) {
+        while end < chars.len()
+            && !skip(chars[end])
+            && !line_break(chars[end])
+            && kind(chars[end]) == kind(chars[start])
+        {
             end += 1;
         }
         return Some(Anchor { text: text(start, end), start, after: true, padded: start > at });
@@ -194,6 +202,15 @@ mod tests {
         let edits = plan(original, revised, true, &[]).unwrap();
         assert!(edits.iter().all(|e| e.old.is_empty() == e.anchor.is_some()));
         assert_eq!(apply(original, &edits), revised);
+    }
+
+    #[test]
+    fn an_insertion_is_never_anchored_on_a_line_break() {
+        for line_break in ['\n', '\r', '\u{2028}', '\u{2029}'] {
+            let edits = plan(&format!("one.{line_break}two"), &format!("one.{line_break} two"), true, &[]).unwrap();
+            let anchor = edits[0].anchor.as_ref().unwrap();
+            assert_eq!((anchor.text.as_str(), anchor.after), ("two", true), "{line_break:?}");
+        }
     }
 
     #[test]

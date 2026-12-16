@@ -233,7 +233,7 @@ impl HyprlandShortcuts {
                 Route::Portal => BindAction::Portal(binding.action.id()),
                 _ => BindAction::Exec(&exec),
             };
-            add.push(lua::bind(&binding.shortcut, action, binding.action.description()));
+            add.push((binding.shortcut.clone(), lua::bind(&binding.shortcut, action, binding.action.description())));
             bound.push(binding.clone());
         }
         let (before, given_away) = self.still_ours(&bound_before);

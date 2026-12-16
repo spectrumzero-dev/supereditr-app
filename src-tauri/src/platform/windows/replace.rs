@@ -335,7 +335,7 @@ fn attempt<R: Raw>(
         return copy_only(error);
     }
     let written = match &snapshot {
-        Some(snapshot) => services.clipboard.write_text(snapshot.sequence, &pasted, html.as_deref()),
+        Some(snapshot) => services.clipboard.write_text(snapshot.sequence, &pasted, html.as_deref(), snapshot),
         None => services.clipboard.write_text_anyway(&pasted, html.as_deref()),
     };
     let ours = match written {
@@ -346,7 +346,6 @@ fn attempt<R: Raw>(
         }
         Err(error) => {
             if snapshot.is_some() {
-                give_back(services, snapshot.as_ref(), services.clipboard.sequence());
                 return copy_only(PlatformError::ReplaceFailed);
             }
             // Nothing was written, and a copy would fail the same way: the panel offers the fix.
@@ -558,7 +557,7 @@ fn in_place<R: Raw>(
             };
         }
         let new = windows_line_endings(&write.new);
-        match services.clipboard.write_text(ours.unwrap_or(snapshot.sequence), &new, None) {
+        match services.clipboard.write_text(ours.unwrap_or(snapshot.sequence), &new, None, snapshot) {
             Ok(sequence) => *ours = Some(sequence),
             // The user copied something since: theirs stays, and nothing more is pasted.
             Err(WriteError::Changed) if i == 0 => return InPlace::Stopped(newer_copy()),
@@ -1529,6 +1528,22 @@ mod tests {
         assert_eq!(world.document(), ORIGINAL.replace("have", "has"));
         // The second paste may still land: the fix it pastes stays on the clipboard.
         assert_eq!(world.clipboard_text().as_deref(), Some("they’re"));
+    }
+
+    #[test]
+    fn a_clipboard_that_refuses_a_later_change_is_given_back() {
+        let world = formatted_world();
+        let capture = world.capture(true).unwrap();
+        // Each change makes two sets: the text and the format that keeps it out of clipboard
+        // history. Failing the third set refuses the second change's text.
+        *world.clipboard.raw().fail_set.lock().unwrap() = Some(2);
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(
+            matches!(outcome, ReplaceOutcome::Uncertain(PlatformError::Partial { applied: 1, total: 2 })),
+            "{outcome:?}"
+        );
+        assert_eq!(world.document(), ORIGINAL.replace("have", "has"));
+        clipboard_is_back(&world);
     }
 
     #[test]

@@ -33,8 +33,8 @@ type WorkspaceWatcher = Arc<dyn Fn() + Send + Sync>;
 
 #[derive(Default)]
 struct Runtime {
-    /// The Lua for SuperEditr's binds, added again after a reload.
-    binds: Vec<String>,
+    /// SuperEditr's binds, each with the Lua that adds it again after a reload.
+    binds: Vec<(Shortcut, String)>,
     /// The panel's latest rule.
     overlay: Option<String>,
 }
@@ -44,6 +44,8 @@ pub struct HyprlandDesktop {
     events: PathBuf,
     version: (u32, u32, u32),
     runtime: Mutex<Runtime>,
+    /// Held while binds are sent, so a config reload's replay and a shortcut change take turns.
+    binding: Mutex<()>,
     watchers: Arc<Mutex<Vec<(u64, FrontWatcher)>>>,
     workspace_watchers: Arc<Mutex<Vec<(u64, WorkspaceWatcher)>>>,
 }
@@ -59,6 +61,7 @@ impl HyprlandDesktop {
             events: dir.join(".socket2.sock"),
             version: (0, 0, 0),
             runtime: Mutex::default(),
+            binding: Mutex::default(),
             watchers: Arc::default(),
             workspace_watchers: Arc::default(),
         };
@@ -111,7 +114,8 @@ impl HyprlandDesktop {
 
     /// Replaces SuperEditr's binds: runs `remove` (unbinding the old keys) and `add`, and keeps `add`
     /// to run again after a config reload.
-    pub fn set_binds(&self, remove: &[String], add: Vec<String>) -> Vec<String> {
+    pub fn set_binds(&self, remove: &[String], add: Vec<(Shortcut, String)>) -> Vec<String> {
+        let _one_at_a_time = crate::platform::lock(&self.binding);
         let mut problems = Vec::new();
         for lua in remove {
             if let Err(error) = self.eval(lua) {
@@ -119,7 +123,7 @@ impl HyprlandDesktop {
             }
         }
         let mut keys = 0;
-        for lua in &add {
+        for (_, lua) in &add {
             match self.eval(lua) {
                 Ok(()) => keys += 1,
                 Err(error) => problems.push(error.to_string()),
@@ -132,6 +136,7 @@ impl HyprlandDesktop {
 
     /// Takes SuperEditr's binds and rule out of the session, when it quits.
     pub fn remove_all(&self, unbinds: &[String]) {
+        let _one_at_a_time = crate::platform::lock(&self.binding);
         for lua in unbinds {
             let _ = self.eval(lua);
         }
@@ -160,11 +165,25 @@ impl HyprlandDesktop {
         let Some((event, _)) = line.split_once(">>") else { return };
         match event {
             "configreloaded" => {
+                let _one_at_a_time = crate::platform::lock(&self.binding);
                 let (binds, overlay) = {
                     let runtime = self.runtime.lock().unwrap();
                     (runtime.binds.clone(), runtime.overlay.clone())
                 };
-                for lua in binds.iter().chain(&overlay) {
+                let existing = if binds.is_empty() {
+                    Vec::new()
+                } else {
+                    self.json("binds").ok().map(|all| parse_own_binds(&all)).unwrap_or_default()
+                };
+                for (shortcut, lua) in &binds {
+                    let mask = modmask(shortcut.modifiers);
+                    let already_bound =
+                        existing.iter().any(|(m, key)| *m == mask && key.eq_ignore_ascii_case(&shortcut.key));
+                    if !already_bound {
+                        let _ = self.eval(lua);
+                    }
+                }
+                if let Some(lua) = &overlay {
                     let _ = self.eval(lua);
                 }
                 super::super::trace(format_args!(
@@ -308,6 +327,20 @@ fn parse_binds(binds: &Value) -> Vec<(u32, String, String)> {
                         .unwrap_or_default();
                     Some((bind["modmask"].as_u64()? as u32, bind["key"].as_str()?.to_string(), what.to_string()))
                 })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Keys SuperEditr already has bound in Hyprland, as `(modmask, key)`.
+fn parse_own_binds(binds: &Value) -> Vec<(u32, String)> {
+    binds
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter(|bind| bind["description"].as_str().unwrap_or_default().starts_with("SuperEditr"))
+                .filter(|bind| bind["submap"].as_str().unwrap_or_default().is_empty())
+                .filter_map(|bind| Some((bind["modmask"].as_u64()? as u32, bind["key"].as_str()?.to_string())))
                 .collect()
         })
         .unwrap_or_default()
@@ -566,6 +599,7 @@ pub(crate) mod tests {
             events: dir.join(".socket2.sock"),
             version: (0, 56, 2),
             runtime: Mutex::default(),
+            binding: Mutex::default(),
             watchers: Arc::default(),
             workspace_watchers: Arc::default(),
         };
@@ -670,5 +704,74 @@ pub(crate) mod tests {
         assert!(answer_ok("ok".into()).is_ok());
         let error = answer_ok("warning: =[C]:-1: hl.focus: window not found".into()).unwrap_err();
         assert_eq!(error.to_string(), "warning: =[C]:-1: hl.focus: window not found");
+    }
+
+    #[test]
+    fn a_reload_during_a_shortcut_change_never_brings_the_old_one_back() {
+        use crate::double_press::{ALT, COMMAND};
+        fn answer(command: &str) -> String {
+            if command.starts_with("eval") {
+                std::thread::sleep(Duration::from_millis(20));
+                "ok".into()
+            } else if command == "j/binds" {
+                "[]".into()
+            } else {
+                "ok".into()
+            }
+        }
+        let bind = |key: &str| {
+            let shortcut = Shortcut { modifiers: COMMAND | ALT, key: key.into() };
+            let lua = lua::bind(&shortcut, lua::BindAction::Portal("review"), "review the selection");
+            (shortcut, lua)
+        };
+        let (desktop, commands) = fake_hyprland(answer);
+        let old = bind("E");
+        let old_command = format!("eval {}", old.1);
+        let unbind_old = lua::unbind(&old.0);
+        let unbind_command = format!("eval {unbind_old}");
+        let new = vec![bind("R"), bind("T"), bind("Y")];
+
+        desktop.set_binds(&[], vec![old]);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                desktop.set_binds(&[unbind_old], new);
+            });
+            let started = Instant::now();
+            while !commands.lock().unwrap().iter().any(|c| c == &unbind_command) {
+                assert!(started.elapsed() < Duration::from_secs(5), "unbind never reached the fake compositor");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            desktop.on_event("configreloaded>>");
+        });
+
+        let commands = commands.lock().unwrap();
+        let old_binds = commands.iter().filter(|c| *c == &old_command).count();
+        assert_eq!(old_binds, 1, "old bind replayed during shortcut change: {commands:?}");
+    }
+
+    #[test]
+    fn a_reload_binds_only_the_keys_that_are_gone() {
+        use crate::double_press::{ALT, COMMAND};
+        fn answer(command: &str) -> String {
+            if command == "j/binds" {
+                r#"[{"modmask": 72, "submap": "", "key": "E", "description": "SuperEditr: review the selection"}]"#
+                    .into()
+            } else {
+                "ok".into()
+            }
+        }
+        let (desktop, commands) = fake_hyprland(answer);
+        let first = Shortcut { modifiers: COMMAND | ALT, key: "E".into() };
+        let second = Shortcut { modifiers: COMMAND | ALT, key: "R".into() };
+        let first_lua = lua::bind(&first, lua::BindAction::Portal("review"), "review the selection");
+        let second_lua = lua::bind(&second, lua::BindAction::Portal("quick-fix"), "quick fix");
+
+        desktop.set_binds(&[], vec![(first, first_lua.clone()), (second, second_lua.clone())]);
+        commands.lock().unwrap().clear();
+        desktop.on_event("configreloaded>>");
+
+        let commands = commands.lock().unwrap();
+        assert!(commands.iter().any(|c| c == &format!("eval {second_lua}")), "{commands:?}");
+        assert!(!commands.iter().any(|c| c == &format!("eval {first_lua}")), "{commands:?}");
     }
 }

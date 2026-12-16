@@ -63,6 +63,8 @@ export const demo = {
     }
     if (cmd === "copy_text") return navigator.clipboard?.writeText(String(args?.text)).then(() => true);
     if (cmd === "add_word") return true;
+    // No choice of the canned changes alters a number or a link.
+    if (cmd === "check_protected_tokens") return [];
     // ?anyway previews the panel after a replacement that couldn't put the clipboard aside.
     if (cmd === "apply_text" && !args?.anyway && new URLSearchParams(location.search).has("anyway")) {
       setTimeout(() => handlers?.anyway?.(1), 300);

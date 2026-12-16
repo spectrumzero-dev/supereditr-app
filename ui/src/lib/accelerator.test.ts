@@ -24,6 +24,12 @@ describe("keycaps", () => {
     expect(keycaps("")).toEqual([]);
     expect(keycaps("Super+Alt+E", false)).toEqual(["Super", "Alt", "E"]);
   });
+  it("shows a key the layout labels +", () => {
+    setKeyLabels({ VkBB: "+" });
+    expect(keycaps("Control+Alt+VkBB", false)).toEqual(["Ctrl", "Alt", "+"]);
+    expect(keycaps("Control+VkBB Control+VkBB", false)).toEqual(["Ctrl", "+", "+"]);
+    setKeyLabels({});
+  });
 });
 
 describe("keySymbols", () => {

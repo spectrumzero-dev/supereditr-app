@@ -54,6 +54,16 @@ export function isCurrentRun(current: RunKey | null, event: RunKey): boolean {
   return current !== null && event.id === current.id && event.presetId === current.presetId && event.run === current.run;
 }
 
+/** The rejected changes of `before`, as the same changes are numbered in `after`. Each result numbers
+ *  its changes from 0, so a change is the same one when it replaces the same words at the same place
+ *  with the same words. */
+export function carryRejected(before: DiffView | null, rejected: ReadonlySet<number>, after: DiffView | null): Set<number> {
+  const turnedDown = changes(before).filter((c) => rejected.has(c.id));
+  const same = (c: (typeof turnedDown)[number]) =>
+    turnedDown.some((r) => r.oldStart === c.oldStart && r.old === c.old && r.new === c.new);
+  return new Set(changes(after).filter(same).map((c) => c.id));
+}
+
 export function emptyReview(): Review {
   return { view: null, localView: null, complete: false, phase: "idle", source: "", timing: "", error: "", changedTokens: [], keptTerms: [], backupFor: "", learnable: [], remembered: false };
 }

@@ -377,21 +377,39 @@ pub(super) fn set_selection(element: &Element, start: usize, length: usize) -> b
     element.set("AXSelectedTextRange", value.as_CFTypeRef())
 }
 
-/// Types `text` into the app `pid`, replacing its selection: key events carrying the text, 20 UTF-16
-/// units at a time (the most one event holds), with no clipboard round trip. Empty text deletes the
+/// The most UTF-16 units one key event holds.
+const EVENT_UNITS: usize = 20;
+
+/// `text` in pieces that each fit one key event. A character of two UTF-16 units, such as an emoji,
+/// is never split between two events: an app that reads each event's text by itself would show two
+/// replacement characters.
+fn typed_pieces(text: &str) -> Vec<Vec<u16>> {
+    let mut pieces: Vec<Vec<u16>> = Vec::new();
+    for c in text.chars() {
+        match pieces.last_mut() {
+            Some(piece) if piece.len() + c.len_utf16() <= EVENT_UNITS => {
+                piece.extend(c.encode_utf16(&mut [0; 2]).iter())
+            }
+            _ => pieces.push(c.encode_utf16(&mut [0; 2]).to_vec()),
+        }
+    }
+    pieces
+}
+
+/// Types `text` into the app `pid`, replacing its selection: key events carrying the text, up to
+/// [`EVENT_UNITS`] at a time, with no clipboard round trip. Empty text deletes the
 /// selection with the Delete key.
 pub(super) fn type_text(pid: i32, text: &str) -> bool {
     const DELETE: u16 = 51;
     if text.is_empty() {
         return post_key(pid, DELETE, CGEventFlags::empty());
     }
-    let units: Vec<u16> = text.encode_utf16().collect();
     let Ok(source) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState) else { return false };
-    for chunk in units.chunks(20) {
+    for piece in typed_pieces(text) {
         for down in [true, false] {
             let Ok(event) = CGEvent::new_keyboard_event(source.clone(), 0, down) else { return false };
             event.set_flags(CGEventFlags::empty());
-            event.set_string_from_utf16_unchecked(chunk);
+            event.set_string_from_utf16_unchecked(&piece);
             if !accessibility_trusted(false) {
                 return false;
             }
@@ -588,6 +606,18 @@ pub(super) fn key_window_state(pid: i32) -> String {
 mod tests {
     use super::super::testing::*;
     use super::*;
+
+    #[test]
+    fn typing_never_splits_a_character_between_key_events() {
+        for before in 0..=45 {
+            let text = format!("{}😀👩\u{200D}💻 done", "a".repeat(before));
+            let pieces = typed_pieces(&text);
+            assert!(pieces.iter().all(|piece| !piece.is_empty() && piece.len() <= EVENT_UNITS));
+            let typed: String =
+                pieces.iter().map(|piece| String::from_utf16(piece).expect("whole characters")).collect();
+            assert_eq!(typed, text);
+        }
+    }
 
     #[test]
     fn finds_an_edit_in_the_field_text() {

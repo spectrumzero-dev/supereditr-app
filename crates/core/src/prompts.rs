@@ -262,8 +262,12 @@ fn drops_half_the_words(original: &str, reply: &str) -> bool {
 /// Removes wrappers models sometimes add and restores the selection's own leading and trailing
 /// whitespace, so a replacement never swallows a newline or space.
 pub fn clean_output(original: &str, raw: &str) -> String {
+    // All of it is leading and trailing whitespace at once, which would be put back twice.
+    if original.trim().is_empty() {
+        return original.to_string();
+    }
     let mut text = cut_at_end_marker(original, raw).trim_start();
-    text = text.strip_prefix("<text>").unwrap_or(text);
+    text = strip_opening_tag(original, text);
     text = cut_at_closing_tag(original, text).trim();
     let original_core = original.trim();
     if text.starts_with("```")
@@ -284,6 +288,15 @@ pub fn clean_output(original: &str, raw: &str) -> String {
     format!("{leading}{text}{trailing}")
 }
 
+/// `text` without the `<text>` tag around the reply. A selection that itself starts with one keeps its
+/// own, so there only a second tag counts as the reply's.
+fn strip_opening_tag<'a>(original: &str, text: &'a str) -> &'a str {
+    match text.strip_prefix("<text>") {
+        Some(rest) if !original.trim_start().starts_with("<text>") || rest.trim_start().starts_with("<text>") => rest,
+        _ => text,
+    }
+}
+
 /// Streaming counterpart of [`clean_output`]: hides a partially received `<text>` tag, any
 /// end-of-turn marker and leading whitespace so the live view lines up with the original.
 pub fn clean_partial(original: &str, raw: &str) -> String {
@@ -291,7 +304,7 @@ pub fn clean_partial(original: &str, raw: &str) -> String {
     if "<text>".starts_with(text) {
         text = "";
     }
-    text = text.strip_prefix("<text>").unwrap_or(text);
+    text = strip_opening_tag(original, text);
     text = cut_at_closing_tag(original, text);
     let leading = &original[..original.len() - original.trim_start().len()];
     format!("{leading}{}", text.trim_start())
@@ -407,6 +420,23 @@ mod tests {
         assert_eq!(clean_output(original, &format!("<text>{original}</text>")), original);
         assert_eq!(clean_output(original, original), original);
         assert_eq!(clean_partial(original, &format!("<text>{original}</text>")), original);
+    }
+
+    #[test]
+    fn clean_output_keeps_a_tag_the_selection_starts_with() {
+        let original = "<text>teh draft</text>";
+        let fixed = "<text>the draft</text>";
+        for raw in [fixed.to_string(), format!("<text>{fixed}</text>"), format!("<text>\n{fixed}\n</text>")] {
+            assert_eq!(clean_output(original, &raw), fixed, "{raw:?}");
+        }
+        assert_eq!(clean_partial(original, "<text>the dr"), "<text>the dr");
+        assert_eq!(clean_partial(original, "<text><text>the dr"), "<text>the dr");
+    }
+
+    #[test]
+    fn clean_output_leaves_a_blank_selection_as_it_was() {
+        assert_eq!(clean_output(" \n\t", ""), " \n\t");
+        assert_eq!(clean_output(" \n", "<text> \n</text>"), " \n");
     }
 
     #[test]

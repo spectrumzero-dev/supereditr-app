@@ -12,7 +12,13 @@ const pauseShortcuts = vi.fn(
       else resolve([]);
     }),
 );
-vi.mock("./ipc", () => ({ api: { pauseShortcuts: (paused: boolean) => pauseShortcuts(paused), checkShortcut: async () => null } }));
+const checkShortcut = vi.fn(async (_accelerator: string): Promise<string | null> => null);
+vi.mock("./ipc", () => ({
+  api: {
+    pauseShortcuts: (paused: boolean) => pauseShortcuts(paused),
+    checkShortcut: (accelerator: string) => checkShortcut(accelerator),
+  },
+}));
 
 const props = { value: "Ctrl+Alt+K", slot: "review", labelledby: "label", describedby: "description", onchange: () => {} };
 
@@ -37,6 +43,30 @@ describe("ShortcutInput", () => {
     await tick();
     await tick();
     expect(screen.queryByText("Type shortcut…")).toBeNull();
+  });
+
+  it("keeps the shortcut recorded last, whatever order the checks answer in", async () => {
+    const answers: ((conflict: string | null) => void)[] = [];
+    checkShortcut.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const onchange = vi.fn();
+    render(ShortcutInput, { ...props, onchange });
+    for (const [key, code] of [
+      ["e", "KeyE"],
+      ["j", "KeyJ"],
+    ]) {
+      const asked = answers.length;
+      await fireEvent.click(screen.getByRole("button"));
+      finishPause([]);
+      await screen.findByText("Type shortcut…");
+      await fireEvent.keyDown(window, { key, code, ctrlKey: true, altKey: true });
+      await vi.waitFor(() => expect(answers.length).toBe(asked + 1));
+    }
+    answers[1](null);
+    answers[0](null);
+    await tick();
+    await tick();
+    expect(onchange.mock.calls).toEqual([["Control+Alt+J"]]);
+    checkShortcut.mockImplementation(async () => null);
   });
 
   it("says why when the shortcuts couldn’t be freed, and turns them back on", async () => {

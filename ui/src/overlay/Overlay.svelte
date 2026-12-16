@@ -6,7 +6,7 @@
   import type { EngineEvent, SessionPayload, StatusPayload } from "../lib/types";
   import { ipc } from "./ipc";
   import { keyAction, viewOf, type KeyPress } from "./panel";
-  import { emptyReview, isCurrentRun, notReplacing, offerAnyway, reduce, runRequest, startReplacing, type Replacing, type Review } from "./review";
+  import { carryRejected, emptyReview, isCurrentRun, notReplacing, offerAnyway, reduce, runRequest, startReplacing, type Replacing, type Review } from "./review";
   import { closeTips, countTip } from "./tips";
   import { words } from "../lib/platform";
 
@@ -100,11 +100,15 @@
   function onEngine(id: number, eventPreset: string, eventRun: number, event: EngineEvent, fromEarlier = false) {
     const current = session ? { id: session.id, presetId, run } : null;
     if (!isCurrentRun(current, { id, presetId: eventPreset, run: eventRun })) return;
-    const wasStreaming = review.phase === "streaming";
+    const before = review.view;
     review = reduce(review, event, fromEarlier);
+    if (review.view === before) return;
+    // What the author turned down while the answer was still arriving stays turned down.
+    const carried = carryRejected(before, rejected, review.view);
     // Changes that would drop the author's own terms start out rejected (␣ accepts one).
-    if (event.type === "done") rejected = new Set(event.kept);
-    else if (event.type === "failed" && wasStreaming) rejected = new Set();
+    rejected = event.type === "done" ? new Set([...event.kept, ...carried]) : carried;
+    // The result's protected tokens were checked without those.
+    if (event.type === "done" && carried.size) checkProtected();
   }
 
   /** Shows a style's result: the one this selection already has, or the AI's. `fresh` (R) asks the AI again. */
@@ -132,11 +136,16 @@
     const next = new Set(rejected);
     next.has(id) ? next.delete(id) : next.add(id);
     rejected = next;
+    checkProtected();
+  }
+
+  /** Asks again which protected tokens the text as now chosen would change. */
+  function checkProtected() {
     if (!session || !view || !review.complete) return;
     const sessionId = session.id;
     const checkedRun = run;
     const check = ++protectedCheck;
-    ipc.checkProtectedTokens(sessionId, applyView(view, next)).then((changedTokens) => {
+    ipc.checkProtectedTokens(sessionId, applyView(view, rejected)).then((changedTokens) => {
       if (changedTokens && session?.id === sessionId && run === checkedRun && check === protectedCheck) {
         review = { ...review, changedTokens };
       }

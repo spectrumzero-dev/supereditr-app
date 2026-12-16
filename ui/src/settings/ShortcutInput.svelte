@@ -55,11 +55,16 @@
     recording = true;
   }
 
+  /** Counts shortcuts recorded, so a check that answers after a newer one was recorded changes nothing. */
+  let recorded = 0;
+
   async function finish(accelerator: string) {
+    const turn = ++recorded;
     setRecording(false);
     problem = "";
     if (accelerator) {
       const conflict = await api.checkShortcut(accelerator, slot);
+      if (turn !== recorded) return;
       if (conflict) {
         problem = `${keySymbols(accelerator)}: ${conflict}`;
         return;

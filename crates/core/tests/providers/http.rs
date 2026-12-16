@@ -169,6 +169,15 @@ async fn ollama_streams_ndjson_and_keeps_model_loaded() {
 }
 
 #[tokio::test]
+async fn ollama_reads_a_last_line_without_a_line_break() {
+    let body =
+        "{\"message\":{\"content\":\"Fixed\"},\"done\":false}\n{\"message\":{\"content\":\" text\"},\"done\":true}";
+    let (url, _) = mock_server(vec![(200, "application/x-ndjson", body.into())]).await;
+    let (text, _) = collect(&Providers::new(), &profile(ProviderKind::Ollama, &url, "gemma3:4b")).await;
+    assert_eq!(text, "Fixed text");
+}
+
+#[tokio::test]
 async fn ollama_pull_requires_success_and_reads_the_last_line() {
     let layer = "{\"status\":\"pulling layer\",\"completed\":100,\"total\":100}\n";
     let (url, seen) = mock_server(vec![

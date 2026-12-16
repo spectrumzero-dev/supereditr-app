@@ -101,6 +101,27 @@ describe("the review panel", () => {
     expect(screen.getByText("1 change")).toBeTruthy();
   });
 
+  it("keeps a change rejected while the answer was arriving rejected once it's in", async () => {
+    const partly: DiffView = { ...fixes, pending: " at QuillPoint." };
+    await openReview();
+    await engine("proofread", 0, { type: "partial", view: partly, firstTokenMs: 300, source: "claude-haiku-5-5" });
+    await fireEvent.click(screen.getByRole("button", { name: /Brynlee/ }));
+    // The finished answer numbers its changes afresh: the same change is now the second.
+    const whole: DiffView = {
+      segments: [
+        { type: "change", id: 0, old: "Rhyan", new: "Rhyan,", kind: "punctuation", oldStart: 0 },
+        { type: "equal", text: " met " },
+        { type: "change", id: 1, old: "brynlee", new: "Brynlee", kind: "capitalization", oldStart: 10 },
+        { type: "equal", text: " at QuillPoint." },
+      ],
+      pending: "",
+      changeCount: 2,
+    };
+    await engine("proofread", 0, done(whole));
+    await fireEvent.click(replaceKey()!);
+    expect(vi.mocked(ipc.apply).mock.calls[0]).toEqual([7, "Rhyan, met brynlee at QuillPoint.", false]);
+  });
+
   it("shows a refusal without offering to apply or copy the selection", async () => {
     await openReview();
     const message = "This text has what looks like a GitHub token, so SuperEditr didn’t check it or send it anywhere.";

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DiffView, EngineEvent } from "../lib/types";
-import { canUse, emptyReview, footerAction, isCurrentRun, keptWording, notReplacing, offerAnyway, offerToKeep, reduce, runRequest, startReplacing } from "./review";
+import { canUse, carryRejected, emptyReview, footerAction, isCurrentRun, keptWording, notReplacing, offerAnyway, offerToKeep, reduce, runRequest, startReplacing } from "./review";
 
 const view = (text: string): DiffView => ({ segments: [{ type: "equal", text }], pending: "", changeCount: 0 });
 const local: EngineEvent = { type: "local", view: view("local"), ms: 3 };
@@ -29,6 +29,25 @@ const fix: DiffView = {
   changeCount: 1,
 };
 const fixed: EngineEvent = { ...done, view: fix };
+
+describe("rejections carried to the next result", () => {
+  const change = (id: number, oldStart: number, old: string, next: string) =>
+    ({ type: "change", id, old, new: next, kind: "spelling", oldStart }) as const;
+  const of = (...segments: DiffView["segments"]): DiffView => ({ segments, pending: "", changeCount: segments.length });
+
+  it("follows the change, not its number", () => {
+    const before = of(change(0, 10, "teh", "the"));
+    const after = of(change(0, 0, "Hi", "Hi,"), change(1, 10, "teh", "the"));
+    expect(carryRejected(before, new Set([0]), after)).toEqual(new Set([1]));
+  });
+
+  it("drops a rejection whose change is worded or placed differently now", () => {
+    const before = of(change(0, 10, "teh", "the"));
+    expect(carryRejected(before, new Set([0]), of(change(0, 10, "teh", "that")))).toEqual(new Set());
+    expect(carryRejected(before, new Set([0]), of(change(0, 20, "teh", "the")))).toEqual(new Set());
+    expect(carryRejected(null, new Set([0]), before)).toEqual(new Set());
+  });
+});
 
 describe("the footer's replace key", () => {
   it("shows the AI is working until its answer is in", () => {

@@ -27,6 +27,29 @@ fn random(len: usize) -> String {
     scrambled(BASE62, len, len as u64)
 }
 
+#[test]
+fn a_key_touching_text_that_isnt_ascii_is_caught() {
+    let github = format!("{}{}", "ghp_", random(36));
+    let aws = format!("{}{}", "AKIA", scrambled(UPPER_DIGITS, 16, 2));
+    for (key, name) in [(github, "a GitHub token"), (aws, "an AWS access key")] {
+        for (before, after) in [
+            ("トークンは", "です"),
+            ("密钥", "。"),
+            ("é", " "),
+            ("cafe\u{301}", ""),
+            ("", "\u{200d}"),
+            ("열쇠", "입니다"),
+        ] {
+            let text = format!("{before}{key}{after}");
+            assert_eq!(find(&text).map(|found| found.name), Some(name), "between {before:?} and {after:?}");
+        }
+        // Inside a longer ASCII word it still isn't a key.
+        assert_eq!(find(&format!("x{key}")), None);
+    }
+    let link = format!("接続先は{}://app:{}@db.internal/prod", "postgres", "hunter2");
+    assert_eq!(find(&link).map(|found| found.name), Some("a password in a link"));
+}
+
 /// Texts each rule must catch, with the rule's name. Each is set in ordinary words, as a pasted
 /// secret would be.
 fn caught() -> Vec<(&'static str, String)> {

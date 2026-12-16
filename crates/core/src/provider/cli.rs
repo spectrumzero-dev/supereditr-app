@@ -13,6 +13,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::Instant;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to go on reading once the CLI has exited and its output has gone quiet. A helper it left
+/// running can hold its pipes open for as long as the helper runs.
+const AFTER_EXIT: Duration = Duration::from_millis(500);
 const DIAGNOSTIC_BYTES: usize = 8192;
 
 mod prompt_file;
@@ -91,6 +94,12 @@ async fn exchange(
         while status.is_none() || stdout.is_some() || stderr.is_some() || stdin.is_some() {
             tokio::select! {
                 _ = &mut deadline => {
+                    if status.is_some() {
+                        if let Some(line) = parser.finish() {
+                            reply.line(&line, on_delta)?;
+                        }
+                        break;
+                    }
                     return Err(ProviderError::Process("The Claude CLI stopped responding.".into()));
                 }
                 written = async { stdin.as_mut().expect("stdin is open").write(input).await }, if stdin.is_some() => {
@@ -136,7 +145,7 @@ async fn exchange(
                     status = Some(exited.map_err(process_error)?);
                 }
             }
-            deadline.as_mut().reset(Instant::now() + idle);
+            deadline.as_mut().reset(Instant::now() + if status.is_some() { AFTER_EXIT } else { idle });
         }
         Ok(())
     }
@@ -237,6 +246,16 @@ mod tests {
         assert!(error.to_string().contains("stopped responding"), "{error}");
         #[cfg(target_os = "macos")]
         assert_eq!(unsafe { libc::kill(pid as libc::pid_t, 0) }, -1, "the child was reaped");
+    }
+
+    #[tokio::test]
+    async fn a_helper_the_cli_leaves_running_doesnt_hold_up_the_answer() {
+        // `sleep` inherits both output pipes and holds them open after the shell exits.
+        let child = shell("sleep 10 & printf '%s\\n' '{\"type\":\"result\",\"result\":\"Final revision.\"}'");
+        let started = Instant::now();
+        let result = exchange(child, b"", &mut |_| {}, Duration::from_secs(30)).await.unwrap();
+        assert_eq!(result, "Final revision.");
+        assert!(started.elapsed() < Duration::from_secs(8), "waited for the helper: {:?}", started.elapsed());
     }
 
     #[tokio::test]

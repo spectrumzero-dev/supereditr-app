@@ -45,24 +45,37 @@ pub(super) async fn stream(
         let mut bytes = response.bytes_stream();
         while let Some(chunk) = bytes.next().await {
             for line in parser.push(&chunk?) {
-                let line = line?;
-                let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
-                if let Some(error) = value["error"].as_str() {
-                    return Err(ProviderError::Protocol(error.to_string()));
-                }
-                if let Some(text) = value.pointer("/message/content").and_then(Value::as_str) {
-                    output.push_str(text);
-                    on_delta(text);
-                }
-                if value["done"].as_bool() == Some(true) {
-                    return match value["done_reason"].as_str() {
-                        Some("length") => Err(ProviderError::Truncated),
-                        _ => Ok(output),
-                    };
+                if chat_line(&line?, &mut output, on_delta)? {
+                    return Ok(output);
                 }
             }
         }
+        // A proxy or a compatible server may leave out the last line's line break.
+        if let Some(line) = parser.finish()
+            && chat_line(&line, &mut output, on_delta)?
+        {
+            return Ok(output);
+        }
         return Err(ProviderError::Incomplete);
+    }
+}
+
+/// Adds one line of a chat reply to `output`. True once it says the model has finished.
+fn chat_line(line: &str, output: &mut String, on_delta: &mut (dyn FnMut(&str) + Send)) -> Result<bool, ProviderError> {
+    let Ok(value) = serde_json::from_str::<Value>(line) else { return Ok(false) };
+    if let Some(error) = value["error"].as_str() {
+        return Err(ProviderError::Protocol(error.to_string()));
+    }
+    if let Some(text) = value.pointer("/message/content").and_then(Value::as_str) {
+        output.push_str(text);
+        on_delta(text);
+    }
+    if value["done"].as_bool() != Some(true) {
+        return Ok(false);
+    }
+    match value["done_reason"].as_str() {
+        Some("length") => Err(ProviderError::Truncated),
+        _ => Ok(true),
     }
 }
 

@@ -24,6 +24,7 @@ EOF
 cat > "$TMP/bin/scp" << 'EOF'
 #!/usr/bin/env bash
 dest="${*: -1}"
+[[ "$dest" == */setup.exe && -n "${FAKE_UPLOAD_FAIL:-}" ]] && exit 1
 if [[ "$dest" == */vm ]]; then
   mkdir -p "$dest"
   printf 'case\tPASS\tcheck\t0\t\n' > "$dest/results.tsv"
@@ -150,7 +151,13 @@ case "$cmd" in
   *admin.ps1\ start*) echo "tests" >> "$F/events" ;;
   *admin.ps1\ session*) echo yes ;;
   *admin.ps1\ detections*)
+    [[ -f "$F/out/results.tsv" ]] && echo "results saved" >> "$F/scan"
     [[ -z "${FAKE_DETECTIONS_FAIL:-}" ]] || { echo "access denied" >&2; exit 1; }
+    if [[ -n "${FAKE_DETECTIONS_HANG:-}" ]]; then
+      echo "Threat Name: QuillPoint.Early"
+      echo "$$" > "$F/hanging"
+      exec sleep 600
+    fi
     echo "Threat Name: QuillPoint.Test"
     ;;
   *admin.ps1*) echo ok ;;
@@ -199,7 +206,27 @@ check "and saves it" "$(cat "$F/out/antivirus.txt")" "Threat Name: QuillPoint.Te
 # The antivirus's record can't be read: the run says so, and its result stays the tests'.
 smoke no-detections FAKE_DETECTIONS_FAIL=1 -- --from-snapshot clean
 check "a run that can't read the antivirus's record keeps its result" "$rc" 0
-contains "and says why" "$(cat "$F/out/antivirus.txt")" "Couldn't read what Windows' antivirus found: access denied"
+contains "and says why" "$(cat "$F/out/antivirus.txt")" "access denied"
+contains "and that it's not the whole record" "$(cat "$F/out/antivirus.txt")" "Couldn't read all that Windows' antivirus found"
+
+# The antivirus's scan hangs after the tests: the run ends it, with the results already saved, and
+# still rolls back holding its lock.
+smoke scan-hangs FAKE_DETECTIONS_HANG=1 SMOKE_WIN_SCAN_LIMIT=1 -- --from-snapshot clean
+check "a run whose antivirus scan hangs keeps its result" "$rc" 0
+check "which was saved before the scan" "$(cat "$F/scan")" "results saved"
+contains "and what the antivirus had said by then" "$(cat "$F/out/antivirus.txt")" "Threat Name: QuillPoint.Early"
+contains "and says the scan didn't end" "$said" "no answer in 1 s"
+check "and rolls back" "$events" "rollback clean; tests; rollback clean"
+check "and leaves no lock" "$(lock_left)" ""
+# A container without an init process keeps an ended process listed, as a zombie (Z).
+check "and no connection open" "$(ps -o stat= -p "$(<"$F/hanging")" | grep -v '^ *Z')" ""
+
+# The antivirus refuses the installer as it is copied: the run fails, with what the antivirus found.
+smoke upload-refused FAKE_UPLOAD_FAIL=1 -- --from-snapshot clean
+check "a run that can't copy the installer fails" "$rc" 1
+check "and saves what the antivirus found" "$(cat "$F/out/antivirus.txt")" "Threat Name: QuillPoint.Test"
+check "and runs no tests, and rolls back" "$events" "rollback clean; rollback clean"
+check "and leaves no lock" "$(lock_left)" ""
 
 # A snapshot without memory: the machine starts after the rollback and doesn't answer for a while.
 # That is no other run: the run waits for it and goes on, without rolling back again.

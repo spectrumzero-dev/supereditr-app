@@ -9,8 +9,10 @@
 #   admin.ps1 state ROOT                  "done", "running", "asking <what>" (the driver waits for the
 #                                         controller to do something) or "stopped (<task result>)"
 #   admin.ps1 stop                        ends the driver's task and removes it
-#   admin.ps1 detections ROOT             what Windows' antivirus found or blocked since ROOT was made,
-#                                         and its definitions' version; changes nothing
+#   admin.ps1 detections ROOT USER        what Windows' antivirus found or blocked since ROOT was made,
+#                                         its definitions' version, and what a scan of the installer
+#                                         and of USER's SuperEditr finds now, or the quarantine's
+#                                         name for one that is gone; removes nothing
 #   admin.ps1 session ROOT USER           "yes" when USER is signed in at the console
 #   admin.ps1 unlock ROOT USER            disconnects USER's locked console session and connects it to
 #                                         the console again, which skips the password (test machines only)
@@ -41,6 +43,31 @@ function Get-SmokeTaskState($name) {
       if ($_.CategoryInfo.Category -ne 'ObjectNotFound' -or $attempt -eq 4) { throw }
       Start-Sleep -Milliseconds 250
     }
+  }
+}
+
+# Runs EXE for SECS seconds at most: its exit code and the lines it printed, or no code when it was
+# still running then and was ended.
+function Run-Limited($exe, $arguments, $secs) {
+  $start = New-Object Diagnostics.ProcessStartInfo $exe, $arguments
+  $start.UseShellExecute = $false
+  $start.RedirectStandardOutput = $true
+  $process = [Diagnostics.Process]::Start($start)
+  $reading = $process.StandardOutput.ReadToEndAsync()
+  if (-not $process.WaitForExit($secs * 1000)) {
+    $process.Kill()
+    return @{ Code = $null; Lines = @() }
+  }
+  $said = if ($reading.Wait(5000)) { $reading.Result } else { '' }
+  @{ Code = $process.ExitCode; Lines = @($said -split '\r?\n') }
+}
+# What Defender's list of quarantined files (MpCmdRun -Restore -ListAll) says about FILE: the name it
+# was quarantined under, and when. A "ThreatName = NAME" line comes before its files' lines.
+function Find-Quarantined($lines, $file) {
+  $name = ''
+  foreach ($line in $lines) {
+    if ($line -match '^\s*ThreatName\s*=\s*(.+?)\s*$') { $name = $Matches[1] }
+    elseif ($line -match ('(^|[:\s])' + [regex]::Escape($file) + '(\s|$)')) { "Threat Name: $name; $($line.Trim())" }
   }
 }
 
@@ -211,24 +238,49 @@ switch ($Action) {
     "clock set to $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')"
   }
   'detections' {
-    # Read from Defender's event log, which keeps each detection's name even once the file is gone.
-    # Only these fields are printed.
+    # Read from Defender's event log and its history, which keep each detection's name even once the
+    # file is gone. Only these fields are printed. Defender can refuse a file and record nothing for
+    # minutes, so the files still there are scanned too, which names what it refuses.
     $status = Get-MpComputerStatus
     "Defender: real-time protection $(if ($status.RealTimeProtectionEnabled) { 'on' } else { 'off' }), definitions $($status.AntivirusSignatureVersion), engine $($status.AMEngineVersion)"
-    # 1116 found, 1117 acted, 1118 and 1119 couldn't act, 1121 an attack surface reduction rule
-    # blocked, 1160 a potentially unwanted app.
-    $wanted = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 1117, 1118, 1119, 1121, 1160; StartTime = (Get-Item $Root).CreationTime }
+    # 1006 a scan found, 1007 acted, 1008 couldn't act, 1015 suspicious behavior, 1116 found,
+    # 1117 acted, 1118 and 1119 couldn't act, 1121 an attack surface reduction rule blocked, 1160 a
+    # potentially unwanted app.
+    $wanted = @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1006, 1007, 1008, 1015, 1116, 1117, 1118, 1119, 1121, 1160; StartTime = (Get-Item $Root).CreationTime }
     try { $events = @(Get-WinEvent -FilterHashtable $wanted -ErrorAction Stop) }
     catch {
       if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw }
       $events = @()
     }
-    if (-not $events.Count) { 'no detections' }
+    $history = @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -ge $wanted.StartTime })
+    if (-not $events.Count -and -not $history.Count) { 'no detections recorded' }
     foreach ($e in $events | Sort-Object TimeCreated) {
       $fields = foreach ($d in ([xml]$e.ToXml()).Event.EventData.Data) {
         if ($d.Name -in 'Threat Name', 'Severity Name', 'Category Name', 'Path', 'Source Name', 'Process Name', 'Action Name', 'Error Description', 'ID') { "$($d.Name): $($d.'#text')" }
       }
       "$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) event $($e.Id); $($fields -join '; ')"
+    }
+    foreach ($d in $history) {
+      $name = (Get-MpThreat -ThreatID $d.ThreatID -ErrorAction SilentlyContinue).ThreatName
+      "$($d.InitialDetectionTime.ToString('yyyy-MM-dd HH:mm:ss')) history; Threat Name: $name; ID: $($d.ThreatID); Path: $($d.Resources -join ', ')"
+    }
+    # Each step here has its own limit, well inside the controller's for all of them.
+    $tool = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+    $sid = (New-Object System.Security.Principal.NTAccount($User)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+    $profilePath = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+    foreach ($file in "$Root\setup.exe", "$profilePath\AppData\Local\SuperEditr\supereditr.exe") {
+      if (-not (Test-Path $file)) {
+        # Defender may have quarantined it and not recorded that yet.
+        $list = Run-Limited $tool '-Restore -ListAll' 30
+        $found = @(Find-Quarantined $list.Lines $file)
+        if ($found.Count) { $found | ForEach-Object { "quarantined: $_" } }
+        elseif ($list.Code -eq 0) { "scan: $file isn't there, nor in quarantine" }
+        else { "scan: $file isn't there, and the quarantine couldn't be read ($(if ($null -eq $list.Code) { 'no answer in 30 s' } else { "exit $($list.Code)" }))" }
+        continue
+      }
+      $scan = Run-Limited $tool "-Scan -ScanType 3 -File `"$file`" -DisableRemediation" 90
+      $threats = @($scan.Lines | Where-Object { $_ -match '^\s*Threat\s*:' } | ForEach-Object { ($_ -split ':', 2)[1].Trim() })
+      "scan: $file $(if ($null -eq $scan.Code) { "wasn't scanned: no result in 90 s" } elseif ($scan.Code -eq 0) { 'is clean' } elseif ($threats.Count) { "is flagged as $($threats -join ', ')" } else { "wasn't scanned (exit $($scan.Code))" })"
     }
   }
   'session' {

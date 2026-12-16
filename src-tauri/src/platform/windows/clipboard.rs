@@ -521,19 +521,32 @@ impl<R: Raw> Clipboard<R> {
     }
 
     /// Puts `text` on the clipboard, with `html` as its HTML version when given, marked to stay out
-    /// of clipboard history, if the clipboard is still `expected`. Returns the new sequence number,
+    /// of clipboard history, if the clipboard is still `expected`. If the write fails partway,
+    /// `snapshot` is put back before the clipboard is closed. Returns the new sequence number,
     /// which is SuperEditr's.
-    pub fn write_text(&self, expected: u32, text: &str, html: Option<&str>) -> Result<u32, WriteError> {
-        self.write(Some(expected), text, html)
+    pub fn write_text(
+        &self,
+        expected: u32,
+        text: &str,
+        html: Option<&str>,
+        snapshot: &Snapshot,
+    ) -> Result<u32, WriteError> {
+        self.write(Some(expected), text, html, Some(snapshot))
     }
 
     /// As [`Clipboard::write_text`], whatever is there: the user chose to replace without their
     /// clipboard put aside.
     pub fn write_text_anyway(&self, text: &str, html: Option<&str>) -> Result<u32, WriteError> {
-        self.write(None, text, html)
+        self.write(None, text, html, None)
     }
 
-    fn write(&self, expected: Option<u32>, text: &str, html: Option<&str>) -> Result<u32, WriteError> {
+    fn write(
+        &self,
+        expected: Option<u32>,
+        text: &str,
+        html: Option<&str>,
+        snapshot: Option<&Snapshot>,
+    ) -> Result<u32, WriteError> {
         self.settle_late();
         if !open_within(&*self.raw, Limits::default().open_wait) {
             return Err(WriteError::Held);
@@ -548,6 +561,12 @@ impl<R: Raw> Clipboard<R> {
                 self.raw.set(self.raw.html_format(), &Data::Bytes(supereditr_core::cf_html::encode(html)))
             })
             && self.raw.set(self.raw.exclude_format(), &Data::Bytes(vec![0, 0, 0, 0]));
+        if !written
+            && let Some(snapshot) = snapshot
+            && !put_back(&*self.raw, snapshot)
+        {
+            super::trace(format_args!("clipboard: write failed and the user’s clipboard couldn’t be put back"));
+        }
         self.raw.close();
         if written { Ok(self.raw.sequence()) } else { Err(WriteError::Failed) }
     }
@@ -587,6 +606,15 @@ impl<R: Raw> Clipboard<R> {
     }
 }
 
+/// Puts every format of `snapshot` on the clipboard, which is open. False if any didn't go.
+fn put_back(raw: &dyn Raw, snapshot: &Snapshot) -> bool {
+    let mut ok = raw.empty();
+    for (format, data) in &snapshot.formats {
+        ok &= raw.set(*format, data);
+    }
+    ok
+}
+
 /// Puts `snapshot` back if the clipboard's sequence number is still `ours`.
 fn restore(raw: &dyn Raw, snapshot: &Snapshot, ours: u32) -> Restore {
     if !open_within(raw, Limits::default().open_wait) {
@@ -596,10 +624,7 @@ fn restore(raw: &dyn Raw, snapshot: &Snapshot, ours: u32) -> Restore {
         raw.close();
         return Restore::Newer;
     }
-    let mut ok = raw.empty();
-    for (format, data) in &snapshot.formats {
-        ok &= raw.set(*format, data);
-    }
+    let ok = put_back(raw, snapshot);
     raw.close();
     if ok { Restore::Restored } else { Restore::Failed }
 }
@@ -876,7 +901,8 @@ pub mod system {
     use std::sync::mpsc::Sender;
     use windows::Win32::Foundation::{GetLastError, GlobalFree, HANDLE, HGLOBAL, HWND};
     use windows::Win32::Graphics::Gdi::{
-        GetEnhMetaFileBits, GetMetaFileBitsEx, HENHMETAFILE, HMETAFILE, SetEnhMetaFileBits, SetMetaFileBitsEx,
+        DeleteEnhMetaFile, DeleteMetaFile, GetEnhMetaFileBits, GetMetaFileBitsEx, HENHMETAFILE, HMETAFILE,
+        SetEnhMetaFileBits, SetMetaFileBitsEx,
     };
     use windows::Win32::System::DataExchange::{
         CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardFormatNameW,
@@ -1022,7 +1048,14 @@ pub mod system {
                     },
                     Data::Emf(bits) => {
                         let emf = SetEnhMetaFileBits(bits);
-                        !emf.0.is_null() && give(format, HANDLE(emf.0))
+                        if emf.0.is_null() {
+                            return false;
+                        }
+                        let ok = give(format, HANDLE(emf.0));
+                        if !ok {
+                            let _ = DeleteEnhMetaFile(Some(emf));
+                        }
+                        ok
                     }
                     Data::MetafilePict { mm, x, y, bits } => {
                         let metafile = SetMetaFileBitsEx(bits);
@@ -1034,7 +1067,20 @@ pub mod system {
                             &pict as *const _ as *const u8,
                             std::mem::size_of::<MetafilePict>(),
                         );
-                        global(raw).is_some_and(|handle| give(format, handle))
+                        match global(raw) {
+                            Some(handle) => {
+                                let ok = give(format, handle);
+                                if !ok {
+                                    let _ = GlobalFree(Some(HGLOBAL(handle.0)));
+                                    let _ = DeleteMetaFile(metafile);
+                                }
+                                ok
+                            }
+                            None => {
+                                let _ = DeleteMetaFile(metafile);
+                                false
+                            }
+                        }
                     }
                 }
             }
@@ -1152,6 +1198,8 @@ pub mod fake {
         pub owner: Mutex<Option<String>>,
         /// How long the reader takes to start, as SuperEditr's own program can on a busy machine.
         pub start_after: Mutex<Option<Duration>>,
+        /// The `set` that fails, counting from 0 at the next one. Cleared once it has.
+        pub fail_set: Mutex<Option<usize>>,
     }
 
     impl Fake {
@@ -1245,6 +1293,16 @@ pub mod fake {
             true
         }
         fn set(&self, format: u32, data: &Data) -> bool {
+            let mut fail = self.fail_set.lock().unwrap();
+            match *fail {
+                Some(0) => {
+                    *fail = None;
+                    return false;
+                }
+                Some(n) => *fail = Some(n - 1),
+                None => {}
+            }
+            drop(fail);
             let Data::Bytes(bytes) = data else { return false };
             self.formats.lock().unwrap().push((format, bytes.clone()));
             true
@@ -1330,7 +1388,7 @@ mod tests {
         let snapshot = clipboard.snapshot(&quick()).unwrap();
         let ids: Vec<u32> = snapshot.formats.iter().map(|(f, _)| *f).collect();
         assert_eq!(ids, [CF_UNICODETEXT, HTML, PRIVATE], "CF_TEXT and CF_OEMTEXT are made from CF_UNICODETEXT");
-        let ours = clipboard.write_text(snapshot.sequence, "They’re going", None).unwrap();
+        let ours = clipboard.write_text(snapshot.sequence, "They’re going", None, &snapshot).unwrap();
         assert_eq!(clipboard.raw().text().as_deref(), Some("They’re going"));
         assert!(clipboard.raw().get(0xC0DE).is_some(), "kept out of clipboard history");
         assert!(clipboard.raw().get(HTML).is_none(), "no HTML unless asked for");
@@ -1483,14 +1541,37 @@ mod tests {
         let clipboard = users_clipboard();
         let snapshot = clipboard.snapshot(&quick()).unwrap();
         clipboard.raw().copy_from_app("Brynlee's newer copy");
-        assert_eq!(clipboard.write_text(snapshot.sequence, "They’re going", None), Err(WriteError::Changed));
+        assert_eq!(clipboard.write_text(snapshot.sequence, "They’re going", None, &snapshot), Err(WriteError::Changed));
         assert_eq!(clipboard.raw().text().as_deref(), Some("Brynlee's newer copy"));
 
         let snapshot = clipboard.snapshot(&quick()).unwrap();
-        let ours = clipboard.write_text(snapshot.sequence, "They’re going", None).unwrap();
+        let ours = clipboard.write_text(snapshot.sequence, "They’re going", None, &snapshot).unwrap();
         clipboard.raw().copy_from_app("Kyndal's copy after the paste");
         assert_eq!(clipboard.restore(&snapshot, ours), Restore::Newer);
         assert_eq!(clipboard.raw().text().as_deref(), Some("Kyndal's copy after the paste"));
+    }
+
+    #[test]
+    fn a_write_that_fails_partway_puts_the_users_clipboard_back() {
+        let clipboard = users_clipboard();
+        let snapshot = clipboard.snapshot(&quick()).unwrap();
+        let expected: Vec<(u32, Vec<u8>)> = snapshot
+            .formats
+            .iter()
+            .map(|(format, data)| match data {
+                Data::Bytes(bytes) => (*format, bytes.clone()),
+                _ => unreachable!(),
+            })
+            .collect();
+        for fail_at in [0, 1] {
+            *clipboard.raw().fail_set.lock().unwrap() = Some(fail_at);
+            assert_eq!(
+                clipboard.write_text(clipboard.sequence(), "They’re going", None, &snapshot),
+                Err(WriteError::Failed)
+            );
+            assert_eq!(*clipboard.raw().formats.lock().unwrap(), expected, "fail_set = Some({fail_at})");
+            assert!(!clipboard.raw().open.load(Ordering::SeqCst), "closed");
+        }
     }
 
     #[test]
@@ -1551,7 +1632,7 @@ mod tests {
         let clipboard = users_clipboard();
         let snapshot = clipboard.snapshot(&quick()).unwrap();
         let html = html_paragraphs("They’re <going>").unwrap();
-        clipboard.write_text(snapshot.sequence, "They’re <going>", Some(&html)).unwrap();
+        clipboard.write_text(snapshot.sequence, "They’re <going>", Some(&html), &snapshot).unwrap();
         assert_eq!(clipboard.raw().text().as_deref(), Some("They’re <going>"));
         let written = String::from_utf8(clipboard.raw().get(HTML).unwrap()).unwrap();
         assert!(written.contains("<!--StartFragment-->They’re &lt;going&gt;<!--EndFragment-->"), "{written}");
@@ -1574,7 +1655,7 @@ mod tests {
         let clipboard = users_clipboard();
         let snapshot = clipboard.snapshot(&quick()).unwrap();
         let html = "<meta charset=\"utf-8\"><p>Brynlee’s café <strong>today</strong> 👋🏽</p>";
-        clipboard.write_text(snapshot.sequence, "Brynlee’s café today 👋🏽", Some(html)).unwrap();
+        clipboard.write_text(snapshot.sequence, "Brynlee’s café today 👋🏽", Some(html), &snapshot).unwrap();
         let payload = clipboard.raw().get(HTML).unwrap();
         assert_eq!(
             supereditr_core::cf_html::fragment(&payload),

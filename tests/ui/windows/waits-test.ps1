@@ -109,6 +109,24 @@ foreach ($file in Get-ChildItem $here -Filter *.ps1) {
     $failure = try { Get-SmokeTaskState 'denied' } catch { $_.CategoryInfo.Category }
     Is 'other status errors are reported immediately' $failure 'PermissionDenied'
     Is 'no retry after access denied' $script:Asked 1
+    # What names a file Defender took away, and the limit on asking it.
+    foreach ($name in 'Run-Limited', 'Find-Quarantined') {
+      $part = $tree.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
+      . ([scriptblock]::Create($part.Extent.Text))
+    }
+    $listed = 'The following items are quarantined:', '', 'ThreatName = Virus:Win32/QuillPoint.A',
+      '      file:C:\Other\setup.exe quarantined at 1/1/2026 1:00:00 PM (UTC)', 'ThreatName = Virus:Win32/QuillPoint.B',
+      '      file:C:\SmokeWin\setup.exe quarantined at 1/1/2026 2:00:00 PM (UTC)'
+    Is 'a quarantined file is named by its own threat' (@(Find-Quarantined $listed 'C:\SmokeWin\setup.exe') -join '/') 'Threat Name: Virus:Win32/QuillPoint.B; file:C:\SmokeWin\setup.exe quarantined at 1/1/2026 2:00:00 PM (UTC)'
+    Is 'a file not in quarantine is not' @(Find-Quarantined $listed 'C:\SmokeWin\setup').Count 0
+    $shell = (Get-Process -Id $PID).Path
+    $ran = Run-Limited $shell '-NoProfile -Command "''one''; ''two''; exit 2"' 60
+    Is 'a limited run gives the exit code' $ran.Code 2
+    Is 'and what was printed' (($ran.Lines | Where-Object { $_ }) -join '/') 'one/two'
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $ran = Run-Limited $shell '-NoProfile -Command "Start-Sleep 60"' 1
+    Is 'one past its limit gives no code' ($null -eq $ran.Code) 'True'
+    Is 'and is ended' ($clock.Elapsed.TotalSeconds -lt 30) 'True'
   }
   if ($file.Name -ne 'driver.ps1') { continue }
   # Load only what tells an antivirus block from another error, and what each case's end does with one.

@@ -427,16 +427,39 @@ done
 say "The driver: $state"
 admin stop > /dev/null
 
-# Before the rollback, which takes the antivirus's own record with it.
-antivirus="$(admin detections "$REMOTE" "$USER_NAME" 2>&1)" || antivirus="Couldn't read what Windows' antivirus found: $antivirus"
-printf '%s\n' "$antivirus" > "$OUT/antivirus.txt"
-say "$antivirus"
-
 copy_to -r "$VM:C:/SmokeWin/out" "$OUT/vm" || say "Couldn't fetch the results"
 for f in results.tsv summary.txt capture.log timings.tsv; do [[ -f "$OUT/vm/$f" ]] && mv "$OUT/vm/$f" "$OUT/"; done
 # Next to the console's photographs, if any.
 [[ -d "$OUT/vm/shots" ]] && find "$OUT/vm/shots" -type f -exec mv {} "$OUT/shots/" \;
 rm -rf "$OUT/vm"
+
+# What the antivirus found, read before the rollback, which takes its record along. It comes after the
+# results are saved and has a time limit well inside the lock's, so a scan that hangs costs neither.
+# The reader runs as a process group of its own (set -m), so ending it ends its ssh too, and writes
+# straight to the file, so what it had read by then is kept.
+SCAN_LIMIT="${SMOKE_WIN_SCAN_LIMIT:-300}"
+save_antivirus() {
+  local reader ticks=0 raw="$OUT/antivirus.raw" missed=""
+  set -m
+  retry_ssh ssh "${SSH_OPTS[@]}" "$VM" "powershell -NoProfile -ExecutionPolicy Bypass -File $REMOTE\\admin.ps1 detections $REMOTE $USER_NAME" > "$raw" 2>&1 < /dev/null &
+  reader=$!
+  set +m
+  while kill -0 "$reader" 2> /dev/null; do
+    if ((ticks++ >= SCAN_LIMIT * 5)); then
+      kill -- "-$reader" 2> /dev/null
+      missed=": no answer in $SCAN_LIMIT s"
+      break
+    fi
+    command sleep 0.2
+  done
+  if wait "$reader" 2> /dev/null; then missed=""; else missed="Couldn't read all that Windows' antivirus found$missed"; fi
+  { tr -d '\r' < "$raw"; [[ -z "$missed" ]] || printf '%s\n' "$missed"; } > "$OUT/antivirus.txt"
+  rm -f "$raw"
+}
+keep_lock
+save_antivirus
+say "$(cat "$OUT/antivirus.txt")"
+keep_lock
 vm "Remove-Item -Recurse -Force $REMOTE -ErrorAction SilentlyContinue" > /dev/null
 
 [[ -f "$OUT/summary.txt" ]] && cat "$OUT/summary.txt"

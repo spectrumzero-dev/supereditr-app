@@ -16,7 +16,7 @@ export interface Review {
   timing: string;
   error: string;
   changedTokens: string[];
-  /** `changedTokens` is being asked for again, for a result that arrived with changes turned down. */
+  /** `changedTokens` is being asked for again, for the text as now chosen, or couldn't be read. */
   checking: boolean;
   /** The author's own terms a rewrite would have dropped; those changes start out rejected. */
   keptTerms: KeptTerm[];

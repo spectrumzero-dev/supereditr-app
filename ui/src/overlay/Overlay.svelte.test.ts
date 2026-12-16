@@ -271,4 +271,27 @@ describe("the review panel", () => {
     expect(screen.getByText(/this version changes 12, 120/)).toBeTruthy();
     expect(replaceKey()).not.toBeNull();
   });
+
+  it("replaces and copies nothing until the text as chosen has been checked", async () => {
+    await openReview();
+    await engine("proofread", 0, done(fixes));
+    await fireEvent.keyDown(window, { key: "ArrowRight" });
+
+    let checked!: (changed: string[]) => void;
+    vi.mocked(ipc.checkProtectedTokens).mockReturnValueOnce(new Promise((resolve) => (checked = resolve)));
+    await fireEvent.keyDown(window, { key: " " });
+    await fireEvent.keyDown(window, { key: "Enter" });
+    await fireEvent.keyDown(window, { key: "c", metaKey: true });
+    expect(ipc.apply).not.toHaveBeenCalled();
+    expect(ipc.copy).not.toHaveBeenCalled();
+    checked([]);
+    await vi.waitFor(() => expect(replaceKey()).not.toBeNull());
+
+    // A check that fails leaves the text unusable and says what to do.
+    vi.mocked(ipc.checkProtectedTokens).mockRejectedValueOnce(new Error("no answer"));
+    await fireEvent.keyDown(window, { key: " " });
+    await vi.waitFor(() => expect(screen.getByText(/Press R to try again/)).toBeTruthy());
+    await fireEvent.keyDown(window, { key: "Enter" });
+    expect(ipc.apply).not.toHaveBeenCalled();
+  });
 });

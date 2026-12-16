@@ -111,12 +111,8 @@
     const carried = carryRejected(turnedDown, review.view);
     // Changes that would drop the author's own terms start out rejected (␣ accepts one).
     rejected = event.type === "done" ? new Set([...event.kept, ...carried]) : carried;
-    // The result's protected tokens were checked without those, so it can't be used until they're
-    // checked again.
-    if (review.complete && carried.size) {
-      review = { ...review, checking: true };
-      checkProtected();
-    }
+    // The result's protected tokens were checked without those.
+    if (carried.size) checkProtected();
   }
 
   /** Shows a style's result: the one this selection already has, or the AI's. `fresh` (R) asks the AI again. */
@@ -151,15 +147,18 @@
     checkProtected();
   }
 
-  /** Asks again which protected tokens the text as now chosen would change. */
+  /** Asks again which protected tokens the text as now chosen would change. The text can't be
+   *  replaced or copied until the answer for it is in. */
   function checkProtected() {
     if (!session || !view || !review.complete) return;
     const sessionId = session.id;
     const checkedRun = run;
     const check = ++protectedCheck;
+    review = { ...review, checking: true };
     ipc.checkProtectedTokens(sessionId, applyView(view, rejected)).catch(() => null).then((changedTokens) => {
       if (session?.id !== sessionId || run !== checkedRun || check !== protectedCheck) return;
-      review = { ...review, checking: false, changedTokens: changedTokens ?? review.changedTokens };
+      if (changedTokens) review = { ...review, checking: false, changedTokens };
+      else showFlash("Couldn’t check the text for changed numbers and links. Press R to try again.", 4000);
     });
   }
 

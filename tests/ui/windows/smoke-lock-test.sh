@@ -218,7 +218,8 @@ contains "and what the antivirus had said by then" "$(cat "$F/out/antivirus.txt"
 contains "and says the scan didn't end" "$said" "no answer in 1 s"
 check "and rolls back" "$events" "rollback clean; tests; rollback clean"
 check "and leaves no lock" "$(lock_left)" ""
-check "and no connection open" "$(kill -0 "$(<"$F/hanging")" 2> /dev/null && echo open)" ""
+# A container without an init process keeps an ended process listed, as a zombie (Z).
+check "and no connection open" "$(ps -o stat= -p "$(<"$F/hanging")" | grep -v '^ *Z')" ""
 
 # The antivirus refuses the installer as it is copied: the run fails, with what the antivirus found.
 smoke upload-refused FAKE_UPLOAD_FAIL=1 -- --from-snapshot clean

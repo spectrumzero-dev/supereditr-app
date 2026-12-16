@@ -2,11 +2,11 @@
   import { onMount, tick } from "svelte";
   import { slide } from "svelte/transition";
   import DiffText from "../lib/DiffText.svelte";
-  import { applyView } from "../lib/diff";
+  import { applyView, changes } from "../lib/diff";
   import type { EngineEvent, SessionPayload, StatusPayload } from "../lib/types";
   import { ipc } from "./ipc";
   import { keyAction, viewOf, type KeyPress } from "./panel";
-  import { carryRejected, emptyReview, isCurrentRun, notReplacing, offerAnyway, reduce, runRequest, startReplacing, type Replacing, type Review } from "./review";
+  import { carryRejected, emptyReview, isCurrentRun, notReplacing, offerAnyway, reduce, runRequest, sameChange, startReplacing, type Replacing, type Review } from "./review";
   import { closeTips, countTip } from "./tips";
   import { words } from "../lib/platform";
 
@@ -31,6 +31,9 @@
   }
 
   let rejected = $state(new Set<number>());
+  /** The changes the author turned down in this run. One can be missing from a result that is still
+   *  arriving and come back in a later one, so they're kept apart from the result shown. */
+  let turnedDown: ReturnType<typeof changes> = [];
   let focusedId = $state<number | null>(null);
   /** The panel takes the review keys: a review the user opened, or "use keyboard". */
   let keyboard = $state(true);
@@ -86,6 +89,7 @@
     notice = "";
     noticeCopy = null;
     rejected = new Set();
+    turnedDown = [];
     focusedId = null;
     keyboard = !next.auto;
     showTips = keyboard && countTip(next.alwaysShowTips);
@@ -104,11 +108,15 @@
     review = reduce(review, event, fromEarlier);
     if (review.view === before) return;
     // What the author turned down while the answer was still arriving stays turned down.
-    const carried = carryRejected(before, rejected, review.view);
+    const carried = carryRejected(turnedDown, review.view);
     // Changes that would drop the author's own terms start out rejected (␣ accepts one).
     rejected = event.type === "done" ? new Set([...event.kept, ...carried]) : carried;
-    // The result's protected tokens were checked without those.
-    if (event.type === "done" && carried.size) checkProtected();
+    // The result's protected tokens were checked without those, so it can't be used until they're
+    // checked again.
+    if (review.complete && carried.size) {
+      review = { ...review, checking: true };
+      checkProtected();
+    }
   }
 
   /** Shows a style's result: the one this selection already has, or the AI's. `fresh` (R) asks the AI again. */
@@ -120,6 +128,7 @@
     resetCopy();
     review = emptyReview();
     rejected = new Set();
+    turnedDown = [];
     focusedId = null;
     ipc.runPreset(session.id, run, runRequest(id, instruction, fresh));
   }
@@ -134,8 +143,11 @@
   function toggle(id: number) {
     resetCopy();
     const next = new Set(rejected);
-    next.has(id) ? next.delete(id) : next.add(id);
+    const accepting = next.has(id);
+    accepting ? next.delete(id) : next.add(id);
     rejected = next;
+    const change = changes(view).find((c) => c.id === id);
+    if (change) turnedDown = [...turnedDown.filter((t) => !sameChange(t, change)), ...(accepting ? [] : [change])];
     checkProtected();
   }
 
@@ -145,11 +157,10 @@
     const sessionId = session.id;
     const checkedRun = run;
     const check = ++protectedCheck;
-    ipc.checkProtectedTokens(sessionId, applyView(view, rejected)).then((changedTokens) => {
-      if (changedTokens && session?.id === sessionId && run === checkedRun && check === protectedCheck) {
-        review = { ...review, changedTokens };
-      }
-    }).catch(() => {});
+    ipc.checkProtectedTokens(sessionId, applyView(view, rejected)).catch(() => null).then((changedTokens) => {
+      if (session?.id !== sessionId || run !== checkedRun || check !== protectedCheck) return;
+      review = { ...review, checking: false, changedTokens: changedTokens ?? review.changedTokens };
+    });
   }
 
   async function apply() {

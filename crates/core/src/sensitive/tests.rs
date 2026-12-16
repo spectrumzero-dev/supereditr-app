@@ -332,3 +332,24 @@ fn tells_references_from_passwords_by_their_whole_shape() {
         assert!(!refers_elsewhere(password), "{password} should count as a password");
     }
 }
+
+#[test]
+fn a_label_inside_anothers_window_is_still_read() {
+    let key = random(40);
+    let filler = "の説明をここに書いておきますので後でゆっくり読んでください、";
+    for text in [
+        format!("日本語token{filler}{filler} token {key}"),
+        format!("The token is explained below, at some length, in words, and my token is {key}"),
+        format!("token\ntoken\n{key}"),
+    ] {
+        assert_eq!(find(&text).map(|found| found.name), Some("a key or token"), "{text}");
+    }
+}
+
+#[test]
+fn many_labels_in_one_long_word_are_checked_quickly() {
+    let text = "token,".repeat(50_000);
+    let started = std::time::Instant::now();
+    assert_eq!(find(&text), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+}

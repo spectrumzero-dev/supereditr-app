@@ -107,6 +107,8 @@ describe("the review panel", () => {
     await engine("proofread", 0, { type: "partial", view: partly, firstTokenMs: 300, source: "claude-haiku-5-5" });
     await fireEvent.click(screen.getByRole("button", { name: /Brynlee/ }));
     // The finished answer numbers its changes afresh: the same change is now the second.
+    // A retry starts again with a preview that hasn't reached it yet.
+    await engine("proofread", 0, { type: "partial", view: { segments: [], pending: session.text, changeCount: 0 }, firstTokenMs: 300, source: "claude-haiku-5-5" });
     const whole: DiffView = {
       segments: [
         { type: "change", id: 0, old: "Rhyan", new: "Rhyan,", kind: "punctuation", oldStart: 0 },
@@ -117,7 +119,15 @@ describe("the review panel", () => {
       pending: "",
       changeCount: 2,
     };
+    // Nothing can be replaced until the text as chosen has been checked for protected words.
+    let checked!: (changed: string[]) => void;
+    vi.mocked(ipc.checkProtectedTokens).mockReturnValueOnce(new Promise((resolve) => (checked = resolve)));
     await engine("proofread", 0, done(whole));
+    expect(replaceKey()).toBeNull();
+    await fireEvent.keyDown(window, { key: "Enter" });
+    expect(ipc.apply).not.toHaveBeenCalled();
+    checked([]);
+    await vi.waitFor(() => expect(replaceKey()).not.toBeNull());
     await fireEvent.click(replaceKey()!);
     expect(vi.mocked(ipc.apply).mock.calls[0]).toEqual([7, "Rhyan, met brynlee at QuillPoint.", false]);
   });

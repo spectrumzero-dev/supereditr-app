@@ -11,7 +11,8 @@
     slot: string;
     labelledby: string;
     describedby: string;
-    onchange: (value: string) => void;
+    /** `slot` is the one the shortcut was recorded for, which may no longer be the one shown. */
+    onchange: (value: string, slot: string) => void;
     placeholder?: string;
   }
   let { value, slot, labelledby, describedby, onchange, placeholder = "Record shortcut" }: Props = $props();
@@ -55,22 +56,24 @@
     recording = true;
   }
 
-  /** Counts shortcuts recorded, so a check that answers after a newer one was recorded changes nothing. */
-  let recorded = 0;
+  /** Counts shortcuts recorded for each slot, so a check that answers after a newer one was recorded
+   *  for the same slot changes nothing. */
+  const recorded: Record<string, number> = {};
 
   async function finish(accelerator: string) {
-    const turn = ++recorded;
+    const recordedFor = slot;
+    const turn = (recorded[recordedFor] = (recorded[recordedFor] ?? 0) + 1);
     setRecording(false);
     problem = "";
     if (accelerator) {
-      const conflict = await api.checkShortcut(accelerator, slot);
-      if (turn !== recorded) return;
+      const conflict = await api.checkShortcut(accelerator, recordedFor);
+      if (turn !== recorded[recordedFor]) return;
       if (conflict) {
-        problem = `${keySymbols(accelerator)}: ${conflict}`;
+        if (slot === recordedFor) problem = `${keySymbols(accelerator)}: ${conflict}`;
         return;
       }
     }
-    onchange(accelerator);
+    onchange(accelerator, recordedFor);
   }
 
   // Clicking a button doesn't focus it in macOS's web view, so keys are caught on the window while

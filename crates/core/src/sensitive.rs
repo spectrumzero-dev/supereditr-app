@@ -25,7 +25,9 @@ pub struct Rule {
     pub name: &'static str,
     /// A regular expression in Rust's `regex` syntax, which runs in time linear in the text, so no
     /// selection can make the check slow. Named patterns start at the token and pass the whole
-    /// match to `accept`. Heuristics pass capture group 1 when present, or the whole match.
+    /// match to `accept`. Heuristics pass capture group 1 when present, or the whole match. A group
+    /// named `window` is text after a label that may hold another label, so when `accept` refuses it
+    /// the search goes on from the window's start.
     /// Word boundaries are `(?-u:\b)`, which counts only ASCII letters as part of a word: a plain
     /// `\b` finds no boundary between Japanese, Chinese or accented text and a key right beside it.
     pub pattern: &'static str,
@@ -190,10 +192,10 @@ const HEURISTIC_RULES: &[Rule] = &[
     },
     // A random-looking string a few words after "token", "secret", "API key" and the like: "my
     // token is …". Finish any word reached within the search window, so a candidate isn't tested
-    // using only a prefix.
+    // using only a prefix; the limit keeps many labels in one long word from each reading all of it.
     Rule {
         name: "a key or token",
-        pattern: r"(?i)(?-u:\b)(?:(?:api|access|secret|private)[ _-]?key|password|passphrase|secret|token)s?(?-u:\b)([^\r\n]{1,60}\S*)",
+        pattern: r"(?i)(?-u:\b)(?:(?:api|access|secret|private)[ _-]?key|password|passphrase|secret|token)s?(?-u:\b)(?<window>[^\r\n]{1,60}(?-u:[!-~]){0,128})",
         accept: has_random_string,
         source: "credentials shared in messages and notes",
     },
@@ -201,7 +203,7 @@ const HEURISTIC_RULES: &[Rule] = &[
     // the label immediately before the break.
     Rule {
         name: "a key or token",
-        pattern: r"(?i)(?-u:\b)(?:(?:api|access|secret|private)[ _-]?key|password|passphrase|secret|token)s?(?-u:\b)(?:[ \t]+(?:is|was))?[ \t]*[:=]?[ \t]*\r?\n[ \t]*(\S+)",
+        pattern: r"(?i)(?-u:\b)(?:(?:api|access|secret|private)[ _-]?key|password|passphrase|secret|token)s?(?-u:\b)(?:[ \t]+(?:is|was))?[ \t]*[:=]?[ \t]*\r?\n[ \t]*(?<window>\S+)",
         accept: has_random_string,
         source: "credentials shared in messages and notes",
     },
@@ -257,11 +259,15 @@ fn first_match(text: &str) -> Option<(usize, usize)> {
                     .find(|found| (rule.accept)(found.as_str()))
                     .map(|found| (found.start(), index));
             }
-            regex
-                .captures_iter(text)
-                .find(|found| (rule.accept)(found.get(1).or(found.get(0)).map_or("", |m| m.as_str())))
-                .and_then(|found| found.get(0))
-                .map(|whole| (whole.start(), index))
+            let mut from = 0;
+            while let Some(found) = regex.captures_at(text, from) {
+                let whole = found.get(0)?;
+                if (rule.accept)(found.get(1).unwrap_or(whole).as_str()) {
+                    return Some((whole.start(), index));
+                }
+                from = found.name("window").map_or(whole.end(), |window| window.start());
+            }
+            None
         })
         .min_by_key(|&(start, index)| (line(start), index))
 }

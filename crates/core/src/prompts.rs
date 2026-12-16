@@ -288,13 +288,16 @@ pub fn clean_output(original: &str, raw: &str) -> String {
     format!("{leading}{text}{trailing}")
 }
 
-/// `text` without the `<text>` tag around the reply. A selection that itself starts with one keeps its
-/// own, so there only a second tag counts as the reply's.
+/// `text` without the `<text>` tag around the reply. A selection that itself starts with such tags
+/// keeps them, so only one more than it has counts as the reply's.
 fn strip_opening_tag<'a>(original: &str, text: &'a str) -> &'a str {
-    match text.strip_prefix("<text>") {
-        Some(rest) if !original.trim_start().starts_with("<text>") || rest.trim_start().starts_with("<text>") => rest,
-        _ => text,
-    }
+    if opening_tags(text) > opening_tags(original) { text.strip_prefix("<text>").unwrap_or(text) } else { text }
+}
+
+/// How many `<text>` tags `text` starts with.
+fn opening_tags(text: &str) -> usize {
+    std::iter::successors(text.trim_start().strip_prefix("<text>"), |rest| rest.trim_start().strip_prefix("<text>"))
+        .count()
 }
 
 /// Streaming counterpart of [`clean_output`]: hides a partially received `<text>` tag, any
@@ -429,6 +432,9 @@ mod tests {
         for raw in [fixed.to_string(), format!("<text>{fixed}</text>"), format!("<text>\n{fixed}\n</text>")] {
             assert_eq!(clean_output(original, &raw), fixed, "{raw:?}");
         }
+        let nested = "<text><text>the draft</text></text>";
+        assert_eq!(clean_output(nested, nested), nested);
+        assert_eq!(clean_output(nested, &format!("<text>\n{nested}\n</text>")), nested);
         assert_eq!(clean_partial(original, "<text>the dr"), "<text>the dr");
         assert_eq!(clean_partial(original, "<text><text>the dr"), "<text>the dr");
     }

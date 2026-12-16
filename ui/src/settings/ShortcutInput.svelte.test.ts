@@ -12,11 +12,11 @@ const pauseShortcuts = vi.fn(
       else resolve([]);
     }),
 );
-const checkShortcut = vi.fn(async (_accelerator: string): Promise<string | null> => null);
+const checkShortcut = vi.fn(async (_accelerator: string, _slot: string): Promise<string | null> => null);
 vi.mock("./ipc", () => ({
   api: {
     pauseShortcuts: (paused: boolean) => pauseShortcuts(paused),
-    checkShortcut: (accelerator: string) => checkShortcut(accelerator),
+    checkShortcut: (accelerator: string, slot: string) => checkShortcut(accelerator, slot),
   },
 }));
 
@@ -45,6 +45,21 @@ describe("ShortcutInput", () => {
     expect(screen.queryByText("Type shortcut…")).toBeNull();
   });
 
+  it("saves a shortcut for the slot it was recorded for, even when another is shown by then", async () => {
+    let answer!: (conflict: string | null) => void;
+    checkShortcut.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const onchange = vi.fn();
+    const { rerender } = render(ShortcutInput, { ...props, slot: "preset:formal", onchange });
+    await fireEvent.click(screen.getByRole("button"));
+    finishPause([]);
+    await screen.findByText("Type shortcut…");
+    await fireEvent.keyDown(window, { key: "e", code: "KeyE", ctrlKey: true, altKey: true });
+    await vi.waitFor(() => expect(checkShortcut).toHaveBeenLastCalledWith("Control+Alt+E", "preset:formal"));
+    await rerender({ slot: "preset:casual" });
+    answer(null);
+    await vi.waitFor(() => expect(onchange.mock.calls).toEqual([["Control+Alt+E", "preset:formal"]]));
+  });
+
   it("keeps the shortcut recorded last, whatever order the checks answer in", async () => {
     const answers: ((conflict: string | null) => void)[] = [];
     checkShortcut.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
@@ -65,7 +80,7 @@ describe("ShortcutInput", () => {
     answers[0](null);
     await tick();
     await tick();
-    expect(onchange.mock.calls).toEqual([["Control+Alt+J"]]);
+    expect(onchange.mock.calls).toEqual([["Control+Alt+J", "review"]]);
     checkShortcut.mockImplementation(async () => null);
   });
 

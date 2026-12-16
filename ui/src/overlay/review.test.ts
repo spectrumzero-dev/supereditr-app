@@ -36,16 +36,22 @@ describe("rejections carried to the next result", () => {
   const of = (...segments: DiffView["segments"]): DiffView => ({ segments, pending: "", changeCount: segments.length });
 
   it("follows the change, not its number", () => {
-    const before = of(change(0, 10, "teh", "the"));
     const after = of(change(0, 0, "Hi", "Hi,"), change(1, 10, "teh", "the"));
-    expect(carryRejected(before, new Set([0]), after)).toEqual(new Set([1]));
+    expect(carryRejected([change(0, 10, "teh", "the")], after)).toEqual(new Set([1]));
   });
 
   it("drops a rejection whose change is worded or placed differently now", () => {
-    const before = of(change(0, 10, "teh", "the"));
-    expect(carryRejected(before, new Set([0]), of(change(0, 10, "teh", "that")))).toEqual(new Set());
-    expect(carryRejected(before, new Set([0]), of(change(0, 20, "teh", "the")))).toEqual(new Set());
-    expect(carryRejected(null, new Set([0]), before)).toEqual(new Set());
+    const turnedDown = [change(0, 10, "teh", "the")];
+    expect(carryRejected(turnedDown, of(change(0, 10, "teh", "that")))).toEqual(new Set());
+    expect(carryRejected(turnedDown, of(change(0, 20, "teh", "the")))).toEqual(new Set());
+    expect(carryRejected(turnedDown, null)).toEqual(new Set());
+  });
+
+  it("holds the result back while its protected words are checked again", () => {
+    const done = { ...emptyReview(), view: of(change(0, 10, "teh", "the")), complete: true, phase: "done" } as const;
+    expect([canUse(done), footerAction(done, true)]).toEqual([true, "replace"]);
+    const checking = { ...done, checking: true };
+    expect([canUse(checking), footerAction(checking, true)]).toEqual([false, "working"]);
   });
 });
 

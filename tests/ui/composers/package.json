@@ -18,7 +18,7 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "slate": "0.147.8",
-    "slate-dom": "0.147.3",
+    "slate-dom": "0.147.10",
     "slate-react": "0.147.9"
   }
 }

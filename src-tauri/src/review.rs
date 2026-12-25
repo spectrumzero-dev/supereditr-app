@@ -1043,7 +1043,7 @@ impl std::fmt::Display for AutoOutcome {
             Self::ReviewOpen => write!(f, "skipped: a review opened with the shortcut is showing"),
             Self::Superseded => write!(f, "skipped: a newer selection or keystroke replaced this one"),
             Self::OwnWindow => write!(f, "skipped: SuperEditr's own window is in front"),
-            Self::Excluded => write!(f, "skipped: the app is excluded in Settings"),
+            Self::Excluded => write!(f, "skipped: the app is excluded"),
             Self::NotTrusted => write!(f, "skipped: Accessibility permission isn't granted"),
             Self::ReadFailed(error) => write!(f, "skipped: the selection couldn't be read ({error})"),
             Self::Retrying { attempt, of } => write!(f, "no selection yet, reading again ({attempt} of {of})"),

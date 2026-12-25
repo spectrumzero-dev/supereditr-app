@@ -7,6 +7,7 @@ use crate::diff::{self, DiffView, Segment};
 use harper_core::linting::{Lint, LintGroup, LintKind, Linter, Suggestion};
 use harper_core::spell::{Dictionary, FstDictionary, MergedDictionary, MutableDictionary};
 use harper_core::{Dialect, DictWordMetadata, Document};
+use std::cmp::Ordering;
 use std::sync::{Arc, LazyLock, Mutex};
 
 pub struct LocalChecker {
@@ -69,6 +70,9 @@ impl LocalChecker {
         for rule in INFORMAL_BY_CHOICE {
             linter.config.set_rule_enabled(rule, false);
         }
+        // This rule splits any unknown word that happens to divide into two known ones ("telco" →
+        // "tel co"). Harper lists the real mistakes ("alot" → "a lot") in rules of their own.
+        linter.config.set_rule_enabled("SplitWords", false);
         Self { linter: Mutex::new(linter), dictionary, dialect, words: words.to_vec() }
     }
 
@@ -174,7 +178,8 @@ fn held_shift(word: &str, dictionary: &FstDictionary) -> bool {
 }
 
 /// Whether an unknown word is one or two letters from a real one ("tomorow"), so a typo rather
-/// than the author's own term.
+/// than the author's own term. Looser than [`typing_slip`] on purpose: a word taken for the author's
+/// term has the AI's correction of it rejected, so any likely typo must count as one here.
 fn near_miss(word: &str, dictionary: &FstDictionary) -> bool {
     let allowed = if word.chars().count() >= 8 { 2 } else { 1 };
     !dictionary.fuzzy_match_str(&word.to_lowercase(), allowed, 1).is_empty()
@@ -204,9 +209,10 @@ fn guesses_a_possessive(lint: &Lint, fix: &Suggestion, text: &[char]) -> bool {
         && lower(fix).strip_suffix("'s").is_some_and(|stem| lower(word) != format!("{stem}s"))
 }
 
-/// Keeps a fix to a word the dictionary doesn't know only when it is a near miss ("teh" → "the",
-/// "realy" → "really"). An unfamiliar word is more often a term the dictionary lacks
-/// ("glanceable", "KPI") than a typo, and Harper's best guess for it ("changeable") is wrong.
+/// Keeps a fix to a word the dictionary doesn't know only when the word looks like the fix mistyped
+/// ("teh" → "the", "realy" → "really"; see [`typing_slip`]). An unfamiliar word is more often a term
+/// the dictionary lacks ("glanceable", "KPI") than a typo, and Harper's best guess for it
+/// ("changeable") is wrong.
 /// Fixes to known words used wrongly ("their" → "they're") are rules, and are kept.
 fn confident_spelling(lint: &Lint, fix: &Suggestion, text: &[char], dictionary: &dyn Dictionary) -> bool {
     let Some(word) = text.get(lint.span.start..lint.span.end) else { return false };
@@ -237,8 +243,47 @@ fn confident_spelling(lint: &Lint, fix: &Suggestion, text: &[char], dictionary: 
     }
     let Suggestion::ReplaceWith(fix) = fix else { return false };
     let lower = |w: &[char]| w.iter().flat_map(|c| c.to_lowercase()).collect::<Vec<char>>();
-    let allowed = if word.len() >= 8 { 2 } else { 1 };
-    edit_distance(&lower(word), &lower(fix)) <= allowed
+    typing_slip(&lower(word), &lower(fix), dictionary)
+}
+
+/// Whether `word` is `fix` with a common typing slip in it. Being a letter or two from a known word
+/// is not enough, because many newer words are ("qubit" and "quit", "listicle" and "testicle").
+/// Both are lowercase. The slips are:
+/// - letters doubled or left single ("tomorow", "untill");
+/// - two neighboring letters swapped ("teh");
+/// - one letter missing ("goverment");
+/// - one vowel for another ("seperate");
+/// - any other single letter in a word of eight letters or more ("availaible"), which is seldom that
+///   close to a word it isn't, unless its first letter changes or it joins two known words
+///   ("lifestream", one letter from "livestream").
+fn typing_slip(word: &[char], fix: &[char], dictionary: &dyn Dictionary) -> bool {
+    let single = |w: &[char]| {
+        let mut letters = w.to_vec();
+        letters.dedup();
+        letters
+    };
+    if single(word) == single(fix) {
+        return true;
+    }
+    if edit_distance(word, fix) != 1 {
+        return false;
+    }
+    let differing: Vec<(char, char)> = word.iter().copied().zip(fix.iter().copied()).filter(|(a, b)| a != b).collect();
+    let vowel = |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y');
+    let slip = match word.len().cmp(&fix.len()) {
+        Ordering::Less => true,
+        // One edit between words of the same length is a swap or one letter for another.
+        Ordering::Equal => differing.len() == 2 || differing.iter().all(|&(a, b)| vowel(a) && vowel(b)),
+        Ordering::Greater => false,
+    };
+    slip || (word.len() >= 8 && word.first() == fix.first() && !joins_known_words(word, dictionary))
+}
+
+/// Whether a word is two words the dictionary knows written as one ("wireframe"). Each has four
+/// letters or more: shorter ones turn up by chance inside other words.
+fn joins_known_words(word: &[char], dictionary: &dyn Dictionary) -> bool {
+    (4..word.len().saturating_sub(3))
+        .any(|at| dictionary.contains_word(&word[..at]) && dictionary.contains_word(&word[at..]))
 }
 
 /// Whether a fix only changes the case of a capitalized word the dictionary lists exactly as
@@ -400,12 +445,66 @@ mod tests {
     }
 
     #[test]
+    fn keeps_newer_words_close_to_known_ones() {
+        let checker = LocalChecker::new(Dialect::American, &[]);
+        let fixed = |text: &str| diff::apply(&checker.check(text), &Default::default());
+        for text in [
+            "We wrote a listicle about travel.",
+            "Share the wireframe today.",
+            "Each qubit is noisy.",
+            // One letter from "livestream", but "life" and "stream" are words.
+            "Post it to the lifestream today.",
+            // Both split into two known words.
+            "Add chia to the bowl.",
+            "The telco raised its prices.",
+        ] {
+            assert_eq!(fixed(text), text);
+        }
+        // Words often run together by mistake are still split.
+        assert_eq!(fixed("I like it alot."), "I like it a lot.");
+    }
+
+    #[test]
+    fn fixes_typing_slips() {
+        let checker = LocalChecker::new(Dialect::American, &[]);
+        let fixed = |text: &str| diff::apply(&checker.check(text), &Default::default());
+        for (typo, word) in [
+            ("tomorow", "tomorrow"),        // a letter left single
+            ("untill", "until"),            // a letter doubled
+            ("accomodatte", "accommodate"), // both at once
+            ("recieve", "receive"),         // two letters swapped
+            ("goverment", "government"),    // a letter missing
+            ("seperate", "separate"),       // one vowel for another
+            ("availaible", "available"),    // an extra letter in a long word
+        ] {
+            assert_eq!(fixed(&format!("They said {typo} twice.")), format!("They said {word} twice."));
+        }
+    }
+
+    #[test]
+    fn tells_a_typing_slip_from_another_word() {
+        let dictionary = FstDictionary::curated();
+        let slip = |word: &str, fix: &str| {
+            let chars = |s: &str| s.chars().collect::<Vec<char>>();
+            typing_slip(&chars(word), &chars(fix), dictionary.as_ref())
+        };
+        assert!(slip("teh", "the") && slip("realy", "really"));
+        assert!(!slip("qubit", "quit"), "an extra letter in a short word");
+        assert!(!slip("centuty", "century"), "a consonant for another in a short word");
+        assert!(!slip("listicle", "testicle"), "two letters");
+        assert!(slip("availsble", "available") && !slip("svailable", "available"), "the first letter changes");
+        assert!(!slip("lifestream", "livestream"), "two known words");
+    }
+
+    #[test]
     fn a_misspelling_never_becomes_a_guessed_possessive() {
         let checker = LocalChecker::new(Dialect::American, &[]);
         let fixed = |text: &str| diff::apply(&checker.check(text), &Default::default());
-        // The dictionary's first guess is "dynamic's", two letters away, as "dynamism" is.
-        assert_eq!(fixed("We want more dynamicism when scrolling."), "We want more dynamism when scrolling.");
-        // With no other guess close enough, the word stays as written.
+        // The dictionary's first guesses are "pose's" and "ninth's".
+        assert_eq!(fixed("They posess a map."), "They possess a map.");
+        assert_eq!(fixed("It was built in the ninties."), "It was built in the nineties.");
+        // When no other guess is a typing slip away, the word stays as written.
+        assert_eq!(fixed("We want more dynamicism when scrolling."), "We want more dynamicism when scrolling.");
         assert_eq!(fixed("We talked about sillyism again."), "We talked about sillyism again.");
         // A missing apostrophe is still put back.
         assert_eq!(fixed("I think thats fine."), "I think that's fine.");
@@ -418,9 +517,10 @@ mod tests {
         let fixed = |text: &str| diff::apply(&checker.check(text), &Default::default());
         assert_eq!(fixed("I am taking Rhyan to tennis lessons."), "I am taking Rhyan to tennis lessons.");
         assert_eq!(fixed("Notes for Kyndal, then call Rhyan."), "Notes for Kyndal, then call Rhyan.");
-        // At the start of a sentence a capitalized word may be a typo, so Harper's fix stands.
+        // At the start of a sentence a capitalized word may be a typo, so it is judged like any other.
         assert_eq!(fixed("Teh lesson is today."), "The lesson is today.");
-        assert_eq!(fixed("Rhyan has tennis today."), "Ryan has tennis today.");
+        // An extra letter in a short word is no typing slip, so a name stays there too.
+        assert_eq!(fixed("Rhyan has tennis today."), "Rhyan has tennis today.");
     }
 
     #[test]
@@ -451,9 +551,11 @@ mod tests {
 
     #[test]
     fn learns_the_authors_words() {
-        let checker = LocalChecker::new(Dialect::American, &["Rhyan".into(), "1234 Glenmoor Ct".into()]);
+        let checker = LocalChecker::new(Dialect::American, &["Kyndall".into(), "1234 Glenmoor Ct".into()]);
         let fixed = |text: &str| diff::apply(&checker.check(text), &Default::default());
-        assert_eq!(fixed("Rhyan has tennis today."), "Rhyan has tennis today.");
+        assert_eq!(fixed("Kyndall has tennis today."), "Kyndall has tennis today.");
+        let unlisted = LocalChecker::new(Dialect::American, &[]).check("Kyndall has tennis today.");
+        assert!(unlisted.change_count > 0, "the name is kept because it is listed");
         assert_eq!(fixed("Glenmoor is closed. Teh lesson moved."), "Glenmoor is closed. The lesson moved.");
     }
 

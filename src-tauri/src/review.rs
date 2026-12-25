@@ -253,8 +253,9 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
     }
 
     /// Says what became of a replacement that didn't apply: a copy-only one puts the suggestion on
-    /// the clipboard, unless the user copied something since it was refused; an uncertain one, or one that couldn't put the clipboard aside, leaves the
-    /// clipboard alone and offers the suggestion to copy.
+    /// the clipboard, unless the user copied something since it was refused; an uncertain one, or one
+    /// that couldn't put the clipboard aside, leaves the clipboard alone and offers the suggestion to
+    /// copy.
     async fn show_outcome(&self, replaced: Replaced, suggestion: String) -> Option<String> {
         let Replaced { outcome, clipboard } = replaced;
         if copies_suggestion(&outcome) {

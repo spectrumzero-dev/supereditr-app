@@ -394,8 +394,8 @@ it("opens each third-party package's source from its expanded row", async () => 
   await fireEvent.click(source);
   expect(open).toHaveBeenCalledWith(source.textContent, "_blank");
 
-  await fireEvent.click(screen.getByRole("button", { name: /^clsx [\d.]+ MIT$/ }));
-  expect(screen.getByRole("button", { name: /^https:\/\/www\.npmjs\.com\/package\/clsx\/v\/[\d.]+$/ })).toBeTruthy();
+  await fireEvent.click(screen.getByRole("button", { name: /^esm-env [\d.]+ MIT$/ }));
+  expect(screen.getByRole("button", { name: /^https:\/\/www\.npmjs\.com\/package\/esm-env\/v\/[\d.]+$/ })).toBeTruthy();
 });
 
 it("lists the Rust standard library", async () => {

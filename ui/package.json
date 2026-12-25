@@ -16,15 +16,16 @@
   },
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
+    "@sveltejs/ts-content-mapper": "^0.2.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "@tauri-apps/cli": "^2",
     "@testing-library/svelte": "^5.4.2",
     "@tsconfig/svelte": "^5.0.9",
-    "jsdom": "^31.0.1",
-    "svelte": "^5.60.2",
-    "svelte-check": "^4.7.9",
-    "typescript": "~6.0.3",
-    "vite": "^8.4.1",
+    "jsdom": "^31.3.0",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.1",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.5",
     "vitest": "^5"
   }
 }

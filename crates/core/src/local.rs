@@ -553,8 +553,8 @@ mod tests {
     fn learns_the_authors_words() {
         let checker = LocalChecker::new(Dialect::American, &["Kyndall".into(), "1234 Glenmoor Ct".into()]);
         let fixed = |text: &str| diff::apply(&checker.check(text), &Default::default());
-        assert_eq!(fixed("Kyndall has tennis today."), "Kyndall has tennis today.");
-        let unlisted = LocalChecker::new(Dialect::American, &[]).check("Kyndall has tennis today.");
+        assert_eq!(fixed("Kyndall has tennis lessons today."), "Kyndall has tennis lessons today.");
+        let unlisted = LocalChecker::new(Dialect::American, &[]).check("Kyndall has tennis lessons today.");
         assert!(unlisted.change_count > 0, "the name is kept because it is listed");
         assert_eq!(fixed("Glenmoor is closed. Teh lesson moved."), "Glenmoor is closed. The lesson moved.");
     }

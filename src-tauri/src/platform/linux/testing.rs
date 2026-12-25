@@ -64,6 +64,8 @@ pub struct FakeFields {
     /// Another field of the same window, once the user has moved focus there, and what it holds.
     /// `field` keeps its selection, without focus.
     elsewhere: Mutex<Option<(Field, String)>>,
+    /// With a paste the app hasn't acted on yet, how many more waits for a change it takes.
+    late_paste: Mutex<Option<usize>>,
     clipboard: Arc<FakeClipboard>,
 }
 
@@ -122,6 +124,10 @@ impl Fields for FakeFields {
         Ok(self.content.lock().unwrap().chars().skip(start as usize).take((end - start).max(0) as usize).collect())
     }
 
+    async fn length(&self, _id: &FieldId) -> Result<i32, ReadError> {
+        Ok(self.content.lock().unwrap().chars().count() as i32)
+    }
+
     async fn whole_text(&self, _field: &Field) -> Result<String, ReadError> {
         Ok(self.content.lock().unwrap().clone())
     }
@@ -157,6 +163,13 @@ impl Fields for FakeFields {
 
     async fn changed(&self, wait: Duration) {
         tokio::time::sleep(wait.min(Duration::from_millis(2))).await;
+        let mut late = self.late_paste.lock().unwrap();
+        if let Some(waits) = late.as_mut() {
+            *waits -= 1;
+        }
+        if late.take_if(|waits| *waits == 0).is_some() {
+            self.paste();
+        }
     }
 
     async fn select_sentence(&self, _field: &Field) -> Result<Option<Field>, ReadError> {
@@ -177,6 +190,8 @@ pub struct FakeDesktop {
     copies: Option<String>,
     /// Whether Ctrl+V pastes the clipboard into the field.
     pastes: bool,
+    /// The app acts on Ctrl+V only after SuperEditr has looked at the field a few times.
+    late: bool,
     /// The HTML on the clipboard at the last Ctrl+V, if any.
     pasted_html: Mutex<Option<String>>,
     keys: Mutex<Vec<String>>,
@@ -244,8 +259,12 @@ impl Desktop for FakeDesktop {
             "V" if self.pastes => {
                 *self.pasted_html.lock().unwrap() =
                     self.clipboard.get("text/html").map(|html| String::from_utf8(html).unwrap());
-                self.fields.paste();
-                self.clipboard.reached(Moment::Pasted);
+                if self.late {
+                    *self.fields.late_paste.lock().unwrap() = Some(3);
+                } else {
+                    self.fields.paste();
+                    self.clipboard.reached(Moment::Pasted);
+                }
             }
             _ => {}
         }
@@ -279,6 +298,7 @@ impl World {
             refuse_focus: false,
             copies: None,
             pastes: false,
+            late: false,
             pasted_html: Mutex::default(),
             keys: Mutex::default(),
             focus_requests: Mutex::default(),
@@ -307,6 +327,12 @@ impl World {
     pub fn pasting(mut self) -> Self {
         self.desktop.pastes = true;
         self
+    }
+
+    /// The app pastes, but only some time after Ctrl+V.
+    pub fn pasting_late(mut self) -> Self {
+        self.desktop.late = true;
+        self.pasting()
     }
 
     /// Has the user act right after the `nth` `moment` from now.

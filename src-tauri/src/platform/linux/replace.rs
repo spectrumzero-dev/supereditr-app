@@ -9,13 +9,14 @@
 //!    copied. A copy the user makes before Ctrl+V stops the paste. A proofread of formatted text in a web editor is pasted change by change, each over
 //!    only the words it fixes, so nothing around them is rewritten; anything else is one paste over
 //!    the whole selection, with its formatting as HTML.
-//! 4. Read the field back. Unconfirmed after a paste means the paste may have landed: uncertain,
+//! 4. Read the field back: it must hold the fix, and no longer read as it did right before Ctrl+V,
+//!    since the text can pass for the fixed text before the app has pasted. Unconfirmed after a paste means the paste may have landed: uncertain,
 //!    never retried, so the text is never written twice. The fix then stays on the clipboard, so
 //!    a paste that lands late can't insert the user's old clipboard instead.
 //!
 //! Corrections are never written through AT-SPI's editable-text calls, which break undo.
 
-use super::atspi::{Field, Moved};
+use super::atspi::{Field, FieldId, Moved};
 use super::capture::Services;
 use super::clipboard::{ClipboardError, Limits, Restore, Transaction};
 use super::desktop::{Desktop, Shortcut, WindowRef};
@@ -98,6 +99,10 @@ async fn attempt(
     if let Err(error) = check_selection(services, window, field).await {
         return unchecked_selection(error);
     }
+    // The field holds the fix already. A paste would change nothing, so nothing could confirm it.
+    if unix_lines(text) == unix_lines(&field.selected) {
+        return ReplaceOutcome::Applied;
+    }
     let mut transaction = match Transaction::begin(services.clipboard, &Limits::default()) {
         Ok(transaction) => transaction,
         Err(error @ ClipboardError::CantKeep(_)) => return clipboard_kept(&error),
@@ -120,7 +125,8 @@ async fn attempt(
                 return outcome;
             }
             InPlace::Done => {
-                let landed = landed(services, field, text).await;
+                // Each change was seen to land; this checks that the text around them is right too.
+                let landed = landed(services, field, text, None).await;
                 match transaction.restore() {
                     Restore::Restored => {}
                     other => trace(format_args!("paste {}: clipboard {other:?}", capture.bundle_id)),
@@ -150,6 +156,7 @@ async fn attempt(
     }
     super::wait_for_shortcut_release();
     tokio::time::sleep(CLIPBOARD_SETTLE).await;
+    let before = reading(services, field, text).await;
     // The last looks before Ctrl+V: at the field, which can take a while to read, then at the
     // clipboard, which can't.
     if let Err(error) = check_selection(services, window, field).await {
@@ -164,7 +171,13 @@ async fn attempt(
     if services.desktop.send_shortcut(window, Shortcut::ctrl("V")).await.is_err() {
         return refuse(transaction, ReplaceOutcome::CopyOnly(PlatformError::ReplaceFailed));
     }
-    if !landed(services, field, text).await {
+    // A field that couldn't be read before the paste can't confirm it: its text may have passed for
+    // the fix all along.
+    let landed = match &before {
+        Some(before) => landed(services, field, text, Some(before)).await,
+        None => false,
+    };
+    if !landed {
         // The paste may still land late. Leave the suggestion on the clipboard rather than
         // restoring, so a late paste can't insert the user's old clipboard instead.
         transaction.leave();
@@ -347,8 +360,10 @@ async fn in_place(
             Err(_) => return InPlace::Stopped(stopped("the clipboard didn’t take the fix")),
         }
         tokio::time::sleep(SELECTION_SETTLE).await;
+        let before = stretch(services, id, start, &step.new).await;
         // A field can keep its selection without having focus, and Ctrl+V goes to whichever has it.
-        if !services.fields.selected(id, start, end).await
+        if before.is_none()
+            || !services.fields.selected(id, start, end).await
             || !services.fields.has_focus(&field.id).await
             || !in_front(services.desktop, window)
         {
@@ -374,10 +389,10 @@ async fn in_place(
         if services.desktop.send_shortcut(window, Shortcut::ctrl("V")).await.is_err() {
             return InPlace::Stopped(stopped("the paste couldn’t be sent"));
         }
-        let written = start + step.new.chars().count() as i32;
         let pasted = Instant::now();
         loop {
-            if services.fields.text(id, start, written).await.is_ok_and(|now| now == step.new) {
+            let now = stretch(services, id, start, &step.new).await;
+            if now != before && now.is_some_and(|(text, _)| text == step.new) {
                 break;
             }
             if pasted.elapsed() >= PASTE_WAIT {
@@ -428,20 +443,43 @@ fn in_front(desktop: &dyn Desktop, window: &WindowRef) -> bool {
     desktop.front_window().is_ok_and(|front| front.handle == window.handle && front.pid == window.pid)
 }
 
-/// Whether the field now holds `text` where the selection began. In a field of embedded objects
-/// (a web editor's paragraphs), offsets move when a paste adds or removes paragraphs, and an editor
-/// may turn an empty line into none: there, the field's words must hold the text's words.
-async fn landed(services: &Services<'_>, field: &Field, text: &str) -> bool {
-    let wanted = text.replace("\r\n", "\n");
-    let end = field.start + wanted.chars().count() as i32;
+/// The text a paste is checked in, and the length of the text it is part of.
+type Reading = (String, i32);
+
+/// As many characters of an object's text as `new` has, from `start`, and how many the object has.
+/// The same characters can be there before `new` is pasted (the "you" of "you you"), but not in a
+/// text of the same length, unless `new` is what it replaces. So the two together show whether a
+/// paste landed, without reading the rest of a long text.
+async fn stretch(services: &Services<'_>, id: &FieldId, start: i32, new: &str) -> Option<Reading> {
+    let text = services.fields.text(id, start, start + new.chars().count() as i32).await.ok()?;
+    Some((text, services.fields.length(id).await.ok()?))
+}
+
+/// What a paste of `text` over the selection is checked in: where the selection began, or in a
+/// field of embedded objects, all of its text.
+async fn reading(services: &Services<'_>, field: &Field, text: &str) -> Option<Reading> {
+    if !field.embedded {
+        return stretch(services, &field.id, field.start, &unix_lines(text)).await;
+    }
+    let whole = services.fields.whole_text(field).await.ok()?;
+    let length = whole.chars().count() as i32;
+    Some((whole, length))
+}
+
+/// Whether the field now holds `text` where the selection began, and no longer reads as it did
+/// `before` the paste, when given. In a field of embedded objects (a web editor's paragraphs),
+/// offsets move when a paste adds or removes paragraphs, and an editor may turn an empty line into
+/// none: there, the field's words must hold the text's words.
+async fn landed(services: &Services<'_>, field: &Field, text: &str, before: Option<&Reading>) -> bool {
+    let wanted = unix_lines(text);
+    let holds = |now: &str| match field.embedded {
+        true => words(now).contains(&words(&wanted)),
+        false => unix_lines(now) == wanted,
+    };
     let started = Instant::now();
     loop {
-        let found = if field.embedded {
-            services.fields.whole_text(field).await.is_ok_and(|now| words(&now).contains(&words(&wanted)))
-        } else {
-            services.fields.text(&field.id, field.start, end).await.is_ok_and(|now| now.replace("\r\n", "\n") == wanted)
-        };
-        if found {
+        let now = reading(services, field, text).await;
+        if now.is_some_and(|now| Some(&now) != before && holds(&now.0)) {
             return true;
         }
         if started.elapsed() >= PASTE_WAIT {
@@ -449,6 +487,10 @@ async fn landed(services: &Services<'_>, field: &Field, text: &str) -> bool {
         }
         services.fields.changed(Duration::from_millis(20)).await;
     }
+}
+
+fn unix_lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 /// `text`'s words, one space apart, without the zero-width characters editors put around code.
@@ -939,5 +981,63 @@ mod tests {
         assert_eq!(world.keys_sent(), ["CTRL V"]);
         assert_eq!(world.text_elsewhere().as_deref(), Some(""));
         assert_eq!(world.copied(), "Rhyan's own copy");
+    }
+
+    #[test]
+    fn text_that_already_passes_for_the_fix_doesnt_confirm_a_paste() {
+        // The app gets Ctrl+V and never acts on it. A plain field starts with the fix already, and
+        // a web editor holds its words elsewhere ("the store").
+        let mut editor = field("teh");
+        editor.embedded = true;
+        for (selected, fixed) in [(field("Thanks!!"), "Thanks!"), (field("you you"), "you"), (editor, "the")] {
+            let world = World::new("chromium").with_field(selected);
+            let capture = captured(&world);
+            let outcome = world.replace(&capture, fixed);
+            assert!(matches!(outcome, ReplaceOutcome::Uncertain(PlatformError::Unverified)), "{fixed}: {outcome:?}");
+            assert_eq!(world.keys_sent(), ["CTRL V"]);
+            assert_eq!(world.copied(), fixed, "a late Ctrl+V must paste the fix");
+        }
+    }
+
+    #[test]
+    fn text_that_already_passes_for_a_change_doesnt_confirm_its_paste() {
+        let world = World::new("chromium").with_field(formatted("you you are here", "npm ci"));
+        let capture = captured(&world);
+        let outcome = world.proofread(&capture, "you are here\nnpm ci");
+        assert!(matches!(outcome, ReplaceOutcome::Uncertain(PlatformError::Unverified)), "{outcome:?}");
+        assert_eq!(world.keys_sent(), ["CTRL V"]);
+        assert_ne!(world.copied(), "Rhyan's own copy", "a late Ctrl+V must paste the change");
+    }
+
+    #[test]
+    fn a_paste_that_takes_a_moment_is_waited_for() {
+        let mut editor = field("teh");
+        editor.embedded = true;
+        for (selected, fixed) in [(field("Thanks!!"), "Thanks!"), (field("you you"), "you"), (editor, "the")] {
+            let world = World::new("chromium").with_field(selected).pasting_late();
+            let capture = captured(&world);
+            let outcome = world.replace(&capture, fixed);
+            assert!(matches!(outcome, ReplaceOutcome::Applied), "{fixed}: {outcome:?}");
+            assert_eq!(world.field_text(), format!("{fixed} too the store tomorow."));
+            assert_eq!(world.copied(), "Rhyan's own copy");
+        }
+
+        let world = World::new("chromium").with_field(formatted("you you are here", "npm ci")).pasting_late();
+        let capture = captured(&world);
+        let fixed = "you are here\nnpm ci";
+        let outcome = world.proofread(&capture, fixed);
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert!(world.field_text().starts_with(fixed), "{}", world.field_text());
+        assert_eq!(world.copied(), "Rhyan's own copy");
+    }
+
+    #[test]
+    fn a_fix_that_changes_nothing_is_applied_without_a_paste() {
+        let world = World::new("gedit").with_field(field("They’re going"));
+        let capture = captured(&world);
+        world.clear_keys();
+        assert!(matches!(world.replace(&capture, "They’re going"), ReplaceOutcome::Applied));
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.clipboard_offers(), 0);
     }
 }

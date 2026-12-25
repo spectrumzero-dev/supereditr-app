@@ -152,7 +152,10 @@ pub trait Fields: Send + Sync {
     async fn has_focus(&self, id: &FieldId) -> bool;
     /// A field's text between two character offsets.
     async fn text(&self, id: &FieldId, start: i32, end: i32) -> Result<String, ReadError>;
-    /// The field's whole text, with embedded objects' text put together as in [`Field::selected`].
+    /// How many characters an object's text has.
+    async fn length(&self, id: &FieldId) -> Result<i32, ReadError>;
+    /// The field's whole text, whatever is selected in it, with embedded objects' text put together
+    /// as in [`Field::selected`].
     async fn whole_text(&self, field: &Field) -> Result<String, ReadError>;
     /// Selects the sentence before the caret and reads the field again; `None` when there's no
     /// sentence there.
@@ -169,6 +172,16 @@ pub trait Fields: Send + Sync {
     /// Waits until an app reports a change to text, a selection or a caret, or `wait` runs out:
     /// whichever comes first, so a wait is never longer than checking every `wait`.
     async fn changed(&self, wait: Duration);
+}
+
+/// A read of an object's text and of the objects embedded in it.
+struct Walk {
+    /// Read each embedded object's whole text, not only what's selected in it.
+    whole: bool,
+    /// How many embedded objects were met.
+    seen: usize,
+    /// The objects read, as [`rich::Run`] numbers them.
+    objects: Vec<FieldId>,
 }
 
 /// Runs one AT-SPI call within [`CALL_LIMIT`]. A slow call is logged with where it was made, since
@@ -399,17 +412,16 @@ impl Atspi {
     }
 
     /// The text between `start` and `end` in an object, as pieces: runs of its own text, and the
-    /// embedded objects in it with their text, read the same way. An object's text counts only
-    /// what's selected in it, when it reports a selection, so a selection that starts or ends inside
-    /// a paragraph takes only that part of it.
+    /// embedded objects in it with their text, read the same way. Unless the walk is of the whole
+    /// text, an object's text counts only what's selected in it, when it reports a selection, so a
+    /// selection that starts or ends inside a paragraph takes only that part of it.
     fn pieces<'a>(
         &'a self,
         id: FieldId,
         start: i32,
         end: i32,
         depth: usize,
-        seen: &'a mut usize,
-        objects: &'a mut Vec<FieldId>,
+        walk: &'a mut Walk,
     ) -> Pin<Box<dyn Future<Output = Result<Vec<Piece>, ReadError>> + Send + 'a>> {
         Box::pin(async move {
             if depth > MAX_DEPTH {
@@ -417,8 +429,8 @@ impl Atspi {
             }
             // Each run of this object's own text is kept with where it is, so a proofread can
             // select its words here.
-            let object = objects.len();
-            objects.push(id.clone());
+            let object = walk.objects.len();
+            walk.objects.push(id.clone());
             let first = start.max(0) as usize;
             let raw = limit(self.text_proxy(&id).await?.get_text(start, end)).await?;
             if !raw.contains(OBJECT) {
@@ -439,8 +451,8 @@ impl Atspi {
                 if !run.is_empty() {
                     pieces.push(Piece::Run { text: std::mem::take(&mut run), object, offset: run_from });
                 }
-                *seen += 1;
-                if *seen > MAX_OBJECTS {
+                walk.seen += 1;
+                if walk.seen > MAX_OBJECTS {
                     return Err(ReadError::TooLong);
                 }
                 let index = limit(hypertext.get_link_index(start + i as i32)).await?;
@@ -459,14 +471,12 @@ impl Atspi {
                 };
                 let text = self.text_proxy(&child).await?;
                 let count = limit(text.character_count()).await?;
-                let (from, to) = match limit(text.get_n_selections()).await {
-                    Ok(n) if n > 0 => limit(text.get_selection(0)).await?,
-                    _ => (0, count),
-                };
+                let selections = if walk.whole { 0 } else { limit(text.get_n_selections()).await.unwrap_or(0) };
+                let (from, to) = if selections > 0 { limit(text.get_selection(0)).await? } else { (0, count) };
                 let (from, to) = (from.min(to).clamp(0, count), to.max(from).clamp(0, count));
                 // A list item's text starts with its bullet or number.
                 let marker = if display == "list-item" && from == 0 { self.marker_of(&child).await } else { None };
-                let inner = self.pieces(child, from, to, depth + 1, seen, objects).await?;
+                let inner = self.pieces(child, from, to, depth + 1, walk).await?;
                 pieces.push(Piece::Object(Object { tag, block, href, marker, pieces: inner }));
             }
             if !run.is_empty() {
@@ -510,12 +520,18 @@ impl Atspi {
     }
 
     /// The text between `start` and `end` with its embedded objects' text put together, and what
-    /// is formatted how in it.
-    async fn embedded_text(&self, id: &FieldId, start: i32, end: i32) -> Result<(rich::Rich, Vec<FieldId>), ReadError> {
-        let (mut seen, mut objects) = (0, Vec::new());
-        let pieces = self.pieces(id.clone(), start, end, 0, &mut seen, &mut objects);
+    /// is formatted how in it: what's selected in each object, or with `whole` all of it.
+    async fn embedded_text(
+        &self,
+        id: &FieldId,
+        start: i32,
+        end: i32,
+        whole: bool,
+    ) -> Result<(rich::Rich, Vec<FieldId>), ReadError> {
+        let mut walk = Walk { whole, seen: 0, objects: Vec::new() };
+        let pieces = self.pieces(id.clone(), start, end, 0, &mut walk);
         match tokio::time::timeout(EMBEDDED_LIMIT, pieces).await {
-            Ok(pieces) => Ok((rich::assemble(&pieces?), objects)),
+            Ok(pieces) => Ok((rich::assemble(&pieces?), walk.objects)),
             Err(_) => Err(ReadError::Timeout),
         }
     }
@@ -645,7 +661,7 @@ impl Atspi {
         // can't be read, the field stays partial, and a shortcut falls back to a copy-only read.
         let (mut runs, mut objects) = (Vec::new(), Vec::new());
         let (selected, code, rich, embedded) = match selected.contains(OBJECT) {
-            true => match self.embedded_text(id, start, end).await {
+            true => match self.embedded_text(id, start, end, false).await {
                 Ok((read, held)) => {
                     (runs, objects) = (read.runs, held);
                     (read.text, read.root.code(), Some(read.root), true)
@@ -714,10 +730,14 @@ impl Fields for Atspi {
         limit(text.get_text(start, end)).await
     }
 
+    async fn length(&self, id: &FieldId) -> Result<i32, ReadError> {
+        limit(self.text_proxy(id).await?.character_count()).await
+    }
+
     async fn whole_text(&self, field: &Field) -> Result<String, ReadError> {
-        let count = limit(self.text_proxy(&field.id).await?.character_count()).await?;
+        let count = self.length(&field.id).await?;
         if field.embedded {
-            return Ok(self.embedded_text(&field.id, 0, count).await?.0.text);
+            return Ok(self.embedded_text(&field.id, 0, count, true).await?.0.text);
         }
         self.text(&field.id, 0, count).await
     }

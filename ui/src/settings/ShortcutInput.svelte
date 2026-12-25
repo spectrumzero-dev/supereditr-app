@@ -149,8 +149,8 @@
 </script>
 
 <span class="wrap">
-  <button class="shortcut" class:recording bind:this={button} aria-labelledby={`${labelledby} ${valueId}`} aria-describedby={describedby} onclick={() => setRecording(!recording && !pausing)}>
-    <span id={valueId} class:muted={!recording && !value}>
+  <button class={["shortcut", { recording }]} bind:this={button} aria-labelledby={`${labelledby} ${valueId}`} aria-describedby={describedby} onclick={() => setRecording(!recording && !pausing)}>
+    <span id={valueId} class={{ muted: !recording && !value }}>
       {#if recording}
         {first ? `${keySymbols(first)} … press again for a double press` : "Type shortcut…"}
       {:else if value}

@@ -390,6 +390,18 @@ impl Display for ShortcutFromPortal<'_> {
     }
 }
 
+/// The release of a shortcut the portal reported (Linux): `shortcut let go after 84ms`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct ShortcutReleased {
+    pub held: Duration,
+}
+
+impl Display for ShortcutReleased {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        write!(f, "shortcut let go after {:?}", self.held)
+    }
+}
+
 /// A shortcut Windows reported (`WM_HOTKEY`): `shortcut 0x1: Some(Review)`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct HotkeyPressed<'a> {

@@ -472,7 +472,16 @@
       "writer": "ShortcutFromPortal",
       "text": "shortcut review from the portal",
       "matched_by": [
-        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "shortcut review from" }
+        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "shortcut review from" },
+        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "shortcut review from the portal" }
+      ]
+    },
+    {
+      "id": "shortcut-released",
+      "writer": "ShortcutReleased",
+      "text": "shortcut let go after 84ms",
+      "matched_by": [
+        { "driver": "linux", "file": "tests/ui/linux/hard-cases.sh", "kind": "regex", "pattern": "shortcut let go after" }
       ]
     },
     {

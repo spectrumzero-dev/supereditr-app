@@ -19,8 +19,16 @@
   const needed = $derived(report?.changes.filter((c) => c.needed) ?? []);
   const setUp = $derived(report !== null && needed.length === 0);
 
+  let asked = 0;
+  let shown = 0;
+
+  /** Answers can arrive out of order: one asked for before the answer on the page is dropped. */
   async function load() {
-    report = await api.linuxSetup();
+    const request = ++asked;
+    const answer = await api.linuxSetup();
+    if (request < shown) return;
+    shown = request;
+    report = answer;
   }
 
   async function run(action: () => Promise<string[]>) {
@@ -46,7 +54,7 @@
   });
 </script>
 
-<div class:page={!embedded}>
+<div class={{ page: !embedded }}>
   {#if !embedded}
     <h1>Desktop setup</h1>
     <p class="lede">What SuperEditr needs from your desktop, and how it’s doing.</p>
@@ -99,7 +107,7 @@
 
       {#each report.checks as check (check.name)}
         <div class="row check">
-          <span class="mark" class:ok={check.ok} aria-label={check.ok ? "OK" : "Needs attention"}>{check.ok ? "✓" : "!"}</span>
+          <span class={["mark", { ok: check.ok }]} aria-label={check.ok ? "OK" : "Needs attention"}>{check.ok ? "✓" : "!"}</span>
           <div>
             <div class="label">{check.name}</div>
             <div class="hint">{check.detail}</div>

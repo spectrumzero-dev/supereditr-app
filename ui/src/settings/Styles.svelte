@@ -144,7 +144,7 @@
     <ul class="list">
       {#each config.presets as p, i (p.id)}
         <li>
-          <button class:selected={p.id === selected} onclick={() => (selected = p.id)}>
+          <button class={{ selected: p.id === selected }} onclick={() => (selected = p.id)}>
             <span class="num">{i < 7 ? i + 1 : ""}</span>{p.name}
           </button>
         </li>

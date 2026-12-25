@@ -131,6 +131,19 @@ fcitx_case() {
   end_case
 }
 
+# Whether the review shortcut reached SuperEditr through the GlobalShortcuts portal, by the log since
+# just before the key press: the press, then its release. Where the portal can't be used the keys run
+# `supereditr review` instead, which opens the panel as well but logs neither line.
+# through_portal LINES prints "ok ..." or "bad ...".
+through_portal() {
+  awk '
+    /shortcut review from the portal/ {pressed = 1}
+    /shortcut let go after/ {if (pressed) released = 1}
+    END {if (!pressed) print "bad no press from the portal"
+         else if (!released) print "bad a press from the portal, but no release"
+         else print "ok a press and its release"}' <<< "$1"
+}
+
 large_case() {
   begin_case large "a text box of 20,000 characters (hyprcorrect stops at 8,192)"
   start_chromium 9222 chrome --force-renderer-accessibility
@@ -141,13 +154,18 @@ large_case() {
   # A tall panel, opened three times and left a moment each time. It grows while the compositor is
   # still mapping it. The compositor once kept every panel's window to the height it was made with,
   # which cut a tall one short, and at times left it hanging off the bottom of the screen as well.
-  local round win where whole mark again
+  local round win where whole mark again portal
   mark="$(vm log_mark)"
   for round in 1 2 3; do
     win="$(vm d_active)"
     key meta_l-alt-e
     vm 'wait_panel 6' > /dev/null
     vm "wait_panel_text '[0-9]+ changes?' 15" > /dev/null
+    if [[ "$round" == 1 ]]; then
+      vm "wait_log $mark 'shortcut let go after' 3" > /dev/null
+      portal="$(through_portal "$(vm "log_since $mark")")"
+      check "large: the review shortcut comes through the portal, its press and its release" "$(ok has "$portal" "^ok")" "${portal#* }"
+    fi
     sleep 2
     where="$(placement "$(vm panel_placed)" "$win")"
     whole="$(vm panel_whole)"

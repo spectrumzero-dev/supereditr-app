@@ -72,12 +72,12 @@ impl LocalChecker {
         Self { linter: Mutex::new(linter), dictionary, dialect, words: words.to_vec() }
     }
 
-    /// Applies the first suggestion of every non-overlapping lint and returns the comparison,
+    /// Applies the fix [`fix_for`] picks for every non-overlapping lint and returns the comparison,
     /// with Harper's explanation attached to each change.
     pub fn check(&self, text: &str) -> DiffView {
         let dictionary = self.dictionary.as_ref();
         let document = Document::new_plain_english(text, dictionary);
-        let mut lints = match self.linter.lock() {
+        let lints = match self.linter.lock() {
             Ok(mut linter) => linter.lint(&document),
             Err(_) => return diff::diff(text, text),
         };
@@ -86,22 +86,21 @@ impl LocalChecker {
         let mut technical = technical_spans(text, dictionary);
         technical.extend(crate::guard::code_spans(text));
         let chars_in: Vec<char> = text.chars().collect();
-        lints.retain(|lint| {
-            !lint.suggestions.is_empty()
-                && !technical.iter().any(|&(start, end)| lint.span.start < end && start < lint.span.end)
-                && confident_spelling(lint, &chars_in, dictionary)
-                && !recases_a_known_capital(lint, &chars_in, dictionary)
-        });
-        lints.sort_by_key(|lint| std::cmp::Reverse(lint.span.start));
+        let mut fixes: Vec<(&Lint, &Suggestion)> = lints
+            .iter()
+            .filter(|lint| !technical.iter().any(|&(start, end)| lint.span.start < end && start < lint.span.end))
+            .filter_map(|lint| Some((lint, fix_for(lint, &chars_in, dictionary)?)))
+            .collect();
+        fixes.sort_by_key(|(lint, _)| std::cmp::Reverse(lint.span.start));
 
         let mut chars: Vec<char> = text.chars().collect();
         let mut boundary = usize::MAX;
         let mut applied = Vec::new();
-        for lint in lints {
+        for (lint, fix) in fixes {
             if lint.span.end > boundary || lint.span.end > chars.len() {
                 continue;
             }
-            lint.suggestions[0].apply(lint.span, &mut chars);
+            fix.apply(lint.span, &mut chars);
             boundary = lint.span.start;
             applied.push(lint);
         }
@@ -181,15 +180,39 @@ fn near_miss(word: &str, dictionary: &FstDictionary) -> bool {
     !dictionary.fuzzy_match_str(&word.to_lowercase(), allowed, 1).is_empty()
 }
 
+/// The suggestion to apply for a lint, or none: Harper's first, passing over a possessive it only
+/// guessed at. Trying every suggestion until one is close enough would change more of the unfamiliar
+/// words that are right as written ("tarrow" → "arrow").
+fn fix_for<'a>(lint: &'a Lint, text: &[char], dictionary: &dyn Dictionary) -> Option<&'a Suggestion> {
+    lint.suggestions
+        .iter()
+        .find(|fix| !guesses_a_possessive(lint, fix, text))
+        .filter(|fix| confident_spelling(lint, fix, text, dictionary))
+        .filter(|fix| !recases_a_known_capital(lint, fix, text, dictionary))
+}
+
+/// Whether a spelling fix makes a possessive of a word that has no apostrophe and isn't just missing
+/// one. "dynamic's" is as few letters from "dynamicism" as "dynamism" is, and the dictionary puts it
+/// first, but the author wrote no possessive. "thats" → "that's" only puts the apostrophe back.
+fn guesses_a_possessive(lint: &Lint, fix: &Suggestion, text: &[char]) -> bool {
+    let (Some(word), Suggestion::ReplaceWith(fix)) = (text.get(lint.span.start..lint.span.end), fix) else {
+        return false;
+    };
+    let lower = |w: &[char]| w.iter().flat_map(|c| c.to_lowercase()).collect::<String>();
+    lint.lint_kind == LintKind::Spelling
+        && !word.iter().any(|c| matches!(c, '\'' | '’'))
+        && lower(fix).strip_suffix("'s").is_some_and(|stem| lower(word) != format!("{stem}s"))
+}
+
 /// Keeps a fix to a word the dictionary doesn't know only when it is a near miss ("teh" → "the",
 /// "realy" → "really"). An unfamiliar word is more often a term the dictionary lacks
 /// ("glanceable", "KPI") than a typo, and Harper's best guess for it ("changeable") is wrong.
 /// Fixes to known words used wrongly ("their" → "they're") are rules, and are kept.
-fn confident_spelling(lint: &Lint, text: &[char], dictionary: &dyn Dictionary) -> bool {
+fn confident_spelling(lint: &Lint, fix: &Suggestion, text: &[char], dictionary: &dyn Dictionary) -> bool {
     let Some(word) = text.get(lint.span.start..lint.span.end) else { return false };
     // Splitting one long word in two ("glanceable" → "glance able") is a guess at a coined
     // word, not a fix; short ones are real mistakes ("alot" → "a lot").
-    if let Some(Suggestion::ReplaceWith(fix)) = lint.suggestions.first()
+    if let Suggestion::ReplaceWith(fix) = fix
         && !word.contains(&' ')
         && fix.contains(&' ')
         && word.len() > 5
@@ -212,7 +235,7 @@ fn confident_spelling(lint: &Lint, text: &[char], dictionary: &dyn Dictionary) -
     if word.first().is_some_and(|c| c.is_uppercase()) && !starts_sentence(text, lint.span.start) {
         return false;
     }
-    let Some(Suggestion::ReplaceWith(fix)) = lint.suggestions.first() else { return false };
+    let Suggestion::ReplaceWith(fix) = fix else { return false };
     let lower = |w: &[char]| w.iter().flat_map(|c| c.to_lowercase()).collect::<Vec<char>>();
     let allowed = if word.len() >= 8 { 2 } else { 1 };
     edit_distance(&lower(word), &lower(fix)) <= allowed
@@ -222,9 +245,9 @@ fn confident_spelling(lint: &Lint, text: &[char], dictionary: &dyn Dictionary) -
 /// written. The dictionary has both "Sam" and the acronym "SAM", and Harper's casing rule turns
 /// every such word into the acronym ("Hi SAM"); the author's own capitals are the better guess.
 /// Lowercase words still get case fixes: "i" → "I", "nasa" → "NASA", a sentence's first word.
-fn recases_a_known_capital(lint: &Lint, text: &[char], dictionary: &dyn Dictionary) -> bool {
+fn recases_a_known_capital(lint: &Lint, fix: &Suggestion, text: &[char], dictionary: &dyn Dictionary) -> bool {
     let Some(word) = text.get(lint.span.start..lint.span.end) else { return false };
-    let Some(Suggestion::ReplaceWith(fix)) = lint.suggestions.first() else { return false };
+    let Suggestion::ReplaceWith(fix) = fix else { return false };
     let lower = |w: &[char]| w.iter().flat_map(|c| c.to_lowercase()).collect::<Vec<char>>();
     word.first().is_some_and(|c| c.is_uppercase())
         && fix.as_slice() != word
@@ -374,6 +397,19 @@ mod tests {
         assert!(fixed.contains("year's KPI") && fixed.contains("glanceable dashboard"), "{fixed}");
         assert!(fixed.contains("really the best"), "near-miss typos are still fixed: {fixed}");
         assert_eq!(edit_distance(&['t', 'e', 'h'], &['t', 'h', 'e']), 1);
+    }
+
+    #[test]
+    fn a_misspelling_never_becomes_a_guessed_possessive() {
+        let checker = LocalChecker::new(Dialect::American, &[]);
+        let fixed = |text: &str| diff::apply(&checker.check(text), &Default::default());
+        // The dictionary's first guess is "dynamic's", two letters away, as "dynamism" is.
+        assert_eq!(fixed("We want more dynamicism when scrolling."), "We want more dynamism when scrolling.");
+        // With no other guess close enough, the word stays as written.
+        assert_eq!(fixed("We talked about sillyism again."), "We talked about sillyism again.");
+        // A missing apostrophe is still put back.
+        assert_eq!(fixed("I think thats fine."), "I think that's fine.");
+        assert_eq!(fixed("It doesnt matter."), "It doesn't matter.");
     }
 
     #[test]

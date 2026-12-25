@@ -119,6 +119,9 @@ pub struct World {
     /// Until the pretend clock reaches this, the app shows no focused element: its web view is
     /// still building its accessibility tree.
     tree_ready: Cell<Duration>,
+    /// Until the pretend clock reaches this, the field reports no selection to Accessibility, as
+    /// Chromium's does for a moment once its tree is there.
+    selection_ready: Cell<Duration>,
     asked_for_tree: Cell<usize>,
     focused_reads: Cell<usize>,
     formatting_reads: Cell<usize>,
@@ -183,6 +186,7 @@ impl World {
             editable_ancestor: Cell::new(false),
             hides_selection: Cell::new(false),
             tree_ready: Cell::new(Duration::ZERO),
+            selection_ready: Cell::new(Duration::ZERO),
             asked_for_tree: Cell::new(0),
             focused_reads: Cell::new(0),
             formatting_reads: Cell::new(0),
@@ -309,6 +313,12 @@ impl World {
     /// The app shows no focused element until `wait` has passed.
     pub fn building_its_tree_for(self, wait: Duration) -> Self {
         self.tree_ready.set(wait);
+        self
+    }
+
+    /// The field reports its selection only once `wait` has passed.
+    pub fn reporting_its_selection_after(self, wait: Duration) -> Self {
+        self.selection_ready.set(wait);
         self
     }
 
@@ -560,6 +570,11 @@ impl World {
         self.elapsed.get()
     }
 
+    /// Whether Accessibility shows the field's selection now.
+    fn shows_selection(&self) -> bool {
+        !self.hides_selection.get() && self.elapsed.get() >= self.selection_ready.get()
+    }
+
     fn selected_now(&self) -> String {
         let (start, length) = self.selection.get();
         let units: Vec<u16> = self.text.borrow().encode_utf16().collect();
@@ -657,7 +672,7 @@ impl Ui<'_> {
 
     /// The field's text and selection, while Accessibility shows them.
     fn field_selection(&self) -> Option<String> {
-        let text = (self.is_field() && !self.world.hides_selection.get()).then(|| self.world.selected_now())?;
+        let text = (self.is_field() && self.world.shows_selection()).then(|| self.world.selected_now())?;
         let act = self.world.after_reading.borrow_mut().take_if(|(selected, _)| *selected == text);
         if let Some((_, act)) = act {
             act(self.world);
@@ -682,7 +697,7 @@ impl Field for Ui<'_> {
 
     fn selected_range(&self) -> Option<(isize, isize)> {
         let (start, length) = self.world.selection.get();
-        (self.is_field() && !self.world.hides_selection.get()).then_some((start as isize, length as isize))
+        (self.is_field() && self.world.shows_selection()).then_some((start as isize, length as isize))
     }
 
     fn web_text(&self) -> Option<String> {

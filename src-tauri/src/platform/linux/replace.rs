@@ -6,13 +6,15 @@
 //!    It's read once more right before each Ctrl+V, since the user can click or type meanwhile.
 //! 3. Paste, as a clipboard transaction: the user's clipboard aside, the correction in (marked
 //!    sensitive), Ctrl+V to that window, the user's clipboard back unless something newer was
-//!    copied. A copy the user makes before Ctrl+V stops the paste. A proofread of formatted text in a web editor is pasted change by change, each over
-//!    only the words it fixes, so nothing around them is rewritten; anything else is one paste over
-//!    the whole selection, with its formatting as HTML.
+//!    copied. A copy the user makes before Ctrl+V stops the paste. A proofread of formatted text in
+//!    a web editor is pasted change by change, each over only the words it fixes, so nothing around
+//!    them is rewritten; anything else is one paste over the whole selection, with its formatting as
+//!    HTML.
 //! 4. Read the field back: it must hold the fix, and no longer read as it did right before Ctrl+V,
-//!    since the text can pass for the fixed text before the app has pasted. Unconfirmed after a paste means the paste may have landed: uncertain,
-//!    never retried, so the text is never written twice. The fix then stays on the clipboard, so
-//!    a paste that lands late can't insert the user's old clipboard instead.
+//!    since the text can pass for the fixed text before the app has pasted. Unconfirmed after a
+//!    paste means the paste may have landed: uncertain, never retried, so the text is never written
+//!    twice. The fix then stays on the clipboard, so a paste that lands late can't insert the user's
+//!    old clipboard instead.
 //!
 //! Corrections are never written through AT-SPI's editable-text calls, which break undo.
 
@@ -203,7 +205,7 @@ fn refuse(mut transaction: Transaction<'_>, outcome: ReplaceOutcome) -> ReplaceO
 }
 
 fn newer_copy() -> ReplaceOutcome {
-    clipboard_kept(&"You copied something else, so SuperEditr left your clipboard alone and didn’t replace the text")
+    clipboard_kept(&"You copied something just now, so SuperEditr didn’t paste and left your copy on the clipboard")
 }
 
 fn clipboard_kept(why: &dyn std::fmt::Display) -> ReplaceOutcome {
@@ -449,10 +451,13 @@ type Reading = (String, i32);
 /// As many characters of an object's text as `new` has, from `start`, and how many the object has.
 /// The same characters can be there before `new` is pasted (the "you" of "you you"), but not in a
 /// text of the same length, unless `new` is what it replaces. So the two together show whether a
-/// paste landed, without reading the rest of a long text.
+/// paste landed, without reading the rest of a long text. Nothing past the end is asked for, which
+/// an app may refuse: `new` can be longer than what is left of the text before it is pasted.
 async fn stretch(services: &Services<'_>, id: &FieldId, start: i32, new: &str) -> Option<Reading> {
-    let text = services.fields.text(id, start, start + new.chars().count() as i32).await.ok()?;
-    Some((text, services.fields.length(id).await.ok()?))
+    let length = services.fields.length(id).await.ok()?;
+    let end = (start + new.chars().count() as i32).min(length);
+    let text = if start < end { services.fields.text(id, start, end).await.ok()? } else { String::new() };
+    Some((text, length))
 }
 
 /// What a paste of `text` over the selection is checked in: where the selection began, or in a

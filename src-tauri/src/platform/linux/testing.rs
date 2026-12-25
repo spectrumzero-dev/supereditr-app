@@ -121,7 +121,12 @@ impl Fields for FakeFields {
     }
 
     async fn text(&self, _id: &FieldId, start: i32, end: i32) -> Result<String, ReadError> {
-        Ok(self.content.lock().unwrap().chars().skip(start as usize).take((end - start).max(0) as usize).collect())
+        let content = self.content.lock().unwrap();
+        // An app may clamp such a read or refuse it: this one refuses.
+        if end > content.chars().count() as i32 {
+            return Err(ReadError::Failed("past the end of the text".into()));
+        }
+        Ok(content.chars().skip(start as usize).take((end - start).max(0) as usize).collect())
     }
 
     async fn length(&self, _id: &FieldId) -> Result<i32, ReadError> {

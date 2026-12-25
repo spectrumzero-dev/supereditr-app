@@ -450,8 +450,14 @@ function Review($label, $image, $shot, $mode = 'apply', $beforeApply = $null, $b
     Shot "$shot-alt-enter"
     $after = Clip-Text
     Check "${label}: Alt+Enter leaves the clipboard alone" ($after -eq $before) "clipboard: $after"
-    Key 'ctrl+c'
-    $text = Wait-PanelText 'Copied' 3
+    # The panel says Copied for 1.2 s, and on a slow test machine every look at it can fall outside
+    # that. Copying again says it again. The clipboard's own check comes after the panel closes.
+    foreach ($try in 1..3) {
+      Key 'ctrl+c'
+      $text = Wait-PanelText 'Copied' 3 -Plain
+      if ($text -match 'Copied') { break }
+      Note "the panel wasn't seen to say Copied after press $try of Ctrl+C"
+    }
     Check "${label}: Ctrl+C in the panel copies the fix" ($text -match 'Copied') $text
     Key 'esc'
     $script:Result = 'copy'
@@ -813,12 +819,24 @@ function Double-Case {
   try {
     $w = Notepad-Open $Sample
     # A single press is handed on to the app (key_hook.rs's tests): Notepad's Ctrl+E searches the
-    # web, so the driver doesn't press it once.
-    Select-NotepadAll $w
-    $mark = Log-Mark
-    [Desk]::Press('ctrl+e')
-    Start-Sleep -Milliseconds ($DoublePressWindowMs / 3)
-    Key 'ctrl+e'
+    # web, so the driver doesn't press it once. A slow test machine can put the two presses further
+    # apart than a double press allows. SuperEditr then rightly leaves both to Notepad, so the
+    # driver closes the browser Notepad opened and presses again. Presses close enough together get
+    # no second try.
+    foreach ($try in 1..3) {
+      Select-NotepadAll $w
+      $mark = Log-Mark
+      $sw = [Diagnostics.Stopwatch]::StartNew()
+      [Desk]::Press('ctrl+e')
+      Start-Sleep -Milliseconds ($DoublePressWindowMs / 6)
+      $gap = [int]$sw.Elapsed.TotalMilliseconds
+      Key 'ctrl+e'
+      Note "the two presses came $gap ms apart; a double press allows $DoublePressWindowMs ms"
+      if ($gap -le $DoublePressWindowMs -or $try -eq 3) { break }
+      Start-Sleep 3
+      Close-App msedge
+      Bring-Front $w 'Notepad'
+    }
     $ms = Wait-Panel 6 $w
     Check 'Ctrl+E pressed twice opens the panel and Notepad stays in front' ($ms -ge 0) "after $ms ms, front: '$([Desk]::Title([Desk]::GetForegroundWindow()))'"
     Note "capture.log: $(Bare (Wait-Log $mark ' shortcut ' 4 -Plain))"

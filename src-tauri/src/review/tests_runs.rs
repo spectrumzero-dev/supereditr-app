@@ -704,6 +704,21 @@ fn quick_fix_that_couldnt_write_copies_the_fix_and_says_so() {
     assert_eq!(fake.take()[4..], [vec![Copy(FIXED.into())], notice_shown(id, &message, None, true)].concat());
 }
 
+#[test]
+fn a_copy_made_after_quick_fix_was_refused_stays_and_the_notice_offers_the_fix() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    select(&fake, Ok(capture(TEXT, false)));
+    *fake.events.lock().unwrap() = vec![done()];
+    *fake.replaced.lock().unwrap() = Some(Ok(ReplaceOutcome::CopyOnly(PlatformError::CopyOnly)));
+    *fake.user_copies.lock().unwrap() = Some("Brynlee's newer copy".into());
+    let id = state.next_id.load(Ordering::Relaxed);
+    block_on(fake.controller().quick_fix());
+    assert_eq!(*fake.clipboard.lock().unwrap(), "Brynlee's newer copy");
+    let message = "Nothing was replaced, and something newer was copied, so SuperEditr left that on the clipboard. Copy the suggestion from here.";
+    assert!(fake.take().ends_with(&notice_shown(id, message, Some(FIXED), true)), "the panel offers the fix");
+}
+
 // Automatic reviews.
 
 #[test]

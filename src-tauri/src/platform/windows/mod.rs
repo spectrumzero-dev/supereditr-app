@@ -36,7 +36,7 @@ pub(in crate::platform) use log::log_dir;
 pub use selections::{start_selection_watcher, watch_selections};
 pub use watch::{WindowWatch, mouse_button_down, pressed_on_window, watch_window};
 
-use super::{PlatformError, Rect, ReplaceOutcome, own_pid};
+use super::{ClipboardVersion, Copied, PlatformError, Rect, ReplaceOutcome, own_pid};
 use capture::{Class, Desktop, Key, Services};
 use clipboard::Clipboard;
 use std::sync::{LazyLock, Mutex};
@@ -353,9 +353,19 @@ fn replace_with(
 /// Puts `text` on the clipboard between clipboard transactions. The caller runs this on a worker:
 /// emptying the clipboard can wait up to 5 s for its owner.
 pub fn copy_to_clipboard(text: &str) -> bool {
+    copy_unless_newer(text, None) == Copied::Yes
+}
+
+/// As [`copy_to_clipboard`], unless something was copied since `seen`, a [`clipboard_version`].
+pub fn copy_unless_newer(text: &str, seen: Option<ClipboardVersion>) -> Copied {
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
     let _one_at_a_time = super::lock(&CHAIN);
-    CLIPBOARD.copy(&text)
+    CLIPBOARD.copy_unless_newer(&text, seen)
+}
+
+/// The clipboard's sequence number, which every copy changes.
+pub fn clipboard_version() -> Option<ClipboardVersion> {
+    Some(CLIPBOARD.sequence())
 }
 
 /// The program's clipboard-snapshot mode ([`CLIPBOARD_SNAPSHOT_COMMAND`]): reads the clipboard

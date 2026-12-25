@@ -97,8 +97,10 @@ pub struct World {
     bundle_id: String,
     /// The app's elements, by index.
     nodes: RefCell<Vec<Node>>,
-    /// The element with keyboard focus.
+    /// The element with keyboard focus. None is another field, which then gets what is typed or pasted.
     focus: Cell<Option<usize>>,
+    /// What was typed or pasted into another field.
+    other_field: RefCell<String>,
     /// Whether an app is in front at all.
     in_front: Cell<bool>,
     /// The field's whole text, as it really is.
@@ -147,6 +149,8 @@ pub struct World {
     after_snapshot: RefCell<Option<Hook>>,
     after_paste: RefCell<Option<Hook>>,
     after_write: RefCell<Option<Hook>>,
+    /// Runs once the field's selection has read as this text.
+    after_reading: RefCell<Option<(String, Hook)>>,
     keys: RefCell<Vec<String>>,
     writes: RefCell<Vec<String>>,
     put_on_clipboard: RefCell<Vec<Clip>>,
@@ -166,6 +170,7 @@ impl World {
                 Node::new("AXTextArea", Some(WINDOW)),
             ]),
             focus: Cell::new(Some(FIELD)),
+            other_field: RefCell::default(),
             in_front: Cell::new(true),
             text: RefCell::default(),
             selection: Cell::new((0, 0)),
@@ -201,6 +206,7 @@ impl World {
             after_snapshot: RefCell::default(),
             after_paste: RefCell::default(),
             after_write: RefCell::default(),
+            after_reading: RefCell::default(),
             keys: RefCell::default(),
             writes: RefCell::default(),
             put_on_clipboard: RefCell::default(),
@@ -384,6 +390,11 @@ impl World {
         *self.after_write.borrow_mut() = Some(Box::new(act));
     }
 
+    /// Runs once, right after SuperEditr next reads the field's selection as `selected`.
+    pub fn after_reading(&self, selected: &str, act: impl FnOnce(&World) + 'static) {
+        *self.after_reading.borrow_mut() = Some((selected.into(), Box::new(act)));
+    }
+
     pub fn with_snapshot_error(self, error: SnapshotError) -> Self {
         self.snapshot_error.set(Some(error));
         self
@@ -502,6 +513,11 @@ impl World {
         self.text.borrow().clone()
     }
 
+    /// What was typed or pasted into another field, where nothing of SuperEditr's belongs.
+    pub fn other_field_text(&self) -> String {
+        self.other_field.borrow().clone()
+    }
+
     pub fn clipboard_text(&self) -> String {
         self.clipboard.borrow().0.clone()
     }
@@ -559,6 +575,15 @@ impl World {
         units.splice(start..end, inserted.iter().copied());
         *self.text.borrow_mut() = String::from_utf16_lossy(&units);
         self.selection.set((start + inserted.len(), 0));
+    }
+
+    /// Typed or pasted text goes to whichever field has focus.
+    fn insert_at_focus(&self, text: &str) {
+        if self.field().has_focus(PID) {
+            self.type_over_selection(text);
+        } else {
+            self.other_field.borrow_mut().push_str(text);
+        }
     }
 
     /// The app copies its selection, as it does for its Copy menu item or ⌘C.
@@ -632,7 +657,12 @@ impl Ui<'_> {
 
     /// The field's text and selection, while Accessibility shows them.
     fn field_selection(&self) -> Option<String> {
-        (self.is_field() && !self.world.hides_selection.get()).then(|| self.world.selected_now())
+        let text = (self.is_field() && !self.world.hides_selection.get()).then(|| self.world.selected_now())?;
+        let act = self.world.after_reading.borrow_mut().take_if(|(selected, _)| *selected == text);
+        if let Some((_, act)) = act {
+            act(self.world);
+        }
+        Some(text)
     }
 }
 
@@ -838,7 +868,7 @@ impl Desktop for World {
         };
         if lands {
             let text = self.clipboard_text();
-            self.type_over_selection(&text);
+            self.insert_at_focus(&text);
         }
         self.run(&self.after_paste);
         "⌘V to the app's process"
@@ -846,7 +876,7 @@ impl Desktop for World {
 
     fn type_text(&self, _pid: i32, text: &str) -> bool {
         self.keys.borrow_mut().push(format!("typed {text:?}"));
-        self.type_over_selection(text);
+        self.insert_at_focus(text);
         true
     }
 

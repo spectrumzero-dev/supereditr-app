@@ -1229,6 +1229,26 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_made_as_the_fix_goes_on_the_clipboard_is_kept_and_nothing_is_pasted() {
+        let world = World::new("notepad.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.user_copies_as_write_closes(1, "Brynlee's newer copy");
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(_))), "{outcome:?}");
+        assert!(world.keys_sent().is_empty(), "Ctrl+V would paste the user's copy");
+        assert_eq!(world.document(), "Their going.");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Brynlee's newer copy"));
+
+        let world = World::new("notepad.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.user_copies_as_write_closes(1, "Brynlee's newer copy");
+        let outcome = world.replace_anyway(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(_))), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.clipboard_text().as_deref(), Some("Brynlee's newer copy"));
+    }
+
+    #[test]
     fn switching_windows_while_the_modifiers_are_held_pastes_nothing_and_gives_the_clipboard_back() {
         let world = World::new("notepad.exe").with_document("Their going.", "Their");
         let capture = world.capture(true).unwrap();
@@ -1278,6 +1298,72 @@ mod tests {
             Some("They’re"),
             "a late Ctrl+V must paste the suggestion, not the user's old clipboard"
         );
+    }
+
+    #[test]
+    fn a_fix_that_only_removes_the_end_of_the_text_isnt_applied_until_the_app_pastes_it() {
+        // Nothing follows the selection, so the text before the paste already starts with the fix.
+        for (text, selected, fix, fixed) in [
+            ("Thanks!!", "Thanks!!", "Thanks!", "Thanks!"),
+            (
+                "Hi Brynlee, see you tomorrow tomorrow",
+                "see you tomorrow tomorrow",
+                "see you tomorrow",
+                "Hi Brynlee, see you tomorrow",
+            ),
+        ] {
+            let world = World::new("notepad.exe").with_document(text, selected).pasting_late();
+            let capture = world.capture(true).unwrap();
+            let outcome = world.replace(&capture, fix);
+            assert!(matches!(outcome, ReplaceOutcome::Uncertain(PlatformError::Unverified)), "{outcome:?}");
+            assert_eq!(world.clipboard_text().as_deref(), Some(fix), "for the Ctrl+V still to be acted on");
+            world.paste_now();
+            assert_eq!(world.document(), fixed);
+        }
+    }
+
+    #[test]
+    fn a_fix_that_only_removes_the_end_of_the_text_is_waited_for_and_the_clipboard_comes_back() {
+        let world = World::new("chrome.exe").with_document("Thanks!!", "Thanks!!").pasting_after(PASTE_WAIT / 2);
+        let capture = world.capture(true).unwrap();
+        let outcome = world.replace(&capture, "Thanks!");
+        world.wait_for_pastes();
+        assert_eq!(world.document(), "Thanks!", "never the user's old clipboard");
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_fix_the_same_as_the_text_is_applied_with_nothing_pasted() {
+        // The field would read the same after the paste as before it, so no paste could be confirmed.
+        // An app can end its lines with a carriage return alone, where the fix has a line feed.
+        for (text, fix) in [("See you soon.", "See you soon."), ("Hi Kyndal,\rthanks.", "Hi Kyndal,\nthanks.")] {
+            let world = World::new("notepad.exe").with_document(text, text);
+            let capture = world.capture(true).unwrap();
+            let outcome = world.replace(&capture, fix);
+            assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+            assert!(world.keys_sent().is_empty(), "nothing pasted");
+            assert_eq!(world.clipboard_writes(), 0);
+            assert_eq!(world.document(), text);
+
+            // The user has since selected something else: it isn't said to be applied.
+            world.select_now(0, 3);
+            let outcome = world.replace(&capture, fix);
+            assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_that_cant_be_read_just_before_the_paste_gets_nothing() {
+        // Without the text from before the paste, nothing tells whether the app has acted on it.
+        let world = World::new("notepad.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.text_never_answers_before_a_paste();
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::CopyOnly)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.document(), "Their going.");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
     }
 
     #[test]
@@ -1528,6 +1614,56 @@ mod tests {
         assert_eq!(world.document(), ORIGINAL.replace("have", "has"));
         // The second paste may still land: the fix it pastes stays on the clipboard.
         assert_eq!(world.clipboard_text().as_deref(), Some("they’re"));
+    }
+
+    /// A web field whose proofread changes only a no-break space, which reads as a space afterwards.
+    fn no_break_space_world() -> World {
+        let paragraph = vec![web_text(NO_BREAK, false), web_text("today", true), web_text(".", false)];
+        World::new("chrome.exe").with_field(formatted_field(&[web_element(50026, "paragraph", paragraph)]))
+    }
+    const NO_BREAK: &str = "Kyndal said\u{A0}hello to Rhyan ";
+
+    #[test]
+    fn a_change_that_reads_the_same_isnt_applied_until_the_app_pastes_it() {
+        let fixed = "Kyndal said hello to Rhyan today.";
+        let world = no_break_space_world().pasting_late();
+        let capture = world.capture(true).unwrap();
+        let outcome = world.proofread(&capture, fixed);
+        assert_eq!(world.selections().len(), 1, "pasted on its own");
+        assert!(matches!(outcome, ReplaceOutcome::Uncertain(PlatformError::Unverified)), "{outcome:?}");
+        world.paste_now();
+        assert_eq!(world.document(), fixed, "never the user's old clipboard");
+
+        let world = no_break_space_world();
+        let capture = world.capture(true).unwrap();
+        let outcome = world.proofread(&capture, fixed);
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.document(), fixed);
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_copy_made_as_a_change_goes_on_the_clipboard_is_kept_and_never_pasted() {
+        let world = formatted_world();
+        let capture = world.capture(true).unwrap();
+        world.user_copies_as_write_closes(1, "Brynlee's newer copy");
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(matches!(outcome, ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(_))), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.document(), ORIGINAL);
+        assert_eq!(world.clipboard_text().as_deref(), Some("Brynlee's newer copy"));
+
+        let world = formatted_world();
+        let capture = world.capture(true).unwrap();
+        world.user_copies_as_write_closes(2, "Brynlee's newer copy");
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(
+            matches!(outcome, ReplaceOutcome::Uncertain(PlatformError::Partial { applied: 1, total: 2 })),
+            "{outcome:?}"
+        );
+        assert_eq!(world.keys_sent(), ["Ctrl+V"], "only the first change");
+        assert_eq!(world.document(), ORIGINAL.replace("have", "has"));
+        assert_eq!(world.clipboard_text().as_deref(), Some("Brynlee's newer copy"));
     }
 
     #[test]

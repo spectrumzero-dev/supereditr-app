@@ -1200,6 +1200,11 @@ pub mod fake {
         pub start_after: Mutex<Option<Duration>>,
         /// The `set` that fails, counting from 0 at the next one. Cleared once it has.
         pub fail_set: Mutex<Option<usize>>,
+        /// Closing the clipboard after writing it moves the sequence number, as adding the formats
+        /// Windows makes itself could.
+        pub closing_moves_sequence: AtomicBool,
+        /// Written since it was last closed.
+        pub written: AtomicBool,
     }
 
     impl Fake {
@@ -1212,14 +1217,18 @@ pub mod fake {
 
         /// Another app copies text.
         pub fn copy_from_app(&self, text: &str) {
+            self.copied(None, text);
+        }
+
+        fn copied(&self, app: Option<&str>, text: &str) {
+            *self.owner.lock().unwrap() = app.map(str::to_string);
             *self.formats.lock().unwrap() = vec![(super::CF_UNICODETEXT, super::utf16z(text))];
             self.sequence.fetch_add(1, Ordering::SeqCst);
         }
 
         /// The app named `app` (as [`Raw::owner`] names it) copies text.
         pub fn copy_from(&self, app: &str, text: &str) {
-            *self.owner.lock().unwrap() = Some(app.into());
-            self.copy_from_app(text);
+            self.copied(Some(app), text);
         }
 
         /// Adds a format beside those already there, as part of the same copy.
@@ -1248,6 +1257,9 @@ pub mod fake {
             // A stopped reader's clipboard was closed when it was stopped.
             if self.stopped_here() {
                 return;
+            }
+            if self.written.swap(false, Ordering::SeqCst) && self.closing_moves_sequence.load(Ordering::SeqCst) {
+                self.sequence.fetch_add(2, Ordering::SeqCst);
             }
             self.open.store(false, Ordering::SeqCst);
             let hook = self.after_close.lock().unwrap().take();
@@ -1287,6 +1299,7 @@ pub mod fake {
         }
         fn empty(&self) -> bool {
             self.empties.fetch_add(1, Ordering::SeqCst);
+            self.written.store(true, Ordering::SeqCst);
             self.formats.lock().unwrap().clear();
             self.sequence.fetch_add(1, Ordering::SeqCst);
             *self.owner.lock().unwrap() = Some("SuperEditr".into());
@@ -1552,6 +1565,40 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_made_as_a_write_closes_the_clipboard_is_never_taken_for_supereditrs() {
+        for closing_moves_sequence in [false, true] {
+            let copies_at_once = || {
+                let clipboard = users_clipboard();
+                clipboard.raw().closing_moves_sequence.store(closing_moves_sequence, Ordering::SeqCst);
+                let snapshot = clipboard.snapshot(&quick()).unwrap();
+                *clipboard.raw().after_close.lock().unwrap() =
+                    Some(Box::new(|fake| fake.copy_from_app("Brynlee's newer copy")));
+                (clipboard, snapshot)
+            };
+            let (clipboard, snapshot) = copies_at_once();
+            let written = clipboard.write_text(snapshot.sequence, "They’re going", None, &snapshot);
+            assert_eq!(written, Err(WriteError::Changed), "closing moves the number: {closing_moves_sequence}");
+            assert_eq!(clipboard.raw().text().as_deref(), Some("Brynlee's newer copy"));
+
+            let (clipboard, _) = copies_at_once();
+            let written = clipboard.write_text_anyway("They’re going", None);
+            assert_eq!(written, Err(WriteError::Changed), "closing moves the number: {closing_moves_sequence}");
+            assert_eq!(clipboard.raw().text().as_deref(), Some("Brynlee's newer copy"));
+        }
+    }
+
+    #[test]
+    fn a_write_is_still_supereditrs_when_closing_the_clipboard_moves_its_number() {
+        let clipboard = users_clipboard();
+        clipboard.raw().closing_moves_sequence.store(true, Ordering::SeqCst);
+        let snapshot = clipboard.snapshot(&quick()).unwrap();
+        let ours = clipboard.write_text(snapshot.sequence, "They’re going", None, &snapshot).unwrap();
+        assert_eq!(ours, clipboard.sequence());
+        assert_eq!(clipboard.restore(&snapshot, ours), Restore::Restored);
+        assert_eq!(clipboard.raw().text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
     fn a_write_that_fails_partway_puts_the_users_clipboard_back() {
         let clipboard = users_clipboard();
         let snapshot = clipboard.snapshot(&quick()).unwrap();
@@ -1776,5 +1823,98 @@ mod tests {
     fn text_round_trips_through_utf16() {
         let bytes = utf16z("teh 👋🏽 notes");
         assert_eq!(from_utf16z(&bytes), "teh 👋🏽 notes");
+    }
+}
+
+/// How Windows' own clipboard behaves where its documentation doesn't say. Every other test uses
+/// [`fake::Fake`]: there is one real clipboard, which tests run side by side would overwrite for each
+/// other, and which holds the developer's own copy. So these run only in CI, one at a time.
+#[cfg(test)]
+mod real {
+    use super::system::{OWNER, System};
+    use super::*;
+    use std::sync::MutexGuard;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::DataExchange::GetClipboardOwner;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+    use windows::core::{PCWSTR, w};
+
+    /// The real clipboard, which no other test uses meanwhile. None outside CI.
+    fn alone() -> Option<MutexGuard<'static, ()>> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        if std::env::var_os("CI").is_none() {
+            eprintln!("Skipped: it would replace what’s on your clipboard. Set CI=1 to run it.");
+            return None;
+        }
+        Some(crate::platform::lock(&ONE_AT_A_TIME))
+    }
+
+    /// A message-only window of this thread, to own what's written.
+    struct Window(HWND);
+
+    impl Window {
+        fn new() -> Self {
+            // SAFETY: "STATIC" is a class Windows registers for every process, and the other
+            // arguments are passed by value.
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    PCWSTR::null(),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+            };
+            Window(window.expect("a message-only window"))
+        }
+
+        /// [`System`] opens the clipboard for this window from now on.
+        fn opens_it(&self) {
+            OWNER.store(self.0.0 as isize, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            OWNER.store(0, Ordering::Relaxed);
+            // SAFETY: the window is this thread's own.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    #[test]
+    fn closing_the_real_clipboard_after_writing_text_moves_its_sequence_number() {
+        let Some(_alone) = alone() else { return };
+        let window = Window::new();
+        window.opens_it();
+        for round in 0..3 {
+            assert!(open_within(&System, Duration::from_secs(5)), "another program holds the clipboard");
+            assert!(System.empty());
+            assert!(System.set(CF_UNICODETEXT, &Data::Bytes(utf16z("They’re going"))));
+            assert!(System.set(System.exclude_format(), &Data::Bytes(vec![0, 0, 0, 0])));
+            let open = System.sequence();
+            System.close();
+            let closed = System.sequence();
+            // SAFETY: takes no arguments.
+            let owner = unsafe { GetClipboardOwner() }.ok();
+            assert_eq!(owner, Some(window.0), "another program copied during the test");
+            assert_ne!(open, 0, "no access to the clipboard");
+            // The app is right either way. This says which way it is, for `Clipboard::write`.
+            assert_ne!(open, closed, "round {round}: closing left the number as it was");
+
+            // Opened and closed again with nothing written, it stays.
+            assert!(open_within(&System, Duration::from_secs(5)), "another program holds the clipboard");
+            System.close();
+            assert_eq!(System.sequence(), closed, "round {round}: closing with nothing written moved the number");
+        }
     }
 }

@@ -149,6 +149,10 @@ pub(super) struct Fake<'a> {
     /// What else happens while the text is being written.
     pub(super) while_writing: Option<Meanwhile>,
     copy_fails: bool,
+    /// The clipboard's text.
+    pub(super) clipboard: Mutex<String>,
+    /// What the user copies after a replacement was refused, before the suggestion is copied.
+    pub(super) user_copies: Mutex<Option<String>>,
     /// What quick fix's replacement comes to; applied by default.
     pub(super) replaced: Mutex<Option<Result<ReplaceOutcome, String>>>,
     /// The events quick fix's engine run sends.
@@ -179,6 +183,8 @@ impl<'a> Fake<'a> {
             written: Mutex::default(),
             while_writing: None,
             copy_fails: false,
+            clipboard: Mutex::new("Rhyan's own copy".into()),
+            user_copies: Mutex::default(),
             replaced: Mutex::default(),
             events: Mutex::default(),
             pending_events: Mutex::default(),
@@ -327,7 +333,13 @@ impl Host for Fake<'_> {
         std::future::ready(self.written.lock().unwrap().take().unwrap_or(Ok(None)))
     }
     async fn copy_to_clipboard(&self, text: String) -> bool {
-        self.record(Copy(text));
+        if let Some(newer) = self.user_copies.lock().unwrap().take() {
+            *self.clipboard.lock().unwrap() = newer;
+        }
+        self.record(Copy(text.clone()));
+        if !self.copy_fails {
+            *self.clipboard.lock().unwrap() = text;
+        }
         !self.copy_fails
     }
 }
@@ -871,6 +883,20 @@ fn a_failed_fallback_copy_keeps_the_suggestion_for_retry() {
         fake.take(),
         [closes(), vec![written(), Copy(FIXED.into())], notice_shown(id, &message, Some(FIXED), true)].concat()
     );
+}
+
+#[test]
+fn a_copy_made_after_a_refusal_stays_and_the_notice_offers_the_fix() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    *fake.written.lock().unwrap() = Some(Ok(Some(ReplaceOutcome::CopyOnly(PlatformError::FocusNotReturned))));
+    *fake.user_copies.lock().unwrap() = Some("Brynlee's newer copy".into());
+    open(&state, 7, true);
+    let id = state.next_id.load(Ordering::Relaxed);
+    let message = block_on(fake.controller().apply(7, FIXED.into(), false)).unwrap_err();
+    assert_eq!(*fake.clipboard.lock().unwrap(), "Brynlee's newer copy");
+    assert!(!message.contains("suggestion is on your clipboard"), "{message}");
+    assert!(fake.take().ends_with(&notice_shown(id, &message, Some(FIXED), true)), "the panel offers the fix");
 }
 
 // Typing an instruction, and the panel's size.

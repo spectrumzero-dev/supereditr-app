@@ -203,6 +203,11 @@ pub struct World {
     /// The app never answers a read of the focused field, or of its text.
     reads_hang: AtomicBool,
     read_backs_hang: AtomicBool,
+    /// The app never answers a read of its text before it was sent a paste.
+    reads_before_paste_hang: AtomicBool,
+    /// The app acts on each Ctrl+V only after this long, on a thread of its own.
+    paste_delay: Mutex<Option<Duration>>,
+    delayed_pastes: Mutex<Vec<std::thread::JoinHandle<()>>>,
     /// UI Automation is inside a call the app hasn't answered until then: it refuses others, as the
     /// worker in `uia.rs` does.
     busy_until: Mutex<Option<Instant>>,
@@ -263,6 +268,9 @@ impl World {
             read_backs_take: Mutex::new(None),
             reads_hang: AtomicBool::new(false),
             read_backs_hang: AtomicBool::new(false),
+            reads_before_paste_hang: AtomicBool::new(false),
+            paste_delay: Mutex::new(None),
+            delayed_pastes: Mutex::default(),
             busy_until: Mutex::new(None),
             inputs: Arc::default(),
             copy_keys: Arc::default(),
@@ -379,6 +387,11 @@ impl World {
         *self.read_back_after_paste.lock().unwrap() = Some((n, takes));
     }
 
+    /// The app never answers a read of its text until it has been sent a paste.
+    pub fn text_never_answers_before_a_paste(&self) {
+        self.reads_before_paste_hang.store(true, Ordering::SeqCst);
+    }
+
     /// The app never answers a read back of its text.
     pub fn read_back_never_answers(&self) {
         self.read_backs_hang.store(true, Ordering::SeqCst);
@@ -421,6 +434,19 @@ impl World {
     pub fn pasting_late(self) -> Self {
         self.paste_lands.store(false, Ordering::SeqCst);
         self
+    }
+
+    /// The app acts on each Ctrl+V `after` it was sent, pasting what's on the clipboard then.
+    pub fn pasting_after(self, after: Duration) -> Self {
+        *self.paste_delay.lock().unwrap() = Some(after);
+        self
+    }
+
+    /// Waits until the app has acted on every Ctrl+V it was sent.
+    pub fn wait_for_pastes(&self) {
+        for paste in self.delayed_pastes.lock().unwrap().drain(..) {
+            paste.join().unwrap();
+        }
     }
 
     /// Only the first `n` pastes land; later ones reach the app too late to verify.
@@ -548,14 +574,18 @@ impl World {
     /// A Ctrl+V the app received earlier and hadn't acted on reaches the field now, pasting what's on
     /// the clipboard at this moment.
     pub fn paste_now(&self) {
-        if let Some(text) = self.clipboard.raw().text() {
-            let mut doc = self.doc.lock().unwrap();
-            let (start, end) = doc.selection;
-            let pasted: Vec<u16> = text.replace("\r\n", "\n").encode_utf16().collect();
-            let len = pasted.len();
-            doc.text.splice(start..end, pasted);
-            doc.selection = (start + len, start + len);
+        paste_into(&self.doc, self.clipboard.raw());
+    }
+
+    /// The user copies `text` the moment SuperEditr's write number `n` (from 1) closes the clipboard.
+    pub fn user_copies_as_write_closes(&self, n: usize, text: &str) {
+        fn when_written(n: usize, text: String) -> super::clipboard::fake::Hook {
+            Box::new(move |fake| match fake.empties.load(Ordering::SeqCst) >= n {
+                true => fake.copy_from_app(&text),
+                false => *fake.after_close.lock().unwrap() = Some(when_written(n, text)),
+            })
         }
+        *self.clipboard.raw().after_close.lock().unwrap() = Some(when_written(n, text.into()));
     }
 
     pub fn user_copies_during_snapshot(&self, text: &str) {
@@ -729,6 +759,17 @@ impl World {
     }
 }
 
+/// Pastes the clipboard's text over the selection.
+fn paste_into(doc: &Mutex<Document>, clipboard: &Fake) {
+    let Some(text) = clipboard.text() else { return };
+    let mut doc = doc.lock().unwrap();
+    let (start, end) = doc.selection;
+    let pasted: Vec<u16> = text.replace("\r\n", "\n").encode_utf16().collect();
+    let len = pasted.len();
+    doc.text.splice(start..end, pasted);
+    doc.selection = (start + len, start + len);
+}
+
 fn context(text: &[u16], start: usize, end: usize) -> (Vec<u16>, Vec<u16>) {
     (text[start.saturating_sub(CONTEXT)..start].to_vec(), text[end..(end + CONTEXT).min(text.len())].to_vec())
 }
@@ -790,9 +831,11 @@ impl Fields for World {
     }
 
     fn document(&self, token: u64, limit: Duration) -> Result<Vec<u16>, ReadError> {
-        let takes = match self.read_backs_hang.load(Ordering::SeqCst) {
-            true => Some(HANG),
-            false => self.next_read_back_takes.lock().unwrap().take().or(*self.read_backs_take.lock().unwrap()),
+        // How long a read back takes counts from the first paste: a read before it answers at once.
+        let takes = match self.pastes.load(Ordering::SeqCst) {
+            0 => self.reads_before_paste_hang.load(Ordering::SeqCst).then_some(HANG),
+            _ if self.read_backs_hang.load(Ordering::SeqCst) => Some(HANG),
+            _ => self.next_read_back_takes.lock().unwrap().take().or(*self.read_backs_take.lock().unwrap()),
         };
         self.call(limit, takes)?;
         let stored = self.stored.lock().unwrap().filter(|s| s.0 == token).ok_or(ReadError::Gone)?;
@@ -921,13 +964,16 @@ impl Desktop for World {
                 }
                 let lands = self.paste_lands.load(Ordering::SeqCst)
                     && self.pastes_left.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
-                if lands && let Some(text) = self.clipboard.raw().text() {
-                    let mut doc = self.doc.lock().unwrap();
-                    let (start, end) = doc.selection;
-                    let pasted: Vec<u16> = text.replace("\r\n", "\n").encode_utf16().collect();
-                    let len = pasted.len();
-                    doc.text.splice(start..end, pasted);
-                    doc.selection = (start + len, start + len);
+                match *self.paste_delay.lock().unwrap() {
+                    _ if !lands => {}
+                    None => paste_into(&self.doc, self.clipboard.raw()),
+                    Some(after) => {
+                        let (doc, clipboard) = (self.doc.clone(), self.clipboard.raw_arc());
+                        self.delayed_pastes.lock().unwrap().push(std::thread::spawn(move || {
+                            std::thread::sleep(after);
+                            paste_into(&doc, &clipboard);
+                        }));
+                    }
                 }
             }
         }

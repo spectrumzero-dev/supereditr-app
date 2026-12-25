@@ -279,7 +279,7 @@
     {
       "id": "automatic-excluded",
       "writer": "Automatic",
-      "text": "automatic: after ⌘A, skipped: the app is excluded in Settings",
+      "text": "automatic: after ⌘A, skipped: the app is excluded",
       "matched_by": [
         { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "skipped: the app is excluded" },
         { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "regex", "pattern": "skipped: the app is excluded" },

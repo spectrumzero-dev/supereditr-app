@@ -196,8 +196,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let icon = tauri::image::Image::from_bytes(TRAY_ICON)?;
     let pause_item = pause.clone();
     TrayIconBuilder::with_id("main")
-        .icon(icon)
-        .icon_as_template(cfg!(target_os = "macos"))
+        .icon_templated(icon)
         .tooltip("SuperEditr")
         .menu(&menu)
         .show_menu_on_left_click(true)

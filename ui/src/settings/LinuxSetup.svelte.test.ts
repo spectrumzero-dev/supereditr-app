@@ -35,3 +35,13 @@ it("doesn't go back to the state from before a run when an older refresh answers
   await vi.advanceTimersByTimeAsync(10);
   expect(screen.queryByText("The flag is missing.")).toBeNull();
 });
+
+it("shows answers that take longer than the time between refreshes", async () => {
+  const answers: ((value: Report) => void)[] = [];
+  vi.spyOn(api, "linuxSetup").mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+  render(LinuxSetup);
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(answers).toHaveLength(2);
+  answers[0](report(true));
+  expect(await screen.findByText("The flag is there.")).toBeTruthy();
+});

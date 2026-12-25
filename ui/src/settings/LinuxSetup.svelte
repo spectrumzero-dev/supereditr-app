@@ -19,12 +19,16 @@
   const needed = $derived(report?.changes.filter((c) => c.needed) ?? []);
   const setUp = $derived(report !== null && needed.length === 0);
 
-  let loadSeq = 0;
+  let asked = 0;
+  let shown = 0;
 
+  /** Answers can arrive out of order: one asked for before the answer on the page is dropped. */
   async function load() {
-    const seq = ++loadSeq;
-    const next = await api.linuxSetup();
-    if (seq === loadSeq) report = next;
+    const request = ++asked;
+    const answer = await api.linuxSetup();
+    if (request < shown) return;
+    shown = request;
+    report = answer;
   }
 
   async function run(action: () => Promise<string[]>) {

@@ -196,7 +196,8 @@ async fn attempt(
 /// puts the suggestion on the clipboard, which would lose what the user copied meanwhile: then the
 /// suggestion stays on screen instead.
 fn refuse(mut transaction: Transaction<'_>, outcome: ReplaceOutcome) -> ReplaceOutcome {
-    let newer = transaction.copied_meanwhile();
+    // Only a copy-only outcome needs to know, and finding out can take several reads.
+    let newer = matches!(outcome, ReplaceOutcome::CopyOnly(_)) && transaction.copied_meanwhile();
     transaction.restore();
     match outcome {
         ReplaceOutcome::CopyOnly(_) if newer => newer_copy(),

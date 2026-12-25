@@ -8,6 +8,7 @@
 use super::apps::focused_app;
 use super::ax::{AXUIElementCreateApplication, AXValueCreate, CFRange, Element, kAXValueCFRangeType};
 use super::keys::post_key;
+use super::pasteboard::SnapshotError;
 use super::seam::{Clock, Desktop, Field, Pasteboard, Services, System};
 use super::text::{html_with_code, is_invisible, is_line_break, markdown_with_code};
 use super::{Capture, accessibility_trusted, trace};
@@ -216,7 +217,12 @@ fn paste<D: Desktop, P: Pasteboard>(
     let window = desktop.window_state(capture.pid);
     // Focus last: the paste goes to whichever field has it, and the other reads can take a while.
     if !selection_unchanged(capture, field) || !field.has_focus(capture.pid) {
-        return Err(PlatformError::Stale);
+        // A stale selection puts the suggestion on the clipboard, which would lose what the user
+        // copied meanwhile: then the suggestion stays on screen instead.
+        return Err(match pasteboard.change_count() == clipboard_before {
+            true => PlatformError::Stale,
+            false => SnapshotError::Changed.into(),
+        });
     }
     mode.check()?;
     let ours = pasteboard.write_transient(&plain, html.as_deref(), clipboard_before)?;
@@ -840,8 +846,6 @@ mod tests {
 
     #[test]
     fn an_unsaved_clipboard_blocks_a_paste_and_allows_an_accessibility_edit() {
-        use super::super::pasteboard::SnapshotError;
-
         let world = notes().web().with_snapshot_error(SnapshotError::TimedOut);
         let capture = world.capture();
         let outcome = ReplaceOutcome::from(world.replace(&capture, "they’re going to"));
@@ -866,6 +870,29 @@ mod tests {
         assert!(world.keys_sent().is_empty());
         assert!(world.put_on_clipboard().is_empty());
         assert_eq!(world.clipboard_text(), "Brynlee's newer copy");
+    }
+
+    #[test]
+    fn a_refused_fix_never_takes_the_clipboard_from_a_newer_copy() {
+        // The user copies, then selects something else. A stale selection would put the fix on the
+        // clipboard, over that copy.
+        let world = notes().web();
+        let capture = world.capture();
+        world.after_snapshot(|world| {
+            world.user_copies("Kyndal's newer copy");
+            world.select_now(0, 5);
+        });
+        let outcome = ReplaceOutcome::from(world.replace(&capture, "they’re going to"));
+        assert!(matches!(outcome, ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(_))), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert!(world.put_on_clipboard().is_empty());
+        assert_eq!(world.clipboard_text(), "Kyndal's newer copy");
+
+        // With nothing copied, the outcome is still the stale selection.
+        let world = notes().web();
+        let capture = world.capture();
+        world.after_snapshot(|world| world.select_now(0, 5));
+        assert!(matches!(world.replace(&capture, "they’re going to"), Err(PlatformError::Stale)));
     }
 
     #[test]

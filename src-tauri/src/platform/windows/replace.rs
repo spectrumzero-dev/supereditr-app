@@ -290,7 +290,7 @@ fn attempt<R: Raw>(
     };
     // Reading a slow clipboard can take a while, and the user may have moved on meanwhile.
     if let Err(error) = unchanged(services, window, field) {
-        return unchecked_selection(error);
+        return refuse(services, snapshot.as_ref(), None, unchecked_selection(error));
     }
     // Formatting UI Automation reported goes back with the text: a web editor makes plain
     // paragraphs of plain text, so a heading, a list, a code block, bold or a link would be lost.
@@ -301,12 +301,8 @@ fn attempt<R: Raw>(
         let mut ours = None;
         match in_place(services, capture, window, field, (&planned, changes), snapshot, &mut ours, mode) {
             InPlace::Untouched => {}
-            InPlace::Stopped(outcome) => {
-                if let Some(ours) = ours {
-                    give_back(services, Some(snapshot), ours);
-                }
-                return outcome;
-            }
+            InPlace::Stopped(outcome) => return refuse(services, Some(snapshot), ours, outcome),
+            InPlace::WriteFailed(outcome) => return outcome,
             // The paste may still land late. The fix stays on the clipboard rather than the user's
             // copy coming back, so a late paste can't insert their old clipboard instead.
             InPlace::Unlanded(outcome) => return outcome,
@@ -344,7 +340,7 @@ fn attempt<R: Raw>(
         ));
     }
     if let Err(error) = mode.check() {
-        return copy_only(error);
+        return refuse(services, snapshot.as_ref(), None, copy_only(error));
     }
     let written = match &snapshot {
         Some(snapshot) => services.clipboard.write_text(snapshot.sequence, &pasted, html.as_deref(), snapshot),
@@ -358,7 +354,12 @@ fn attempt<R: Raw>(
         }
         Err(error) => {
             if snapshot.is_some() {
-                return copy_only(PlatformError::ReplaceFailed);
+                let outcome = copy_only(PlatformError::ReplaceFailed);
+                return match error {
+                    // SuperEditr emptied the clipboard and put it back, which moved its number too.
+                    WriteError::Failed => outcome,
+                    _ => refuse(services, snapshot.as_ref(), None, outcome),
+                };
             }
             // Nothing was written, and a copy would fail the same way: the panel offers the fix.
             let why = match error {
@@ -373,24 +374,22 @@ fn attempt<R: Raw>(
     // The user may still hold the apply key's modifiers, and waiting for them takes time in which
     // they can switch windows or copy, so the last checks come after it, right before the paste.
     if let Err(error) = mode.check() {
-        give_back(services, snapshot.as_ref(), ours);
-        return copy_only(error);
+        return refuse(services, snapshot.as_ref(), Some(ours), copy_only(error));
     }
     services.desktop.release_modifiers();
     // Before the checks, since reading a long or busy field takes time in which the user can act.
     let before = match text_before_paste(services, &capture.bundle_id, field) {
         Ok(before) => before,
         Err(error) => {
-            give_back(services, snapshot.as_ref(), ours);
-            return unchecked_selection(match error {
+            let error = match error {
                 ReadError::Gone => PlatformError::Stale,
                 _ => PlatformError::CopyOnly,
-            });
+            };
+            return refuse(services, snapshot.as_ref(), Some(ours), unchecked_selection(error));
         }
     };
     if let Err(error) = unchanged(services, window, field) {
-        give_back(services, snapshot.as_ref(), ours);
-        return unchecked_selection(error);
+        return refuse(services, snapshot.as_ref(), Some(ours), unchecked_selection(error));
     }
     if services.clipboard.sequence() != ours {
         // A copy since SuperEditr wrote the clipboard is what Ctrl+V would paste. It's the user's:
@@ -398,12 +397,10 @@ fn attempt<R: Raw>(
         return newer_copy();
     }
     if let Err(error) = mode.check() {
-        give_back(services, snapshot.as_ref(), ours);
-        return copy_only(error);
+        return refuse(services, snapshot.as_ref(), Some(ours), copy_only(error));
     }
     if !services.desktop.send_ctrl(Key::V) {
-        give_back(services, snapshot.as_ref(), ours);
-        return copy_only(PlatformError::ReplaceFailed);
+        return refuse(services, snapshot.as_ref(), Some(ours), copy_only(PlatformError::ReplaceFailed));
     }
     let landed = shows(services, &capture.bundle_id, field, "reading the paste back", |document| {
         document != before && holds(document, field, text)
@@ -481,6 +478,8 @@ enum InPlace {
     /// Nothing was written and the selection is as captured: the whole selection can be replaced.
     Untouched,
     Stopped(ReplaceOutcome),
+    /// The clipboard didn't take a change, and the failed write already put the user's back.
+    WriteFailed(ReplaceOutcome),
     /// A change was pasted but didn't show up in time: the paste may still land late.
     Unlanded(ReplaceOutcome),
 }
@@ -548,18 +547,14 @@ fn in_place<R: Raw>(
             })
         };
         // Before the first paste nothing is written, and the outcome is a refusal.
-        let refused = |error: PlatformError, why: &str| match i {
+        let refusal = |error: PlatformError, why: &str| match i {
             0 => {
                 trace(format_args!("paste {}: nothing written: {why}", capture.bundle_id));
-                InPlace::Stopped(match error {
-                    PlatformError::FocusNotReturned | PlatformError::Stale if mode.is_quick_fix() => {
-                        ReplaceOutcome::FocusMoved
-                    }
-                    error => mode.refusal(error),
-                })
+                mode.refusal(error)
             }
-            _ => InPlace::Stopped(stopped(why)),
+            _ => stopped(why),
         };
+        let refused = |error: PlatformError, why: &str| InPlace::Stopped(refusal(error, why));
         if let Err(error) = mode.check() {
             return refused(error, "the review ended");
         }
@@ -590,7 +585,15 @@ fn in_place<R: Raw>(
             // The user copied something since: theirs stays, and nothing more is pasted.
             Err(WriteError::Changed) if i == 0 => return InPlace::Stopped(newer_copy()),
             Err(WriteError::Changed) => return InPlace::Stopped(stopped("something newer was copied")),
-            Err(_) => return refused(PlatformError::ReplaceFailed, "the clipboard didn’t take the fix"),
+            Err(WriteError::Failed) => {
+                return InPlace::WriteFailed(refusal(
+                    PlatformError::ReplaceFailed,
+                    "the clipboard didn’t take the fix",
+                ));
+            }
+            Err(WriteError::Held) => {
+                return refused(PlatformError::ReplaceFailed, "another program was using the clipboard");
+            }
         }
         if i == 0 {
             services.desktop.release_modifiers();
@@ -713,12 +716,35 @@ fn web_field(field: &Field) -> bool {
     field.framework.eq_ignore_ascii_case("Chrome")
 }
 
-fn give_back<R: Raw>(services: &Services<'_, R>, snapshot: Option<&Snapshot>, ours: u32) {
-    let Some(snapshot) = snapshot else { return };
-    match services.clipboard.restore(snapshot, ours) {
-        Restore::Restored => {}
-        other => trace(format_args!("replace: the clipboard {other:?}")),
+/// Ends a replacement that pasted nothing and gives the user's clipboard back. `ours` is the
+/// clipboard's sequence number once SuperEditr has written it. A copy-only outcome puts the
+/// suggestion on the clipboard, which would lose what the user copied meanwhile: then the
+/// suggestion stays on screen instead.
+fn refuse<R: Raw>(
+    services: &Services<'_, R>,
+    snapshot: Option<&Snapshot>,
+    ours: Option<u32>,
+    outcome: ReplaceOutcome,
+) -> ReplaceOutcome {
+    // Giving the clipboard back moves its number too, so this is read first.
+    let copied =
+        ours.or(snapshot.map(|snapshot| snapshot.sequence)).is_some_and(|last| services.clipboard.sequence() != last);
+    // And the user can copy right after that read, which giving it back notices.
+    let kept = ours.is_some_and(|ours| give_back(services, snapshot, ours) == Some(Restore::Newer));
+    match outcome {
+        ReplaceOutcome::CopyOnly(_) if copied || kept => newer_copy(),
+        outcome => outcome,
     }
+}
+
+/// Puts the user's clipboard back, when it was put aside, unless something newer than SuperEditr's
+/// write (`ours`) is on it.
+fn give_back<R: Raw>(services: &Services<'_, R>, snapshot: Option<&Snapshot>, ours: u32) -> Option<Restore> {
+    let restored = services.clipboard.restore(snapshot?, ours);
+    if restored != Restore::Restored {
+        trace(format_args!("replace: the clipboard {restored:?}"));
+    }
+    Some(restored)
 }
 
 /// CF_UNICODETEXT's line endings.
@@ -1308,6 +1334,66 @@ mod tests {
         assert!(world.keys_sent().is_empty(), "Ctrl+V would go to the other window");
         assert_eq!(world.document(), "Their going.");
         assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_refused_fix_never_takes_the_clipboard_from_a_newer_copy() {
+        // The user copies, then switches windows. Copy-only would put the fix on the clipboard,
+        // over that copy.
+        fn copy_and_switch(world: &World) {
+            world.clipboard.raw().copy_from_app("Kyndal's newer copy");
+            world.other_window_in_front();
+        }
+        let check = |world: &World, outcome: ReplaceOutcome, when: &str| {
+            assert!(
+                matches!(outcome, ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(_))),
+                "{when}: {outcome:?}"
+            );
+            assert!(world.keys_sent().is_empty(), "{when}");
+            assert_eq!(world.clipboard_text().as_deref(), Some("Kyndal's newer copy"), "{when}");
+        };
+
+        let world = World::new("notepad.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.while_modifiers_held(copy_and_switch);
+        check(&world, world.replace(&capture, "They’re"), "after the write");
+
+        let world = World::new("notepad.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.while_modifiers_held(copy_and_switch);
+        check(&world, world.replace_anyway(&capture, "They’re"), "replacing anyway");
+
+        let world = World::new("notepad.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        world.other_window_in_front_during_snapshot();
+        world.user_copies_during_snapshot("Kyndal's newer copy");
+        check(&world, world.replace(&capture, "They’re"), "before the write");
+
+        let world = formatted_world();
+        let capture = world.capture(true).unwrap();
+        world.while_modifiers_held(copy_and_switch);
+        check(&world, world.proofread(&capture, FIXED), "in place");
+        assert_eq!(world.document(), ORIGINAL);
+    }
+
+    #[test]
+    fn a_write_the_clipboard_refuses_isnt_taken_for_a_newer_copy() {
+        // The failed write empties the clipboard and puts it back, which moves its number as a copy
+        // does.
+        let world = World::new("notepad.exe").with_document("Their going.", "Their");
+        let capture = world.capture(true).unwrap();
+        *world.clipboard.raw().fail_set.lock().unwrap() = Some(0);
+        let outcome = world.replace(&capture, "They’re");
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::ReplaceFailed)), "{outcome:?}");
+        assert_eq!(world.clipboard_text().as_deref(), Some("Rhyan's own copy"));
+
+        let world = formatted_world();
+        let capture = world.capture(true).unwrap();
+        *world.clipboard.raw().fail_set.lock().unwrap() = Some(0);
+        let outcome = world.proofread(&capture, FIXED);
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::ReplaceFailed)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        clipboard_is_back(&world);
     }
 
     #[test]

@@ -19,8 +19,12 @@
   const needed = $derived(report?.changes.filter((c) => c.needed) ?? []);
   const setUp = $derived(report !== null && needed.length === 0);
 
+  let loadSeq = 0;
+
   async function load() {
-    report = await api.linuxSetup();
+    const seq = ++loadSeq;
+    const next = await api.linuxSetup();
+    if (seq === loadSeq) report = next;
   }
 
   async function run(action: () => Promise<string[]>) {

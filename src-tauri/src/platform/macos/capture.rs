@@ -214,12 +214,20 @@ fn read_selection<A: App>(app: &A) -> Result<(A::Node, String), PlatformError> {
     Err(PlatformError::NoSelection)
 }
 
+/// The pause between reads while waiting for an app's accessibility tree.
+const READ_PAUSE: Duration = Duration::from_millis(50);
+
+/// How many reads in a row must find focus in a text field that has just appeared, and no selection,
+/// before nothing is taken to be selected: at least 250 ms, with a [`READ_PAUSE`] between reads.
+const READS_TO_SETTLE: u32 = 6;
+
 /// Reads until a read finds a selection, `deadline` passes, or `settled` says there is no point
-/// waiting. A read past the deadline still happens once.
+/// waiting. `settled` is asked after each read that finds nothing. A read past the deadline still
+/// happens once.
 fn read_until<T>(
     clock: &dyn Clock,
     deadline: Instant,
-    settled: impl Fn() -> bool,
+    mut settled: impl FnMut() -> bool,
     read: impl Fn() -> Result<T, PlatformError>,
 ) -> Result<T, PlatformError> {
     loop {
@@ -227,7 +235,7 @@ fn read_until<T>(
         if !matches!(result, Err(PlatformError::NoSelection)) || clock.now() >= deadline || settled() {
             return result;
         }
-        clock.sleep(Duration::from_millis(50));
+        clock.sleep(READ_PAUSE);
     }
 }
 
@@ -241,18 +249,26 @@ fn capture_ax<D: Desktop, A: App>(
 ) -> Result<Read<A::Node>, PlatformError> {
     // Electron apps (Claude, Slack, VS Code) can report a focused window before their text fields
     // are exposed, so ask for the tree before the first read rather than only when focus is missing.
-    let tree_deadline = if desktop.browser_or_electron(bundle_id, pid) || app.focused().is_none() {
+    let focused_before = app.focused();
+    let tree_deadline = if desktop.browser_or_electron(bundle_id, pid) || focused_before.is_none() {
         app.ask_for_tree(pid, bundle_id)
     } else {
         clock.now()
     };
     // While the tree is being built a read finds nothing, and the ⌘C read that would follow can't
-    // replace anything, so wait for it. Focus in a text field means it's there and nothing is selected.
-    let in_text_field = || {
-        let role = app.focused().and_then(|focused| focused.role());
-        matches!(role.as_deref(), Some("AXTextArea" | "AXTextField"))
+    // replace anything, so wait for it. Focus in a text field means it's there. If focus was in one
+    // before the app was asked, the tree was there all along and nothing is selected. In a tree that
+    // has just appeared, Chromium can report the field a moment before its selection, so there
+    // several reads in a row have to agree.
+    let is_text_field = |element: Option<&A::Node>| {
+        matches!(element.and_then(|e| e.role()).as_deref(), Some("AXTextArea" | "AXTextField"))
     };
-    let (element, text) = read_until(clock, tree_deadline, in_text_field, || read_selection(app))?;
+    let mut reads_in_field = 0;
+    let settled = || {
+        reads_in_field = if is_text_field(app.focused().as_ref()) { reads_in_field + 1 } else { 0 };
+        reads_in_field >= READS_TO_SETTLE || (reads_in_field > 0 && is_text_field(focused_before.as_ref()))
+    };
+    let (element, text) = read_until(clock, tree_deadline, settled, || read_selection(app))?;
     // A text role alone isn't enough: terminals, consoles, and read-only text views are text areas
     // too. Editable fields let their value be set; web editors report an editable ancestor.
     let web = desktop.browser_or_electron(bundle_id, pid) || in_web_area(&element);
@@ -785,6 +801,36 @@ mod tests {
         assert_eq!(read.capture.text, "realy late");
         assert_eq!(world.asked_for_tree(), 1);
         assert!(world.waited() >= Duration::from_secs(1) && world.waited() < Duration::from_millis(1100));
+    }
+
+    #[test]
+    fn a_selection_that_appears_a_moment_after_its_field_is_still_replaceable() {
+        let world = notes()
+            .web()
+            .chromium()
+            .building_its_tree_for(Duration::from_secs(2))
+            .reporting_its_selection_after(Duration::from_millis(2200));
+        let read = world.read(true, true).unwrap();
+        assert_eq!(read.capture.text, "realy late");
+        assert!(from_the_field(&world, &read), "read from the field, not copied");
+        assert!(read.capture.editable);
+        assert!(world.keys_sent().is_empty(), "nothing is copied");
+        let waited = world.waited();
+        assert!(waited >= Duration::from_millis(2200) && waited < Duration::from_millis(2300), "{waited:?}");
+    }
+
+    #[test]
+    fn a_caret_in_a_field_that_has_just_appeared_is_waited_on_only_briefly() {
+        let world = World::new("com.google.Chrome")
+            .with_caret("We met at noon. Their going to love this.|")
+            .web()
+            .chromium()
+            .building_its_tree_for(Duration::from_secs(1));
+        // The sentence is selected after one short wait, and reading it back adds no other.
+        let read = world.read(false, true).unwrap();
+        assert_eq!(read.capture.text, "Their going to love this.");
+        let waited = world.waited();
+        assert!(waited >= Duration::from_millis(1250) && waited < Duration::from_millis(1350), "{waited:?}");
     }
 
     #[test]

@@ -8,11 +8,14 @@
 //! 3. **Range check**: the selection's ends still equal the captured range (`CompareEndpoints`), with
 //!    the same text and the same text around it. Any change is stale: the user moved on, or two
 //!    identical sentences could be confused. SuperEditr never searches for the text elsewhere.
+//!    A fix the same as the selected text, line endings aside, is then in the field already, so it
+//!    counts as applied and nothing is pasted: a paste would leave nothing to confirm it by.
 //! 4. **Paste**, as one clipboard transaction: snapshot (or keep the clipboard and stop), check
 //!    again, write the fix while the clipboard is still the snapshot's, release the user's
-//!    modifiers, check once more (the window, the selection, and that the clipboard still holds the
-//!    fix) and send Ctrl+V. A copy the user makes meanwhile stays on the clipboard, and nothing is
-//!    pasted. When the user chose to replace anyway after a snapshot
+//!    modifiers, read the field's text, check once more (the window, the selection, and that the
+//!    clipboard still holds the fix) and send Ctrl+V. A field whose text can't be read then gets
+//!    nothing: its paste couldn't be confirmed. A copy the user makes meanwhile stays on the
+//!    clipboard, and nothing is pasted. When the user chose to replace anyway after a snapshot
 //!    couldn't be completed, there is no snapshot: the fix is written over whatever is there, and
 //!    stays on the clipboard afterwards. Every other step is the same. In a web page or an
 //!    Electron app the fix also goes on as HTML (`HTML Format`), when HTML can hold it exactly,
@@ -32,7 +35,9 @@
 //!    Once a change is written there's no going back: a later failure reports a partial fix.
 //! 5. **Verify** through a freshly fetched element, polled for up to a second: the document holds
 //!    the fix at the captured offset with the same text around it. A no-break space counts as a
-//!    space, and line endings as line endings, however the app writes them.
+//!    space, and line endings as line endings, however the app writes them. While the document still
+//!    reads exactly as it did before Ctrl+V, the paste hasn't landed, even if the fix is there: a fix
+//!    that only removes the end of the text is there from the start.
 //!    A Chromium browser gets three seconds: on a slow machine, a freshly started one can take more
 //!    than a second to answer. When the time runs out while UI Automation is still waiting on the
 //!    app's answer, that answer gets one later check of its own.
@@ -272,6 +277,10 @@ fn attempt<R: Raw>(
     if let Err(error) = unchanged(services, window, field) {
         return unchecked_selection(error);
     }
+    if line_feeds(text) == line_feeds(&capture.text) {
+        trace(format_args!("replace: the fix is the same as the text, so nothing is pasted"));
+        return ReplaceOutcome::Applied;
+    }
     let snapshot = match clip {
         Clip::Leave => None,
         Clip::Restore => match services.clipboard.snapshot(&Limits::default()) {
@@ -304,7 +313,10 @@ fn attempt<R: Raw>(
             // Every Ctrl+V was seen to land, so none is still queued: the clipboard comes back
             // even if the whole fix doesn't read back in time.
             InPlace::Done => {
-                let landed = landed(services, &capture.bundle_id, field, text);
+                let landed = shows(services, &capture.bundle_id, field, "reading the paste back", |document| {
+                    holds(document, field, text)
+                })
+                .is_some();
                 if let Some(ours) = ours {
                     give_back(services, Some(snapshot), ours);
                 }
@@ -365,6 +377,17 @@ fn attempt<R: Raw>(
         return copy_only(error);
     }
     services.desktop.release_modifiers();
+    // Before the checks, since reading a long or busy field takes time in which the user can act.
+    let before = match text_before_paste(services, &capture.bundle_id, field) {
+        Ok(before) => before,
+        Err(error) => {
+            give_back(services, snapshot.as_ref(), ours);
+            return unchecked_selection(match error {
+                ReadError::Gone => PlatformError::Stale,
+                _ => PlatformError::CopyOnly,
+            });
+        }
+    };
     if let Err(error) = unchanged(services, window, field) {
         give_back(services, snapshot.as_ref(), ours);
         return unchecked_selection(error);
@@ -382,7 +405,10 @@ fn attempt<R: Raw>(
         give_back(services, snapshot.as_ref(), ours);
         return copy_only(PlatformError::ReplaceFailed);
     }
-    if landed(services, &capture.bundle_id, field, text) {
+    let landed = shows(services, &capture.bundle_id, field, "reading the paste back", |document| {
+        document != before && holds(document, field, text)
+    });
+    if landed.is_some() {
         give_back(services, snapshot.as_ref(), ours);
         ReplaceOutcome::Applied
     } else {
@@ -506,6 +532,8 @@ fn in_place<R: Raw>(
         }
     }
     let mut expected = document.clone();
+    // The document as it last read: before the first paste, then with each change so far.
+    let mut latest = document;
     for (i, write) in writes.iter().enumerate() {
         let stopped = |why: &str| {
             trace(format_args!(
@@ -645,8 +673,11 @@ fn in_place<R: Raw>(
         expected.splice(write.start..write.end, write.new.encode_utf16());
         let wanted = normal(&expected);
         // Each change is read back as a whole paste is, with the same patience and later check.
-        if !shows(services, app, field, "reading a change back", |now| normal(now) == wanted) {
-            return InPlace::Unlanded(stopped("a change didn’t land"));
+        // One that reads the same, such as a space for a no-break space, still changes the document.
+        let landed = |now: &[u16]| now != latest && normal(now) == wanted;
+        match shows(services, app, field, "reading a change back", landed) {
+            Some(now) => latest = now,
+            None => return InPlace::Unlanded(stopped("a change didn’t land")),
         }
     }
     trace(format_args!("replace: {calls}"));
@@ -693,6 +724,11 @@ fn give_back<R: Raw>(services: &Services<'_, R>, snapshot: Option<&Snapshot>, ou
 /// CF_UNICODETEXT's line endings.
 fn windows_line_endings(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// `text` with every line ending, a carriage return alone included, as a line feed.
+fn line_feeds(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// Text as compared after a paste: line endings as `\n`, and a no-break space as a space.
@@ -770,27 +806,40 @@ fn ask<T>(
     }
 }
 
-/// Whether the paste of `text` shows in the field.
-fn landed<R: Raw>(services: &Services<'_, R>, app: &str, field: &Field, text: &str) -> bool {
-    shows(services, app, field, "reading the paste back", |document| holds(document, field, text))
+/// The field's whole text just before a paste, which tells afterwards whether the app has acted on it.
+/// An answer without the text is asked for again briefly, as in [`same_selection`].
+fn text_before_paste<R: Raw>(services: &Services<'_, R>, app: &str, field: &Field) -> Result<Vec<u16>, ReadError> {
+    let started = Instant::now();
+    let mut calls = Calls::new(app, "reading the field before the paste");
+    let read = loop {
+        let read = ask(paste_patience(app), &mut calls, |limit| services.fields.document(field.token, limit));
+        if read != Err(ReadError::NoText) || started.elapsed() >= NO_TEXT_WAIT {
+            break read;
+        }
+        std::thread::sleep(POLL);
+    };
+    if let Err(error) = &read {
+        trace(format_args!("replace: nothing pasted, the field’s text couldn’t be read: {}; {calls}", error.summary()));
+    }
+    read
 }
 
-/// Whether the field's document passes `check` after a paste: read back until the app's paste wait
-/// runs out, and then, if the app hadn't answered the latest read back, once more when it does,
-/// within [`LATE_ANSWER`].
+/// The field's document once it passes `check` after a paste, or None: read back until the app's
+/// paste wait runs out, and then, if the app hadn't answered the latest read back, once more when it
+/// does, within [`LATE_ANSWER`].
 fn shows<R: Raw>(
     services: &Services<'_, R>,
     app: &str,
     field: &Field,
     step: &str,
     check: impl Fn(&[u16]) -> bool,
-) -> bool {
+) -> Option<Vec<u16>> {
     let started = Instant::now();
     let patience = paste_patience(app);
     let mut calls = Calls::new(app, step);
     let read_back =
         |calls: &mut Calls, limit: Duration| match calls.time(|| services.fields.document(field.token, limit)) {
-            Ok(document) if check(&document) => Ok(()),
+            Ok(document) if check(&document) => Ok(document),
             Err(ReadError::Call(CallError::Timeout | CallError::Wedged)) => Err(ReadBack::NoAnswer),
             _ => Err(ReadBack::NotThere),
         };
@@ -803,9 +852,9 @@ fn shows<R: Raw>(
             false => patience.call,
         };
         let found = match read_back(&mut calls, limit.max(LEAST_CALL)) {
-            Ok(()) => {
+            Ok(document) => {
                 trace(format_args!("replace: verified in {:?}; {calls}", started.elapsed()));
-                return true;
+                return Some(document);
             }
             Err(found) => found,
         };
@@ -821,9 +870,9 @@ fn shows<R: Raw>(
         loop {
             let left = LATE_ANSWER.saturating_sub(late.elapsed());
             match read_back(&mut calls, left.max(LEAST_CALL)) {
-                Ok(()) => {
+                Ok(document) => {
                     trace(format_args!("replace: verified late, in {:?}; {calls}", started.elapsed()));
-                    return true;
+                    return Some(document);
                 }
                 Err(ReadBack::NoAnswer) if late.elapsed() < LATE_ANSWER => std::thread::sleep(POLL),
                 Err(_) => break,
@@ -831,7 +880,7 @@ fn shows<R: Raw>(
         }
     }
     trace(format_args!("replace: not verified in {:?}; {calls}", started.elapsed()));
-    false
+    None
 }
 
 #[cfg(test)]

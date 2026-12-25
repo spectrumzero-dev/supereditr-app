@@ -96,7 +96,10 @@ impl HyprlandShortcuts {
                                 break;
                             }
                             if let Some(at) = self.pressed.lock().unwrap().take() {
-                                crate::platform::trace(format_args!("shortcut let go after {:?}", at.elapsed()));
+                                crate::platform::trace(format_args!(
+                                    "{}",
+                                    crate::platform::log_lines::ShortcutReleased { held: at.elapsed() }
+                                ));
                             }
                             self.released.notify_all();
                         }

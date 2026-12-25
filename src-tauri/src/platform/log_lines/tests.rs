@@ -228,6 +228,7 @@ fn written(id: &str) -> String {
         }
         "panel-focused" => PanelFocused { took: ms(85) }.to_string(),
         "shortcut-from-the-portal" => ShortcutFromPortal { action: "review" }.to_string(),
+        "shortcut-released" => ShortcutReleased { held: ms(84) }.to_string(),
         "main-thread-late" => MainThreadLate { took: ms(5250) }.to_string(),
         "main-thread-silent" => {
             MainThreadSilent { silent: ms(5200), command: "in no SuperEditr command", wait: "thread unknown" }

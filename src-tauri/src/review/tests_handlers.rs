@@ -1,10 +1,10 @@
 //! The review's event handlers, run against a fake shell and host that record each call, and
 //! whether the review lock was held when it was made. The fake is shared with `tests_runs`.
 
-use super::shell::Engine;
+use super::shell::{Engine, Replaced};
 use super::*;
 use crate::follow::Following;
-use crate::platform::Rect;
+use crate::platform::{ClipboardVersion, Copied, Rect};
 use crate::state::Task;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -151,6 +151,8 @@ pub(super) struct Fake<'a> {
     copy_fails: bool,
     /// The clipboard's text.
     pub(super) clipboard: Mutex<String>,
+    /// The clipboard's version, which every copy changes; None on a platform that doesn't say.
+    pub(super) clipboard_version: Mutex<Option<ClipboardVersion>>,
     /// What the user copies after a replacement was refused, before the suggestion is copied.
     pub(super) user_copies: Mutex<Option<String>>,
     /// What quick fix's replacement comes to; applied by default.
@@ -184,6 +186,7 @@ impl<'a> Fake<'a> {
             while_writing: None,
             copy_fails: false,
             clipboard: Mutex::new("Rhyan's own copy".into()),
+            clipboard_version: Mutex::new(Some(10)),
             user_copies: Mutex::default(),
             replaced: Mutex::default(),
             events: Mutex::default(),
@@ -196,6 +199,17 @@ impl<'a> Fake<'a> {
 
     pub(super) fn controller(&self) -> Controller<'_, Self, Self> {
         Controller { state: self.state, shell: self, host: self }
+    }
+
+    /// Puts `text` on the clipboard.
+    fn copy(&self, text: String) {
+        *self.clipboard.lock().unwrap() = text;
+        let mut version = self.clipboard_version.lock().unwrap();
+        *version = version.map(|version| version + 1);
+    }
+
+    fn ended(&self, outcome: ReplaceOutcome) -> Replaced {
+        Replaced { outcome, clipboard: *self.clipboard_version.lock().unwrap() }
     }
 
     fn record(&self, call: Call) {
@@ -299,12 +313,13 @@ impl Host for Fake<'_> {
         text: String,
         proofread: bool,
         run: Arc<crate::platform::QuickFix>,
-    ) -> impl Future<Output = Result<ReplaceOutcome, String>> + Send {
+    ) -> impl Future<Output = Result<Replaced, String>> + Send {
         if run.is_cancelled() || run.expired_at(self.now()) {
-            return std::future::ready(Ok(ReplaceOutcome::Cancelled));
+            return std::future::ready(Ok(self.ended(ReplaceOutcome::Cancelled)));
         }
         self.record(Replace { text, proofread });
-        std::future::ready(self.replaced.lock().unwrap().take().unwrap_or(Ok(ReplaceOutcome::Applied)))
+        let outcome = self.replaced.lock().unwrap().take().unwrap_or(Ok(ReplaceOutcome::Applied));
+        std::future::ready(outcome.map(|outcome| self.ended(outcome)))
     }
     fn now(&self) -> Instant {
         tokio::time::Instant::now().into_std() + *self.ahead.lock().unwrap()
@@ -325,22 +340,27 @@ impl Host for Fake<'_> {
         text: String,
         proofread: bool,
         anyway: bool,
-    ) -> impl Future<Output = Result<Option<ReplaceOutcome>, String>> + Send {
+    ) -> impl Future<Output = Result<Option<Replaced>, String>> + Send {
         self.record(Write { text, proofread, anyway });
         if let Some(meanwhile) = &self.while_writing {
             meanwhile(self.state);
         }
-        std::future::ready(self.written.lock().unwrap().take().unwrap_or(Ok(None)))
+        let written = self.written.lock().unwrap().take().unwrap_or(Ok(None));
+        std::future::ready(written.map(|outcome| outcome.map(|outcome| self.ended(outcome))))
     }
-    async fn copy_to_clipboard(&self, text: String) -> bool {
+    async fn copy_refused(&self, text: String, seen: Option<ClipboardVersion>) -> Copied {
         if let Some(newer) = self.user_copies.lock().unwrap().take() {
-            *self.clipboard.lock().unwrap() = newer;
+            self.copy(newer);
+        }
+        if seen != *self.clipboard_version.lock().unwrap() {
+            return Copied::Newer;
         }
         self.record(Copy(text.clone()));
-        if !self.copy_fails {
-            *self.clipboard.lock().unwrap() = text;
+        if self.copy_fails {
+            return Copied::Failed;
         }
-        !self.copy_fails
+        self.copy(text);
+        Copied::Yes
     }
 }
 
@@ -897,6 +917,18 @@ fn a_copy_made_after_a_refusal_stays_and_the_notice_offers_the_fix() {
     assert_eq!(*fake.clipboard.lock().unwrap(), "Brynlee's newer copy");
     assert!(!message.contains("suggestion is on your clipboard"), "{message}");
     assert!(fake.take().ends_with(&notice_shown(id, &message, Some(FIXED), true)), "the panel offers the fix");
+}
+
+#[test]
+fn a_platform_that_doesnt_say_whether_the_clipboard_changed_still_gets_the_fix_copied() {
+    let state = test_state();
+    let fake = Fake::new(&state);
+    *fake.clipboard_version.lock().unwrap() = None;
+    *fake.written.lock().unwrap() = Some(Ok(Some(ReplaceOutcome::CopyOnly(PlatformError::FocusNotReturned))));
+    open(&state, 7, true);
+    let message = block_on(fake.controller().apply(7, FIXED.into(), false)).unwrap_err();
+    assert_eq!(message, PlatformError::FocusNotReturned.to_string());
+    assert_eq!(*fake.clipboard.lock().unwrap(), FIXED);
 }
 
 // Typing an instruction, and the panel's size.

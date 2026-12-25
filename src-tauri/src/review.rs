@@ -7,7 +7,9 @@
 
 use crate::app_toggle;
 use crate::last_review::Finished;
-use crate::platform::{self, Capture, CaptureTarget, PlatformError, ReplaceOutcome, SelectionGesture, WatchEvent};
+use crate::platform::{
+    self, Capture, CaptureTarget, Copied, PlatformError, ReplaceOutcome, SelectionGesture, WatchEvent,
+};
 use crate::state::{AppState, Dismissal, Session};
 use serde::Serialize;
 use std::sync::Arc;
@@ -25,7 +27,7 @@ mod tests_handlers;
 #[cfg(test)]
 mod tests_runs;
 
-use shell::{Host, Live, Shell};
+use shell::{Host, Live, Replaced, Shell};
 
 const INITIAL_HEIGHT: f64 = 210.0;
 const QUICK_FIX_TIMEOUT: Duration = Duration::from_secs(120);
@@ -251,13 +253,24 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
     }
 
     /// Says what became of a replacement that didn't apply: a copy-only one puts the suggestion on
-    /// the clipboard; an uncertain one, or one that couldn't put the clipboard aside, leaves the
+    /// the clipboard, unless the user copied something since it was refused; an uncertain one, or one that couldn't put the clipboard aside, leaves the
     /// clipboard alone and offers the suggestion to copy.
-    async fn show_outcome(&self, outcome: ReplaceOutcome, suggestion: String) -> Option<String> {
-        if copies_suggestion(&outcome) && !self.host.copy_to_clipboard(suggestion.clone()).await {
-            let message = "Nothing was replaced. Couldn’t copy the suggestion to the clipboard. Try copying it again.";
-            self.show_notice(message.into(), Some(suggestion));
-            return Some(message.into());
+    async fn show_outcome(&self, replaced: Replaced, suggestion: String) -> Option<String> {
+        let Replaced { outcome, clipboard } = replaced;
+        if copies_suggestion(&outcome) {
+            let not_copied = match self.host.copy_refused(suggestion.clone(), clipboard).await {
+                Copied::Yes => None,
+                Copied::Newer => Some(
+                    "Nothing was replaced, and something newer was copied, so SuperEditr left that on the clipboard. Copy the suggestion from here.",
+                ),
+                Copied::Failed => {
+                    Some("Nothing was replaced. Couldn’t copy the suggestion to the clipboard. Try copying it again.")
+                }
+            };
+            if let Some(message) = not_copied {
+                self.show_notice(message.into(), Some(suggestion));
+                return Some(message.into());
+            }
         }
         match outcome {
             ReplaceOutcome::Applied | ReplaceOutcome::Cancelled => None,
@@ -574,7 +587,8 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         state.review.lock().unwrap().start_quiet(self.host.now());
         let suggestion = text.clone();
         let result = self.host.write(captured, text, proofread, anyway).await?;
-        if let Some(ReplaceOutcome::ClipboardKept(PlatformError::ClipboardUnrestorable(why))) = &result
+        if let Some(ReplaceOutcome::ClipboardKept(PlatformError::ClipboardUnrestorable(why))) =
+            result.as_ref().map(|replaced| &replaced.outcome)
             && self.offer_replace_anyway(id)
         {
             return Err(why.clone());
@@ -584,7 +598,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         drop(ended);
         match result {
             None => Ok("No changes needed.".into()),
-            Some(outcome) => match self.show_outcome(outcome, suggestion).await {
+            Some(replaced) => match self.show_outcome(replaced, suggestion).await {
                 None => Ok("Replaced.".into()),
                 Some(error) => Err(error),
             },
@@ -763,7 +777,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
             return;
         }
         match result {
-            Ok(ReplaceOutcome::Cancelled) => self.quick_fix_timed_out(run),
+            Ok(Replaced { outcome: ReplaceOutcome::Cancelled, .. }) => self.quick_fix_timed_out(run),
             Ok(result) => {
                 self.show_outcome(result, revised).await;
             }

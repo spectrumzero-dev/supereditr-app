@@ -31,6 +31,7 @@
 //!
 //! [`Raw`] is the clipboard itself, so the transaction can be tested against a fake.
 
+use crate::platform::Copied;
 use std::io;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -608,15 +609,21 @@ impl<R: Raw> Clipboard<R> {
         }
     }
 
-    /// Puts `text` on the clipboard for the user to paste: an ordinary copy.
-    pub fn copy(&self, text: &str) -> bool {
+    /// Puts `text` on the clipboard for the user to paste: an ordinary copy. With `seen`, only while
+    /// that's still the clipboard's sequence number, checked with the clipboard open, so that a copy
+    /// under way when SuperEditr first tried to open it is noticed too.
+    pub fn copy_unless_newer(&self, text: &str, seen: Option<u32>) -> Copied {
         self.settle_late();
         if !open_within(&*self.raw, Limits::default().open_wait) {
-            return false;
+            return Copied::Failed;
+        }
+        if seen.is_some_and(|seen| self.raw.sequence() != seen) {
+            self.raw.close();
+            return Copied::Newer;
         }
         let written = self.raw.empty() && self.raw.set(CF_UNICODETEXT, &Data::Bytes(utf16z(text)));
         self.raw.close();
-        written
+        if written { Copied::Yes } else { Copied::Failed }
     }
 }
 
@@ -1622,6 +1629,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_suggestion_is_copied_only_when_nothing_newer_was() {
+        let clipboard = users_clipboard();
+        let seen = clipboard.sequence();
+        assert_eq!(clipboard.copy_unless_newer("They’re going", Some(seen)), Copied::Yes);
+        assert_eq!(clipboard.raw().text().as_deref(), Some("They’re going"));
+
+        // Another app has the clipboard open for its copy when SuperEditr first tries it.
+        let seen = clipboard.sequence();
+        clipboard.raw().held.store(true, Ordering::SeqCst);
+        let raw = clipboard.raw_arc();
+        let copying = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            raw.copy_from_app("Brynlee's newer copy");
+            raw.held.store(false, Ordering::SeqCst);
+        });
+        assert_eq!(clipboard.copy_unless_newer("They’re going", Some(seen)), Copied::Newer);
+        copying.join().unwrap();
+        assert_eq!(clipboard.raw().text().as_deref(), Some("Brynlee's newer copy"));
+        assert!(!clipboard.raw().open.load(Ordering::SeqCst), "closed");
+
+        clipboard.raw().held.store(true, Ordering::SeqCst);
+        assert_eq!(clipboard.copy_unless_newer("They’re going", None), Copied::Failed);
+    }
+
+    #[test]
     fn a_write_that_fails_partway_puts_the_users_clipboard_back() {
         let clipboard = users_clipboard();
         let snapshot = clipboard.snapshot(&quick()).unwrap();
@@ -1957,7 +1989,7 @@ mod real {
 
         let written = clipboard.write_text_anyway("They’re going", None).unwrap();
         another.opens_it();
-        assert!(clipboard.copy("Brynlee's newer copy"));
+        assert_eq!(clipboard.copy_unless_newer("Brynlee's newer copy", None), Copied::Yes);
         ours.opens_it();
         assert!(!System.owned(), "a copy takes the clipboard's ownership");
         assert_ne!(clipboard.sequence(), written, "and moves its number");

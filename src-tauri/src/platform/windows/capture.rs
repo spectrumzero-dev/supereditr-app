@@ -45,6 +45,9 @@ const LEAST_CALL: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 1
 /// How long an app that isn't Chromium or Firefox gets to show a field: those answer at once or
 /// not at all (LibreOffice shows only its window).
 const OTHER_BUDGET: Duration = Duration::from_millis(if cfg!(test) { 30 } else { 200 });
+/// How long an automatic read of a Chromium browser is made again while the field's window can't be
+/// found. A freshly started Chrome on a slow test machine gave three such answers in under 0.2 s.
+const WINDOW_WAIT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 1000 });
 /// Between reads, while an app wakes its accessibility up.
 const RETRY: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 25 });
 /// How long a guarded copy waits for the app to copy, per attempt (PowerToys polls 5 × 30 ms).
@@ -357,11 +360,13 @@ fn read_field(
         }
         let again = match &result {
             // Chrome can report a selection before its window can be verified. For an automatic
-            // suggestion discard that answer and ask afresh within the same three tries. A
-            // shortcut must still stop on a stale field, never fall through to a guarded copy.
+            // suggestion discard that answer and ask afresh: within the same three tries for a
+            // field in another window, and for WINDOW_WAIT while the window can't be found, since
+            // Chrome can give three such answers before it can. A shortcut must still stop on a
+            // stale field, never fall through to a guarded copy.
             Ok(field) if !allow_copy && profile.chromium_browser && field.root_window != Some(window.hwnd) => {
                 trace(format_args!("{image}: automatic read {answers}: {}", window_problem(field)));
-                answers < 3
+                answers < 3 || field.root_window.is_none() && started.elapsed() < WINDOW_WAIT
             }
             Ok(field) => field.text.is_empty() && browser && answers < 3,
             Err(ReadError::NoText | ReadError::Gone | ReadError::Failed(_)) => true,
@@ -596,7 +601,7 @@ mod tests {
     #[test]
     fn a_chrome_suggestion_waits_for_a_field_in_the_foreground_window() {
         for root in [None, Some(300)] {
-            let world = World::new("chrome.exe").with_field(field("Their going")).first_root(root);
+            let world = World::new("chrome.exe").with_field(field("Their going")).first_roots(1, root);
             assert_eq!(world.capture(false).unwrap().source, Source::Uia);
             assert_eq!(world.reads(), 2);
             assert!(world.keys_sent().is_empty());
@@ -604,15 +609,27 @@ mod tests {
             let mut stale = field("Their going");
             stale.root_window = root;
             let world = World::new("chrome.exe").with_field(stale);
+            let started = Instant::now();
             assert!(matches!(world.capture(false), Err(PlatformError::Stale)));
-            assert_eq!(world.reads(), 3);
+            match root {
+                Some(_) => assert_eq!(world.reads(), 3),
+                None => assert!(started.elapsed() >= WINDOW_WAIT, "{:?}", started.elapsed()),
+            }
             assert!(world.keys_sent().is_empty());
 
-            let world = World::new("chrome.exe").with_field(field("Their going")).first_root(root);
+            let world = World::new("chrome.exe").with_field(field("Their going")).first_roots(1, root);
             assert!(matches!(world.capture(true), Err(PlatformError::Stale)));
             assert_eq!(world.reads(), 1);
             assert!(world.keys_sent().is_empty());
         }
+    }
+
+    #[test]
+    fn a_chrome_suggestion_outlasts_quick_answers_without_the_fields_window() {
+        let world = World::new("chrome.exe").with_field(field("Their going")).first_roots(5, None);
+        assert_eq!(world.capture(false).unwrap().source, Source::Uia);
+        assert_eq!(world.reads(), 6);
+        assert!(world.keys_sent().is_empty());
     }
 
     #[test]

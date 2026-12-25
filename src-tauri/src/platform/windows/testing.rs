@@ -183,8 +183,8 @@ pub struct World {
     read_limits: Mutex<Vec<Duration>>,
     /// How many more answered reads find the field with nothing selected.
     blank_answers: AtomicUsize,
-    /// The first field read can report a missing or stale window while Chrome gains focus.
-    first_root: Mutex<Option<Option<isize>>>,
+    /// How many more field reads report this missing or stale window, as while Chrome gains focus.
+    first_roots: Mutex<(usize, Option<isize>)>,
     /// How many more rechecks answer without the field's text.
     rechecks_without_text: AtomicUsize,
     /// Runs while SuperEditr waits for the user to let go of their modifiers.
@@ -279,7 +279,7 @@ impl World {
             actings: AtomicUsize::new(0),
             copies_not_set_aside: AtomicUsize::new(0),
             blank_answers: AtomicUsize::new(0),
-            first_root: Mutex::new(None),
+            first_roots: Mutex::default(),
             rechecks_without_text: AtomicUsize::new(0),
             read_limits: Mutex::default(),
             clipboard: Clipboard::new(Fake::with(&[
@@ -317,8 +317,9 @@ impl World {
         self.doc.lock().unwrap().selection = (start, end);
     }
 
-    pub fn first_root(self, root: Option<isize>) -> Self {
-        *self.first_root.lock().unwrap() = Some(root);
+    /// The app's first `n` answers show its field in the window `root`, or in none.
+    pub fn first_roots(self, n: usize, root: Option<isize>) -> Self {
+        *self.first_roots.lock().unwrap() = (n, root);
         self
     }
 
@@ -792,9 +793,12 @@ impl Fields for World {
             return Err(ReadError::NoText);
         }
         let Some(mut field) = self.template.lock().unwrap().clone() else { return Err(ReadError::NoText) };
-        if let Some(root) = self.first_root.lock().unwrap().take() {
-            field.root_window = root;
+        let mut first_roots = self.first_roots.lock().unwrap();
+        if first_roots.0 > 0 {
+            first_roots.0 -= 1;
+            field.root_window = first_roots.1;
         }
+        drop(first_roots);
         if field.password {
             return Err(ReadError::Password);
         }

@@ -8,6 +8,7 @@
 use super::apps::focused_app;
 use super::ax::{AXUIElementCreateApplication, AXValueCreate, CFRange, Element, kAXValueCFRangeType};
 use super::keys::post_key;
+use super::pasteboard::SnapshotError;
 use super::seam::{Clock, Desktop, Field, Pasteboard, Services, System};
 use super::text::{html_with_code, is_invisible, is_line_break, markdown_with_code};
 use super::{Capture, accessibility_trusted, trace};
@@ -213,12 +214,18 @@ fn paste<D: Desktop, P: Pasteboard>(
     let code = supereditr_core::diff::carry_ranges(&capture.text, text, &capture.code);
     let html = (!code.is_empty()).then(|| html_with_code(text, &code));
     let plain = if code.is_empty() { text.to_string() } else { markdown_with_code(text, &code) };
-    if !field.has_focus(capture.pid) || !selection_unchanged(capture, field) {
-        return Err(PlatformError::Stale);
+    let window = desktop.window_state(capture.pid);
+    // Focus last: the paste goes to whichever field has it, and the other reads can take a while.
+    if !selection_unchanged(capture, field) || !field.has_focus(capture.pid) {
+        // A stale selection puts the suggestion on the clipboard, which would lose what the user
+        // copied meanwhile: then the suggestion stays on screen instead.
+        return Err(match pasteboard.change_count() == clipboard_before {
+            true => PlatformError::Stale,
+            false => SnapshotError::Changed.into(),
+        });
     }
     mode.check()?;
     let ours = pasteboard.write_transient(&plain, html.as_deref(), clipboard_before)?;
-    let window = desktop.window_state(capture.pid);
     let started = clock.now();
     // Chrome 156 drops a paste when its asynchronous clipboard-change notice arrives after the
     // paste started (crbug.com/568453825); the restore after a previous paste makes that likely,
@@ -232,13 +239,13 @@ fn paste<D: Desktop, P: Pasteboard>(
     let mut attempts = 0;
     let mut landed = false;
     for (i, wait) in windows.iter().enumerate() {
-        // Retry only while focus is still in the field, and the field, the selection and the
-        // clipboard (still our text) are as left.
+        // Retry only while the field, the selection and the clipboard (still our text) are as left,
+        // and focus, looked at last, is still in the field.
         if i > 0
-            && (!field.has_focus(capture.pid)
-                || field.value() != before
+            && (field.value() != before
                 || !selection_unchanged(capture, field)
-                || pasteboard.change_count() != ours)
+                || pasteboard.change_count() != ours
+                || !field.has_focus(capture.pid))
         {
             break;
         }
@@ -438,6 +445,11 @@ fn wait_until(clock: &dyn Clock, wait: Duration, done: impl Fn() -> bool) -> boo
 /// read back; after each, what was written is selected and read back; after the last, the field
 /// must hold `text`.
 ///
+/// Typing goes to whichever field has focus, so focus is looked at right before each change is
+/// typed. `Stale` when it left before the first one: nothing is written, and the whole selection
+/// isn't replaced either. Focus that moves between that look and the app taking the keys can't be
+/// caught.
+///
 /// `Ok(None)` when nothing was written and the selection is back as captured (the app doesn't let
 /// SuperEditr move its selection, or the field doesn't line up with the edits): the caller then
 /// replaces the whole selection. Once an edit is written there is no going back: a later failure
@@ -527,6 +539,14 @@ fn replace_in_place<D: Desktop, P: Pasteboard>(
             return stopped(i, "the text to fix no longer matched");
         }
         let value = field.value();
+        if !native && !field.has_focus(capture.pid) {
+            if i > 0 {
+                return stopped(i, "focus left the field");
+            }
+            // The selection stays on the first change: moving it could take focus back.
+            trace(format_args!("{}: in place: not written: focus left the field", capture.bundle_id));
+            return Err(PlatformError::Stale);
+        }
         if let Err(error) = mode.check() {
             return if i == 0 { Err(error) } else { stopped(i, "the quick fix ended") };
         }
@@ -699,6 +719,40 @@ mod tests {
         assert!(world.put_on_clipboard().is_empty());
     }
 
+    /// A formatted web field with two typos, all of it selected, and its fixed text.
+    fn formatted_notes() -> (World, &'static str) {
+        let text = "Brynlee sent teh KPI notes realy late.";
+        let world = World::new("com.example.QuillPoint").with_text(text, text).formatted();
+        (world, "Brynlee sent the KPI notes really late.")
+    }
+
+    #[test]
+    fn focus_that_moves_before_the_first_change_is_typed_is_stale_and_nothing_is_typed() {
+        let (world, fixed) = formatted_notes();
+        let capture = world.capture();
+        // Changes go last first: the first one's words are selected and read back, and then the
+        // user clicks into another field.
+        world.after_reading("realy", World::focus_elsewhere);
+        let outcome = world.proofread(&capture, fixed);
+        assert_eq!(world.other_field_text(), "", "nothing goes into the other field");
+        assert!(matches!(outcome, Err(PlatformError::Stale)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty(), "neither typed nor pasted whole: {:?}", world.keys_sent());
+        assert!(world.put_on_clipboard().is_empty());
+        assert_eq!(world.field_text(), capture.text);
+    }
+
+    #[test]
+    fn focus_that_moves_before_a_later_change_is_typed_is_a_partial_fix() {
+        let (world, fixed) = formatted_notes();
+        let capture = world.capture();
+        world.after_reading("teh", World::focus_elsewhere);
+        let outcome = world.proofread(&capture, fixed);
+        assert_eq!(world.other_field_text(), "", "nothing goes into the other field");
+        assert!(matches!(outcome, Err(PlatformError::Partial { applied: 1, total: 2 })), "{outcome:?}");
+        assert_eq!(world.keys_sent().len(), 1, "{:?}", world.keys_sent());
+        assert_eq!(world.field_text(), "Brynlee sent teh KPI notes really late.");
+    }
+
     #[test]
     fn a_proofread_of_plain_web_text_is_pasted_whole() {
         let world = notes().web();
@@ -792,8 +846,6 @@ mod tests {
 
     #[test]
     fn an_unsaved_clipboard_blocks_a_paste_and_allows_an_accessibility_edit() {
-        use super::super::pasteboard::SnapshotError;
-
         let world = notes().web().with_snapshot_error(SnapshotError::TimedOut);
         let capture = world.capture();
         let outcome = ReplaceOutcome::from(world.replace(&capture, "they’re going to"));
@@ -818,6 +870,29 @@ mod tests {
         assert!(world.keys_sent().is_empty());
         assert!(world.put_on_clipboard().is_empty());
         assert_eq!(world.clipboard_text(), "Brynlee's newer copy");
+    }
+
+    #[test]
+    fn a_refused_fix_never_takes_the_clipboard_from_a_newer_copy() {
+        // The user copies, then selects something else. A stale selection would put the fix on the
+        // clipboard, over that copy.
+        let world = notes().web();
+        let capture = world.capture();
+        world.after_snapshot(|world| {
+            world.user_copies("Kyndal's newer copy");
+            world.select_now(0, 5);
+        });
+        let outcome = ReplaceOutcome::from(world.replace(&capture, "they’re going to"));
+        assert!(matches!(outcome, ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(_))), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert!(world.put_on_clipboard().is_empty());
+        assert_eq!(world.clipboard_text(), "Kyndal's newer copy");
+
+        // With nothing copied, the outcome is still the stale selection.
+        let world = notes().web();
+        let capture = world.capture();
+        world.after_snapshot(|world| world.select_now(0, 5));
+        assert!(matches!(world.replace(&capture, "they’re going to"), Err(PlatformError::Stale)));
     }
 
     #[test]
@@ -881,6 +956,27 @@ mod tests {
         let capture = world.capture();
         world.after_paste(World::focus_elsewhere);
         assert!(matches!(world.replace(&capture, "they’re going to"), Err(PlatformError::Unverified)));
+        assert_eq!(world.keys_sent(), ["⌘V"]);
+    }
+
+    #[test]
+    fn focus_that_moves_while_the_selection_is_checked_stops_a_paste() {
+        // Before the first paste.
+        let world = notes().web();
+        let capture = world.capture();
+        world.after_snapshot(|world| world.after_reading("their going too", World::focus_elsewhere));
+        let outcome = world.replace(&capture, "they’re going to");
+        assert_eq!(world.other_field_text(), "", "nothing goes into the other field");
+        assert!(matches!(outcome, Err(PlatformError::Stale)), "{outcome:?}");
+        assert!(world.put_on_clipboard().is_empty());
+
+        // Before a second one, after the app dropped the first.
+        let world = notes().web().chromium().pastes(Pastes::AfterDropping(1));
+        let capture = world.capture();
+        world.after_paste(|world| world.after_reading("their going too", World::focus_elsewhere));
+        let outcome = world.replace(&capture, "they’re going to");
+        assert_eq!(world.other_field_text(), "", "nothing goes into the other field");
+        assert!(matches!(outcome, Err(PlatformError::Unverified)), "{outcome:?}");
         assert_eq!(world.keys_sent(), ["⌘V"]);
     }
 

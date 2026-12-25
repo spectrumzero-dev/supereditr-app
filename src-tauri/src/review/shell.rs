@@ -12,7 +12,9 @@
 
 use super::Asked;
 use crate::follow::Following;
-use crate::platform::{self, Capture, CaptureTarget, PlatformError, QuickFix, Rect, ReplaceMode, ReplaceOutcome};
+use crate::platform::{
+    self, Capture, CaptureTarget, ClipboardVersion, Copied, PlatformError, QuickFix, Rect, ReplaceMode, ReplaceOutcome,
+};
 use crate::state::{AppState, Task};
 use serde::Serialize;
 use std::future::Future;
@@ -40,6 +42,22 @@ pub(crate) trait Shell: Sync {
     /// Closing the panel next leaves focus where the user went (`overlay::forget_focus_return`). Does
     /// nothing on Windows.
     fn forget_focus_return(&self);
+}
+
+/// How a replacement ended.
+pub(crate) struct Replaced {
+    pub outcome: ReplaceOutcome,
+    /// The clipboard's version when the replacement was refused, where the platform says. The
+    /// suggestion is copied only while it's still that one: anything newer is the user's.
+    pub clipboard: Option<ClipboardVersion>,
+}
+
+impl Replaced {
+    /// Ended just now, on the thread that replaced.
+    fn now(outcome: ReplaceOutcome) -> Self {
+        let refused = matches!(outcome, ReplaceOutcome::CopyOnly(_));
+        Self { outcome, clipboard: if refused { platform::clipboard_version() } else { None } }
+    }
 }
 
 /// The platform, and the app whose text is reviewed.
@@ -84,7 +102,7 @@ pub(crate) trait Host: Engine + Sync {
         text: String,
         proofread: bool,
         anyway: bool,
-    ) -> impl Future<Output = Result<Option<ReplaceOutcome>, String>> + Send;
+    ) -> impl Future<Output = Result<Option<Replaced>, String>> + Send;
     /// Replaces the selection with `text` as it is, off the calling thread (quick fix). Err when the
     /// worker failed.
     fn replace(
@@ -93,8 +111,10 @@ pub(crate) trait Host: Engine + Sync {
         text: String,
         proofread: bool,
         run: Arc<QuickFix>,
-    ) -> impl Future<Output = Result<ReplaceOutcome, String>> + Send;
-    fn copy_to_clipboard(&self, text: String) -> impl Future<Output = bool> + Send;
+    ) -> impl Future<Output = Result<Replaced, String>> + Send;
+    /// Puts a refused replacement's suggestion on the clipboard, unless something was copied since
+    /// `seen`, the clipboard's version at the refusal.
+    fn copy_refused(&self, text: String, seen: Option<ClipboardVersion>) -> impl Future<Output = Copied> + Send;
     fn now(&self) -> Instant;
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
     /// Writes a line to the diagnostic log (`platform::trace`).
@@ -221,17 +241,17 @@ impl Host for Live<'_> {
         text: String,
         proofread: bool,
         anyway: bool,
-    ) -> impl Future<Output = Result<Option<ReplaceOutcome>, String>> + Send {
+    ) -> impl Future<Output = Result<Option<Replaced>, String>> + Send {
         let written = tauri::async_runtime::spawn_blocking(move || {
             // Focus goes back to the app first, whether or not there's anything to write. Unless it's
             // confirmed there, nothing is written: a paste could land somewhere else.
             let returned = platform::return_to_field(&captured);
             (captured.text != text).then(|| {
-                if returned {
+                Replaced::now(if returned {
                     replace_text(&captured, &text, proofread, anyway)
                 } else {
                     ReplaceOutcome::CopyOnly(PlatformError::FocusNotReturned)
-                }
+                })
             })
         });
         async move { written.await.map_err(|e| e.to_string()) }
@@ -243,15 +263,15 @@ impl Host for Live<'_> {
         text: String,
         proofread: bool,
         run: Arc<QuickFix>,
-    ) -> impl Future<Output = Result<ReplaceOutcome, String>> + Send {
+    ) -> impl Future<Output = Result<Replaced, String>> + Send {
         let replaced = tauri::async_runtime::spawn_blocking(move || {
-            platform::replace(&captured, &text, proofread, ReplaceMode::QuickFix(&run))
+            Replaced::now(platform::replace(&captured, &text, proofread, ReplaceMode::QuickFix(&run)))
         });
         async move { replaced.await.map_err(|e| e.to_string()) }
     }
 
-    fn copy_to_clipboard(&self, text: String) -> impl Future<Output = bool> + Send {
-        platform::copy_suggestion(text)
+    fn copy_refused(&self, text: String, seen: Option<ClipboardVersion>) -> impl Future<Output = Copied> + Send {
+        platform::copy_refused(text, seen)
     }
 
     fn now(&self) -> Instant {

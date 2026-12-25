@@ -3,9 +3,11 @@
 //!
 //! Pasting a correction and the guarded copy each run as a [`Transaction`]: the user's clipboard is
 //! put aside with every type it offers, SuperEditr's own content goes in, and the user's comes back
-//! afterwards, unless something newer was copied meanwhile or a paste may still land. Reads are
-//! bounded in size and time, so an app that holds the clipboard but never answers can't hang
-//! SuperEditr.
+//! afterwards, unless something newer was copied meanwhile or a paste may still land. Wayland gives
+//! the clipboard no number that changes with each copy, so before each write a transaction looks for
+//! its own marker, and without it reads the clipboard again: a newer copy is put aside instead of
+//! the older one. Reads are bounded in size and time, so an app that holds the clipboard but never
+//! answers can't hang SuperEditr.
 //!
 //! Everything SuperEditr puts on the clipboard, a restore included, carries the password-manager
 //! hint, so clipboard history (Omarchy's included) leaves it out.
@@ -106,6 +108,12 @@ impl Snapshot {
         Ok(snapshot)
     }
 
+    /// A snapshot that holds every type on offer, or an error naming those it couldn't keep.
+    fn take_all(clipboard: &dyn DataControl, limits: &Limits) -> Result<Self, ClipboardError> {
+        let snapshot = Self::take(clipboard, limits)?;
+        if snapshot.skipped.is_empty() { Ok(snapshot) } else { Err(ClipboardError::CantKeep(snapshot.skipped)) }
+    }
+
     #[cfg(test)]
     fn types(&self) -> impl Iterator<Item = &str> {
         self.items.iter().map(|(mime, _)| mime.as_str())
@@ -125,7 +133,10 @@ pub enum Restore {
 /// SuperEditr's use of the clipboard, from putting the user's aside to giving it back.
 pub struct Transaction<'a> {
     clipboard: &'a dyn DataControl,
+    limits: Limits,
     before: Snapshot,
+    /// `before` was copied after the transaction began.
+    newer: bool,
     marker: String,
 }
 
@@ -133,18 +144,48 @@ impl<'a> Transaction<'a> {
     /// Puts the user's clipboard aside. Fails, leaving the clipboard unchanged, unless every type
     /// can be put back.
     pub fn begin(clipboard: &'a dyn DataControl, limits: &Limits) -> Result<Self, ClipboardError> {
-        let before = Snapshot::take(clipboard, limits)?;
-        if !before.skipped.is_empty() {
-            return Err(ClipboardError::CantKeep(before.skipped));
-        }
+        let before = Snapshot::take_all(clipboard, limits)?;
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(Self { clipboard, before, marker: format!("{MARKER}{}-{id}", std::process::id()) })
+        Ok(Self {
+            clipboard,
+            limits: *limits,
+            before,
+            newer: false,
+            marker: format!("{MARKER}{}-{id}", std::process::id()),
+        })
+    }
+
+    /// Puts aside whatever the user copied since this transaction last read or wrote the clipboard,
+    /// in place of what it had. Fails when it can't all be put back.
+    fn keep_newer(&mut self) -> Result<(), ClipboardError> {
+        if self.owned() {
+            return Ok(());
+        }
+        // A copy made during a read can leave some types old and some new, so it's read until two
+        // reads agree. An app may answer differently each time: the last read is then kept.
+        for _ in 0..3 {
+            let now = Snapshot::take_all(self.clipboard, &self.limits)?;
+            if now.items == self.before.items {
+                break;
+            }
+            self.before = now;
+            self.newer = true;
+        }
+        Ok(())
+    }
+
+    /// Whether the user copied something since the transaction began, up to now. A clipboard that
+    /// can't be read may hold a newer copy, so it counts as one.
+    pub fn copied_meanwhile(&mut self) -> bool {
+        self.keep_newer().is_err() || self.newer
     }
 
     /// Puts `text` on the clipboard, marked sensitive and as this transaction's, with `html` when
-    /// given: the same text for a rich-text editor, which a plain-text one ignores.
-    pub fn put_text(&self, text: &str, html: Option<&str>) -> Result<(), ClipboardError> {
+    /// given: the same text for a rich-text editor, which a plain-text one ignores. Anything newer
+    /// the user copied is put aside first; when it can't be, nothing is written.
+    pub fn put_text(&mut self, text: &str, html: Option<&str>) -> Result<(), ClipboardError> {
+        self.keep_newer()?;
         let mut items = text_items(text);
         items.extend(html.map(|html| ("text/html".to_string(), html.as_bytes().to_vec())));
         items.push((self.marker.clone(), Vec::new()));
@@ -295,6 +336,22 @@ pub mod fake {
     use super::*;
     use std::sync::Mutex;
 
+    /// A point in SuperEditr's work, right after which a pretend user can act.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Moment {
+        /// SuperEditr read one of the clipboard's types.
+        Read,
+        /// SuperEditr wrote the clipboard.
+        Written,
+        /// SuperEditr read the field that has focus, but doesn't have the answer yet.
+        FieldRead,
+        /// The app pasted.
+        Pasted,
+    }
+
+    /// What the user does, and right after which of the moments still to come: the first is 1.
+    type Act = (Moment, usize, Box<dyn FnOnce(&FakeClipboard) + Send>);
+
     /// A clipboard in memory. Reading a `slow` type never answers, and `offers_made` counts the
     /// offers.
     #[derive(Default)]
@@ -302,6 +359,7 @@ pub mod fake {
         pub items: Mutex<Vec<(String, Vec<u8>)>>,
         pub slow: Vec<String>,
         pub offers_made: Mutex<usize>,
+        user: Mutex<Option<Act>>,
     }
 
     impl FakeClipboard {
@@ -318,6 +376,26 @@ pub mod fake {
 
         pub fn types(&self) -> Vec<String> {
             self.items.lock().unwrap().iter().map(|(m, _)| m.clone()).collect()
+        }
+
+        /// Has the user act right after the `nth` `moment` from now.
+        pub fn user_acts(&self, moment: Moment, nth: usize, act: impl FnOnce(&FakeClipboard) + Send + 'static) {
+            *self.user.lock().unwrap() = Some((moment, nth, Box::new(act)));
+        }
+
+        /// Lets the user act, if this is the moment they wait for.
+        pub fn reached(&self, moment: Moment) {
+            let mut user = self.user.lock().unwrap();
+            let Some((_, left, _)) = user.as_mut().filter(|(awaited, ..)| *awaited == moment) else { return };
+            *left -= 1;
+            if *left > 0 {
+                return;
+            }
+            let act = user.take();
+            drop(user);
+            if let Some((_, _, act)) = act {
+                act(self);
+            }
         }
 
         /// Another app copies.
@@ -339,12 +417,14 @@ pub mod fake {
                 return Err(ClipboardError::Timeout);
             }
             let data = self.get(mime).ok_or_else(|| ClipboardError::Failed("no such type".into()))?;
+            self.reached(Moment::Read);
             if data.len() > limit { Err(ClipboardError::TooLarge) } else { Ok(data) }
         }
 
         fn offer(&self, items: Vec<(String, Vec<u8>)>) -> Result<(), ClipboardError> {
             *self.items.lock().unwrap() = items;
             *self.offers_made.lock().unwrap() += 1;
+            self.reached(Moment::Written);
             Ok(())
         }
 
@@ -357,7 +437,7 @@ pub mod fake {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::FakeClipboard;
+    use super::fake::{FakeClipboard, Moment};
     use super::*;
 
     /// A copy from Chromium: plain text, HTML and Chromium's own types.
@@ -374,7 +454,7 @@ mod tests {
     fn a_paste_puts_the_text_aside_and_restores_every_type() {
         let clipboard = chromium_copy();
         let before = clipboard.types();
-        let transaction = Transaction::begin(&clipboard, &Limits::default()).unwrap();
+        let mut transaction = Transaction::begin(&clipboard, &Limits::default()).unwrap();
         transaction.put_text("They’re going", None).unwrap();
         assert_eq!(clipboard.get("text/plain").unwrap(), "They’re going".as_bytes());
         assert_eq!(clipboard.get(SENSITIVE_HINT).unwrap(), b"secret", "history skips the correction");
@@ -390,7 +470,7 @@ mod tests {
     #[test]
     fn a_newer_copy_is_never_overwritten_by_the_restore() {
         let clipboard = chromium_copy();
-        let transaction = Transaction::begin(&clipboard, &Limits::default()).unwrap();
+        let mut transaction = Transaction::begin(&clipboard, &Limits::default()).unwrap();
         transaction.put_text("They’re going", None).unwrap();
         clipboard.copy_from_app("Kyndal's newer copy");
         assert!(!transaction.owned());
@@ -399,9 +479,49 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_made_before_a_write_is_the_one_that_comes_back() {
+        // Before the first write, and again before the next.
+        let clipboard = chromium_copy();
+        let mut transaction = Transaction::begin(&clipboard, &Limits::default()).unwrap();
+        clipboard.copy_from_app("Kyndal's newer copy");
+        transaction.put_text("They’re going", None).unwrap();
+        clipboard.copy_from_app("Kyndal's newest copy");
+        transaction.put_text("really", None).unwrap();
+        assert_eq!(transaction.restore(), Restore::Restored);
+        assert_eq!(clipboard.get("text/plain;charset=utf-8").unwrap(), b"Kyndal's newest copy");
+        assert_eq!(clipboard.get("chromium/x-source-url"), None, "nothing of the older copy is left");
+    }
+
+    #[test]
+    fn a_copy_made_while_the_clipboard_is_read_comes_back_whole() {
+        // The user copies while the clipboard is read again before the write: after its text was
+        // read, and before its HTML is.
+        let clipboard =
+            FakeClipboard::holding(&[("text/plain;charset=utf-8", b"Brynlee's KPI notes"), ("text/html", b"<i>y</i>")]);
+        clipboard.user_acts(Moment::Read, 3, |clipboard| clipboard.copy_from_app("Kyndal's newer copy"));
+        let mut transaction = Transaction::begin(&clipboard, &Limits::default()).unwrap();
+        transaction.put_text("They’re going", None).unwrap();
+        assert_eq!(transaction.restore(), Restore::Restored);
+        assert_eq!(clipboard.get("text/plain;charset=utf-8").unwrap(), b"Kyndal's newer copy");
+        assert_eq!(clipboard.get("text/html").unwrap(), b"<b>x</b>");
+    }
+
+    #[test]
+    fn a_newer_copy_that_cant_be_put_aside_is_never_written_over() {
+        let clipboard = chromium_copy();
+        let limits = Limits { max_bytes_per_type: 64, ..Limits::default() };
+        let mut transaction = Transaction::begin(&clipboard, &limits).unwrap();
+        clipboard.offer(vec![("image/png".into(), vec![7; 65])]).unwrap();
+        assert!(
+            matches!(transaction.put_text("They’re going", None), Err(ClipboardError::CantKeep(types)) if types == ["image/png"])
+        );
+        assert_eq!(clipboard.get("image/png").unwrap(), [7; 65]);
+    }
+
+    #[test]
     fn an_empty_clipboard_is_empty_again_afterwards() {
         let clipboard = FakeClipboard::default();
-        let transaction = Transaction::begin(&clipboard, &Limits::default()).unwrap();
+        let mut transaction = Transaction::begin(&clipboard, &Limits::default()).unwrap();
         assert!(transaction.before.items.is_empty());
         transaction.put_text("They’re going", None).unwrap();
         assert_eq!(transaction.restore(), Restore::Restored);

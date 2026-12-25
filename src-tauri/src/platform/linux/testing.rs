@@ -1,10 +1,11 @@
 //! A fake desktop, accessibility bus and clipboard for the chains' tests. Keys sent to the fake
 //! window act as an app would: the copy key copies its selection, and Ctrl+V pastes the clipboard
-//! over it.
+//! over it. A pretend user can act right after any [`Moment`] of a replacement.
 
 use super::atspi::{Field, FieldId, Fields, Moved, ReadError};
 use super::capture::{self, Services};
 use super::clipboard::fake::FakeClipboard;
+pub use super::clipboard::fake::Moment;
 use super::desktop::{Capabilities, Desktop, DesktopError, SetupCheck, Shortcut, Subscription, WindowRef};
 use super::{Capture, replace};
 use crate::platform::{PlatformError, Rect, ReplaceOutcome};
@@ -60,6 +61,44 @@ pub struct FakeFields {
     selection_answer: Mutex<Option<Moved>>,
     /// What the selection holds, in the same place, once the app has been asked to move it.
     edited_when_asked: Mutex<Option<String>>,
+    /// Another field of the same window, once the user has moved focus there, and what it holds.
+    /// `field` keeps its selection, without focus.
+    elsewhere: Mutex<Option<(Field, String)>>,
+    /// With a paste the app hasn't acted on yet, how many more waits for a change it takes.
+    late_paste: Mutex<Option<usize>>,
+    clipboard: Arc<FakeClipboard>,
+}
+
+impl FakeFields {
+    /// The user clicks into another field of the same window.
+    pub fn focus_elsewhere(&self) {
+        let mut other = field("");
+        other.id.path = "/org/a11y/atspi/accessible/99".into();
+        *self.elsewhere.lock().unwrap() = Some((other, String::new()));
+    }
+
+    /// The user selects something else in the field.
+    pub fn move_selection(&self, start: i32, end: i32) {
+        let content = self.content.lock().unwrap().clone();
+        let mut fields = self.field.lock().unwrap();
+        let field = fields.as_mut().unwrap();
+        (field.start, field.end) = (start, end);
+        field.selected = content.chars().skip(start as usize).take((end - start) as usize).collect();
+    }
+
+    /// The app pastes the clipboard over the selection of the field that has focus.
+    fn paste(&self) {
+        let pasted = String::from_utf8(self.clipboard.get("text/plain;charset=utf-8").unwrap()).unwrap();
+        if let Some((_, text)) = self.elsewhere.lock().unwrap().as_mut() {
+            text.push_str(&pasted);
+            return;
+        }
+        let field = self.field.lock().unwrap().clone().unwrap();
+        let mut content = self.content.lock().unwrap();
+        let chars: Vec<char> = content.chars().collect();
+        let (before, after) = (&chars[..field.start as usize], &chars[field.end as usize..]);
+        *content = before.iter().copied().chain(pasted.chars()).chain(after.iter().copied()).collect();
+    }
 }
 
 #[async_trait]
@@ -68,11 +107,30 @@ impl Fields for FakeFields {
         if self.frozen.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(ReadError::Timeout);
         }
-        Ok(self.field.lock().unwrap().clone())
+        if let Some((other, _)) = &*self.elsewhere.lock().unwrap() {
+            return Ok(Some(other.clone()));
+        }
+        let field = self.field.lock().unwrap().clone();
+        self.clipboard.reached(Moment::FieldRead);
+        Ok(field)
+    }
+
+    async fn has_focus(&self, id: &FieldId) -> bool {
+        self.elsewhere.lock().unwrap().is_none()
+            && self.field.lock().unwrap().as_ref().is_some_and(|field| field.id == *id)
     }
 
     async fn text(&self, _id: &FieldId, start: i32, end: i32) -> Result<String, ReadError> {
-        Ok(self.content.lock().unwrap().chars().skip(start as usize).take((end - start).max(0) as usize).collect())
+        let content = self.content.lock().unwrap();
+        // An app may clamp such a read or refuse it: this one refuses.
+        if end > content.chars().count() as i32 {
+            return Err(ReadError::Failed("past the end of the text".into()));
+        }
+        Ok(content.chars().skip(start as usize).take((end - start).max(0) as usize).collect())
+    }
+
+    async fn length(&self, _id: &FieldId) -> Result<i32, ReadError> {
+        Ok(self.content.lock().unwrap().chars().count() as i32)
     }
 
     async fn whole_text(&self, _field: &Field) -> Result<String, ReadError> {
@@ -110,6 +168,13 @@ impl Fields for FakeFields {
 
     async fn changed(&self, wait: Duration) {
         tokio::time::sleep(wait.min(Duration::from_millis(2))).await;
+        let mut late = self.late_paste.lock().unwrap();
+        if let Some(waits) = late.as_mut() {
+            *waits -= 1;
+        }
+        if late.take_if(|waits| *waits == 0).is_some() {
+            self.paste();
+        }
     }
 
     async fn select_sentence(&self, _field: &Field) -> Result<Option<Field>, ReadError> {
@@ -130,6 +195,8 @@ pub struct FakeDesktop {
     copies: Option<String>,
     /// Whether Ctrl+V pastes the clipboard into the field.
     pastes: bool,
+    /// The app acts on Ctrl+V only after SuperEditr has looked at the field a few times.
+    late: bool,
     /// The HTML on the clipboard at the last Ctrl+V, if any.
     pasted_html: Mutex<Option<String>>,
     keys: Mutex<Vec<String>>,
@@ -197,15 +264,12 @@ impl Desktop for FakeDesktop {
             "V" if self.pastes => {
                 *self.pasted_html.lock().unwrap() =
                     self.clipboard.get("text/html").map(|html| String::from_utf8(html).unwrap());
-                let pasted = String::from_utf8(self.clipboard.get("text/plain;charset=utf-8").unwrap()).unwrap();
-                let field = self.fields.field.lock().unwrap().clone().unwrap();
-                let mut content = self.fields.content.lock().unwrap();
-                let chars: Vec<char> = content.chars().collect();
-                *content = chars[..field.start as usize]
-                    .iter()
-                    .chain(pasted.chars().collect::<Vec<_>>().iter())
-                    .chain(chars[field.end as usize..].iter())
-                    .collect();
+                if self.late {
+                    *self.fields.late_paste.lock().unwrap() = Some(3);
+                } else {
+                    self.fields.paste();
+                    self.clipboard.reached(Moment::Pasted);
+                }
             }
             _ => {}
         }
@@ -230,7 +294,7 @@ impl World {
             ("text/plain;charset=utf-8", b"Rhyan's own copy"),
             ("text/html", b"<b>Rhyan's</b> own copy"),
         ]));
-        let fields = Arc::new(FakeFields::default());
+        let fields = Arc::new(FakeFields { clipboard: clipboard.clone(), ..FakeFields::default() });
         let target = window(app_id);
         let desktop = FakeDesktop {
             front: Mutex::new(target.handle.clone()),
@@ -239,6 +303,7 @@ impl World {
             refuse_focus: false,
             copies: None,
             pastes: false,
+            late: false,
             pasted_html: Mutex::default(),
             keys: Mutex::default(),
             focus_requests: Mutex::default(),
@@ -267,6 +332,33 @@ impl World {
     pub fn pasting(mut self) -> Self {
         self.desktop.pastes = true;
         self
+    }
+
+    /// The app pastes, but only some time after Ctrl+V.
+    pub fn pasting_late(mut self) -> Self {
+        self.desktop.late = true;
+        self.pasting()
+    }
+
+    /// Has the user act right after the `nth` `moment` from now.
+    pub fn user_acts(
+        &self,
+        moment: Moment,
+        nth: usize,
+        act: impl FnOnce(&FakeClipboard, &FakeFields) + Send + 'static,
+    ) {
+        let fields = self.fields.clone();
+        self.clipboard.user_acts(moment, nth, move |clipboard| act(clipboard, &fields));
+    }
+
+    /// The text of the field the user moved focus to, if they did.
+    pub fn text_elsewhere(&self) -> Option<String> {
+        self.fields.elsewhere.lock().unwrap().as_ref().map(|(_, text)| text.clone())
+    }
+
+    /// The text on the clipboard.
+    pub fn copied(&self) -> String {
+        String::from_utf8(self.clipboard.get("text/plain;charset=utf-8").unwrap()).unwrap()
     }
 
     pub fn refusing_focus(mut self) -> Self {
@@ -383,11 +475,6 @@ impl World {
 
     /// The user selects something else in the field.
     pub fn select(&self, start: i32, end: i32) {
-        let content = self.field_text();
-        let mut fields = self.fields.field.lock().unwrap();
-        let field = fields.as_mut().unwrap();
-        field.start = start;
-        field.end = end;
-        field.selected = content.chars().skip(start as usize).take((end - start) as usize).collect();
+        self.fields.move_selection(start, end);
     }
 }

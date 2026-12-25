@@ -15,7 +15,8 @@
 //!   `playground_capture`, `focused_app_identity`, and `selection_app_switched`.
 //! - **Replace**: `replace`, which returns a [`ReplaceOutcome`]; `return_to_field` and
 //!   `return_focus`, which give focus back to the app the text came from; and `copy_to_clipboard`.
-//!   Windows also has `replace_anyway`, which the panel offers after a `ClipboardUnrestorable`.
+//!   Windows also has `replace_anyway`, which the panel offers after a `ClipboardUnrestorable`, and
+//!   its own `clipboard_version` and `copy_unless_newer`, which this file provides elsewhere.
 //! - **Panel**: `init_overlay`, once at start-up; `take_review_keys`; `mouse_location`; and
 //!   `watch_window` with [`WindowWatch`], `pressed_on_window` and `mouse_button_down`, which this
 //!   file provides for a platform that can't watch another app's window.
@@ -55,6 +56,46 @@ pub async fn copy_suggestion(text: String) -> bool {
         trace(format_args!("copy: couldn’t write the suggestion to the clipboard"));
     }
     copied
+}
+
+/// Which copy is on the clipboard: any copy changes it.
+pub type ClipboardVersion = u32;
+
+/// What became of a refused replacement's suggestion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copied {
+    /// It's on the clipboard.
+    Yes,
+    /// Something was copied since the refusal, and stays on the clipboard.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Newer,
+    Failed,
+}
+
+/// Puts a refused replacement's suggestion on the clipboard, off the calling thread, unless
+/// something was copied since `seen`, the clipboard's version at the refusal. With None it goes there
+/// whatever the clipboard holds.
+pub async fn copy_refused(text: String, seen: Option<ClipboardVersion>) -> Copied {
+    let copied = tauri::async_runtime::spawn_blocking(move || copy_unless_newer(&text, seen)).await;
+    let copied = copied.unwrap_or(Copied::Failed);
+    match copied {
+        Copied::Yes => {}
+        Copied::Newer => trace(format_args!("copy: something newer was copied, so the suggestion wasn’t")),
+        Copied::Failed => trace(format_args!("copy: couldn’t write the suggestion to the clipboard")),
+    }
+    copied
+}
+
+/// The clipboard's version now. Only Windows says.
+#[cfg(not(windows))]
+pub fn clipboard_version() -> Option<ClipboardVersion> {
+    None
+}
+
+/// `copy_to_clipboard`, on a system that doesn't say whether anything was copied since `_seen`.
+#[cfg(not(windows))]
+pub fn copy_unless_newer(text: &str, _seen: Option<ClipboardVersion>) -> Copied {
+    if copy_to_clipboard(text) { Copied::Yes } else { Copied::Failed }
 }
 
 pub mod gesture;

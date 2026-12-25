@@ -19,7 +19,8 @@
 //! - **Write** only while the sequence number is still the snapshot's, checked with the clipboard
 //!   open, with `ExcludeClipboardContentFromMonitorProcessing` so clipboard history skips it.
 //!   Emptying the clipboard asks its owner to let go (`WM_DESTROYCLIPBOARD`), and Windows waits up
-//!   to 5 s for an owner that doesn't answer before going ahead.
+//!   to 5 s for an owner that doesn't answer before going ahead. A copy made as soon as the write
+//!   closes the clipboard is the user's: the write says the clipboard changed, and nothing is pasted.
 //! - **Restore** only while the sequence number is still SuperEditr's: anything newer is the
 //!   user's.
 //! - **A late copy.** A guarded copy that gave up on an app may still see the app copy afterwards,
@@ -30,6 +31,7 @@
 //!
 //! [`Raw`] is the clipboard itself, so the transaction can be tested against a fake.
 
+use crate::platform::Copied;
 use std::io;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
@@ -121,6 +123,9 @@ pub trait Raw: Send + Sync + 'static {
     /// The program that put the clipboard's contents there, which renders formats on demand, by
     /// its readable name ([`super::apps::display_name`]).
     fn owner(&self) -> Option<String>;
+    /// Whether SuperEditr's window owns the clipboard: nothing else has emptied it, as a copy does
+    /// first, since SuperEditr did.
+    fn owned(&self) -> bool;
     /// A registered format's name, for capture.log: "HTML Format", or the number otherwise.
     fn format_name(&self, format: u32) -> String;
     /// Starts [`read_all`] where a stuck read can be stopped, sending its events to `events`. The
@@ -195,7 +200,8 @@ impl std::fmt::Display for Incomplete {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum WriteError {
-    /// Something else wrote the clipboard since the snapshot: the user copied.
+    /// Something else wrote the clipboard since the snapshot, or as soon as SuperEditr's write closed
+    /// it: the user copied, and their copy is there.
     Changed,
     Held,
     Failed,
@@ -568,7 +574,16 @@ impl<R: Raw> Clipboard<R> {
             super::trace(format_args!("clipboard: write failed and the user’s clipboard couldn’t be put back"));
         }
         self.raw.close();
-        if written { Ok(self.raw.sequence()) } else { Err(WriteError::Failed) }
+        if !written {
+            return Err(WriteError::Failed);
+        }
+        // Another program can copy as soon as the clipboard is closed, so the number read now may be
+        // that copy's. One read before closing doesn't stand after it: on real Windows, closing the
+        // clipboard after writing text moves the number (the tests in `real` check it). A copy
+        // empties the clipboard, which takes its ownership and moves the number too, so a number
+        // read while SuperEditr still owns the clipboard afterwards is SuperEditr's.
+        let ours = self.raw.sequence();
+        if self.raw.owned() { Ok(ours) } else { Err(WriteError::Changed) }
     }
 
     /// The program holding the clipboard open, if one is.
@@ -594,15 +609,21 @@ impl<R: Raw> Clipboard<R> {
         }
     }
 
-    /// Puts `text` on the clipboard for the user to paste: an ordinary copy.
-    pub fn copy(&self, text: &str) -> bool {
+    /// Puts `text` on the clipboard for the user to paste: an ordinary copy. With `seen`, only while
+    /// that's still the clipboard's sequence number, checked with the clipboard open, so that a copy
+    /// under way when SuperEditr first tried to open it is noticed too.
+    pub fn copy_unless_newer(&self, text: &str, seen: Option<u32>) -> Copied {
         self.settle_late();
         if !open_within(&*self.raw, Limits::default().open_wait) {
-            return false;
+            return Copied::Failed;
+        }
+        if seen.is_some_and(|seen| self.raw.sequence() != seen) {
+            self.raw.close();
+            return Copied::Newer;
         }
         let written = self.raw.empty() && self.raw.set(CF_UNICODETEXT, &Data::Bytes(utf16z(text)));
         self.raw.close();
-        written
+        if written { Copied::Yes } else { Copied::Failed }
     }
 }
 
@@ -1102,6 +1123,12 @@ pub mod system {
             app_of(unsafe { GetClipboardOwner() }.ok())
         }
 
+        fn owned(&self) -> bool {
+            let ours = OWNER.load(Ordering::Relaxed);
+            // SAFETY: takes no arguments.
+            ours != 0 && unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner.0 as isize == ours)
+        }
+
         fn format_name(&self, format: u32) -> String {
             let mut name = [0u16; 128];
             let n = unsafe { GetClipboardFormatNameW(format, &mut name) };
@@ -1200,6 +1227,11 @@ pub mod fake {
         pub start_after: Mutex<Option<Duration>>,
         /// The `set` that fails, counting from 0 at the next one. Cleared once it has.
         pub fail_set: Mutex<Option<usize>>,
+        /// Closing the clipboard after writing it moves the sequence number, as adding the formats
+        /// Windows makes itself could.
+        pub closing_moves_sequence: AtomicBool,
+        /// Written since it was last closed.
+        pub written: AtomicBool,
     }
 
     impl Fake {
@@ -1212,14 +1244,18 @@ pub mod fake {
 
         /// Another app copies text.
         pub fn copy_from_app(&self, text: &str) {
+            self.copied(None, text);
+        }
+
+        fn copied(&self, app: Option<&str>, text: &str) {
+            *self.owner.lock().unwrap() = app.map(str::to_string);
             *self.formats.lock().unwrap() = vec![(super::CF_UNICODETEXT, super::utf16z(text))];
             self.sequence.fetch_add(1, Ordering::SeqCst);
         }
 
         /// The app named `app` (as [`Raw::owner`] names it) copies text.
         pub fn copy_from(&self, app: &str, text: &str) {
-            *self.owner.lock().unwrap() = Some(app.into());
-            self.copy_from_app(text);
+            self.copied(Some(app), text);
         }
 
         /// Adds a format beside those already there, as part of the same copy.
@@ -1248,6 +1284,9 @@ pub mod fake {
             // A stopped reader's clipboard was closed when it was stopped.
             if self.stopped_here() {
                 return;
+            }
+            if self.written.swap(false, Ordering::SeqCst) && self.closing_moves_sequence.load(Ordering::SeqCst) {
+                self.sequence.fetch_add(2, Ordering::SeqCst);
             }
             self.open.store(false, Ordering::SeqCst);
             let hook = self.after_close.lock().unwrap().take();
@@ -1287,6 +1326,7 @@ pub mod fake {
         }
         fn empty(&self) -> bool {
             self.empties.fetch_add(1, Ordering::SeqCst);
+            self.written.store(true, Ordering::SeqCst);
             self.formats.lock().unwrap().clear();
             self.sequence.fetch_add(1, Ordering::SeqCst);
             *self.owner.lock().unwrap() = Some("SuperEditr".into());
@@ -1318,6 +1358,9 @@ pub mod fake {
         }
         fn owner(&self) -> Option<String> {
             Some(self.owner.lock().unwrap().clone().unwrap_or_else(|| "QuillPoint".into()))
+        }
+        fn owned(&self) -> bool {
+            self.owner.lock().unwrap().as_deref() == Some("SuperEditr")
         }
         fn format_name(&self, format: u32) -> String {
             if format == 0xC100 { "HTML Format".into() } else { format.to_string() }
@@ -1552,6 +1595,65 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_made_as_a_write_closes_the_clipboard_is_never_taken_for_supereditrs() {
+        for closing_moves_sequence in [false, true] {
+            let copies_at_once = || {
+                let clipboard = users_clipboard();
+                clipboard.raw().closing_moves_sequence.store(closing_moves_sequence, Ordering::SeqCst);
+                let snapshot = clipboard.snapshot(&quick()).unwrap();
+                *clipboard.raw().after_close.lock().unwrap() =
+                    Some(Box::new(|fake| fake.copy_from_app("Brynlee's newer copy")));
+                (clipboard, snapshot)
+            };
+            let (clipboard, snapshot) = copies_at_once();
+            let written = clipboard.write_text(snapshot.sequence, "They’re going", None, &snapshot);
+            assert_eq!(written, Err(WriteError::Changed), "closing moves the number: {closing_moves_sequence}");
+            assert_eq!(clipboard.raw().text().as_deref(), Some("Brynlee's newer copy"));
+
+            let (clipboard, _) = copies_at_once();
+            let written = clipboard.write_text_anyway("They’re going", None);
+            assert_eq!(written, Err(WriteError::Changed), "closing moves the number: {closing_moves_sequence}");
+            assert_eq!(clipboard.raw().text().as_deref(), Some("Brynlee's newer copy"));
+        }
+    }
+
+    #[test]
+    fn a_write_is_still_supereditrs_when_closing_the_clipboard_moves_its_number() {
+        let clipboard = users_clipboard();
+        clipboard.raw().closing_moves_sequence.store(true, Ordering::SeqCst);
+        let snapshot = clipboard.snapshot(&quick()).unwrap();
+        let ours = clipboard.write_text(snapshot.sequence, "They’re going", None, &snapshot).unwrap();
+        assert_eq!(ours, clipboard.sequence());
+        assert_eq!(clipboard.restore(&snapshot, ours), Restore::Restored);
+        assert_eq!(clipboard.raw().text().as_deref(), Some("Rhyan's own copy"));
+    }
+
+    #[test]
+    fn a_refused_suggestion_is_copied_only_when_nothing_newer_was() {
+        let clipboard = users_clipboard();
+        let seen = clipboard.sequence();
+        assert_eq!(clipboard.copy_unless_newer("They’re going", Some(seen)), Copied::Yes);
+        assert_eq!(clipboard.raw().text().as_deref(), Some("They’re going"));
+
+        // Another app has the clipboard open for its copy when SuperEditr first tries it.
+        let seen = clipboard.sequence();
+        clipboard.raw().held.store(true, Ordering::SeqCst);
+        let raw = clipboard.raw_arc();
+        let copying = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            raw.copy_from_app("Brynlee's newer copy");
+            raw.held.store(false, Ordering::SeqCst);
+        });
+        assert_eq!(clipboard.copy_unless_newer("They’re going", Some(seen)), Copied::Newer);
+        copying.join().unwrap();
+        assert_eq!(clipboard.raw().text().as_deref(), Some("Brynlee's newer copy"));
+        assert!(!clipboard.raw().open.load(Ordering::SeqCst), "closed");
+
+        clipboard.raw().held.store(true, Ordering::SeqCst);
+        assert_eq!(clipboard.copy_unless_newer("They’re going", None), Copied::Failed);
+    }
+
+    #[test]
     fn a_write_that_fails_partway_puts_the_users_clipboard_back() {
         let clipboard = users_clipboard();
         let snapshot = clipboard.snapshot(&quick()).unwrap();
@@ -1776,5 +1878,122 @@ mod tests {
     fn text_round_trips_through_utf16() {
         let bytes = utf16z("teh 👋🏽 notes");
         assert_eq!(from_utf16z(&bytes), "teh 👋🏽 notes");
+    }
+}
+
+/// How Windows' own clipboard behaves where its documentation doesn't say. Every other test uses
+/// [`fake::Fake`]: there is one real clipboard, which tests run side by side would overwrite for each
+/// other, and which holds the developer's own copy. So these run only in CI, one at a time.
+#[cfg(test)]
+mod real {
+    use super::system::{OWNER, System};
+    use super::*;
+    use std::sync::MutexGuard;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::DataExchange::GetClipboardOwner;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE,
+    };
+    use windows::core::{PCWSTR, w};
+
+    /// The real clipboard, which no other test uses meanwhile. None outside CI.
+    fn alone() -> Option<MutexGuard<'static, ()>> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        if std::env::var_os("CI").is_none() {
+            eprintln!("Skipped: it would replace what’s on your clipboard. Set CI=1 to run it.");
+            return None;
+        }
+        Some(crate::platform::lock(&ONE_AT_A_TIME))
+    }
+
+    /// A message-only window of this thread, to own what's written.
+    struct Window(HWND);
+
+    impl Window {
+        fn new() -> Self {
+            // SAFETY: "STATIC" is a class Windows registers for every process, and the other
+            // arguments are passed by value.
+            let window = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    PCWSTR::null(),
+                    WINDOW_STYLE(0),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+            };
+            Window(window.expect("a message-only window"))
+        }
+
+        /// [`System`] opens the clipboard for this window from now on.
+        fn opens_it(&self) {
+            OWNER.store(self.0.0 as isize, Ordering::Relaxed);
+        }
+    }
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            OWNER.store(0, Ordering::Relaxed);
+            // SAFETY: the window is this thread's own.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    #[test]
+    fn closing_the_real_clipboard_after_writing_text_moves_its_sequence_number() {
+        let Some(_alone) = alone() else { return };
+        let window = Window::new();
+        window.opens_it();
+        for round in 0..3 {
+            assert!(open_within(&System, Duration::from_secs(5)), "another program holds the clipboard");
+            assert!(System.empty());
+            assert!(System.set(CF_UNICODETEXT, &Data::Bytes(utf16z("They’re going"))));
+            assert!(System.set(System.exclude_format(), &Data::Bytes(vec![0, 0, 0, 0])));
+            let open = System.sequence();
+            System.close();
+            let closed = System.sequence();
+            // SAFETY: takes no arguments.
+            let owner = unsafe { GetClipboardOwner() }.ok();
+            assert_eq!(owner, Some(window.0), "another program copied during the test");
+            assert_ne!(open, 0, "no access to the clipboard");
+            // The app is right either way. This says which way it is, for `Clipboard::write`.
+            assert_ne!(open, closed, "round {round}: closing left the number as it was");
+
+            // Opened and closed again with nothing written, it stays.
+            assert!(open_within(&System, Duration::from_secs(5)), "another program holds the clipboard");
+            System.close();
+            assert_eq!(System.sequence(), closed, "round {round}: closing with nothing written moved the number");
+        }
+    }
+
+    #[test]
+    fn a_write_to_the_real_clipboard_is_supereditrs_until_another_window_copies() {
+        let Some(_alone) = alone() else { return };
+        let (ours, another) = (Window::new(), Window::new());
+        let clipboard = Clipboard::new(System);
+        let users = Snapshot { sequence: 0, formats: vec![(CF_UNICODETEXT, Data::Bytes(utf16z("Rhyan's own copy")))] };
+        ours.opens_it();
+        let written = clipboard.write_text_anyway("They’re going", None).unwrap();
+        assert_eq!(written, clipboard.sequence());
+        assert_eq!(clipboard.text().as_deref(), Some("They’re going"));
+        assert_eq!(written, clipboard.sequence(), "reading it leaves it SuperEditr's");
+        assert_eq!(clipboard.restore(&users, written), Restore::Restored);
+        assert_eq!(clipboard.text().as_deref(), Some("Rhyan's own copy"));
+
+        let written = clipboard.write_text_anyway("They’re going", None).unwrap();
+        another.opens_it();
+        assert_eq!(clipboard.copy_unless_newer("Brynlee's newer copy", None), Copied::Yes);
+        ours.opens_it();
+        assert!(!System.owned(), "a copy takes the clipboard's ownership");
+        assert_ne!(clipboard.sequence(), written, "and moves its number");
+        assert_eq!(clipboard.restore(&users, written), Restore::Newer);
+        assert_eq!(clipboard.text().as_deref(), Some("Brynlee's newer copy"));
     }
 }

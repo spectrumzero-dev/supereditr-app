@@ -286,7 +286,7 @@ async fn portal_session() -> Result<
 > {
     use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
     // The registration ties this connection to the app ID, so the session must use the same one.
-    let connection = zbus::Connection::session().await?;
+    let connection = ashpd::zbus::Connection::session().await?;
     let app_id = ashpd::AppID::try_from(PORTAL_APP_ID).map_err(|_| ashpd::Error::InvalidAppID)?;
     ashpd::register_host_app_with_connection(connection.clone(), app_id).await?;
     let portal = GlobalShortcuts::with_connection(connection).await?;

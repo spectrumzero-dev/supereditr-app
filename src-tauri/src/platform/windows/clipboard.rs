@@ -578,10 +578,10 @@ impl<R: Raw> Clipboard<R> {
             return Err(WriteError::Failed);
         }
         // Another program can copy as soon as the clipboard is closed, so the number read now may be
-        // that copy's. One read before closing may not stand after it: Windows adds the formats it
-        // makes itself. A copy empties the clipboard, which takes its ownership and moves the number,
-        // so a number read while SuperEditr still owns the clipboard afterwards is SuperEditr's,
-        // whether or not closing moved it.
+        // that copy's. One read before closing doesn't stand after it: on real Windows, closing the
+        // clipboard after writing text moves the number (the tests in `real` check it). A copy
+        // empties the clipboard, which takes its ownership and moves the number too, so a number
+        // read while SuperEditr still owns the clipboard afterwards is SuperEditr's.
         let ours = self.raw.sequence();
         if self.raw.owned() { Ok(ours) } else { Err(WriteError::Changed) }
     }

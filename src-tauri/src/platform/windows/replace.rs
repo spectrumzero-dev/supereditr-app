@@ -561,6 +561,7 @@ fn in_place<R: Raw>(
             Ok(sequence) => *ours = Some(sequence),
             // The user copied something since: theirs stays, and nothing more is pasted.
             Err(WriteError::Changed) if i == 0 => return InPlace::Stopped(newer_copy()),
+            Err(WriteError::Changed) => return InPlace::Stopped(stopped("something newer was copied")),
             Err(_) => return refused(PlatformError::ReplaceFailed, "the clipboard didn’t take the fix"),
         }
         if i == 0 {

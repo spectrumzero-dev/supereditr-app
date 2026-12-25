@@ -595,7 +595,7 @@ async fn offers_to_learn_unknown_words_not_yet_listed() {
     let engine = Engine::default();
     let config = supereditr_core::Config::default();
     let job = Job {
-        text: "Rhyan and Brynlee present the OKR update.".into(),
+        text: "Kyndall and Brynlee present the OKR update.".into(),
         preset: config.default_preset().clone(),
         steer: None,
         profile: None,
@@ -609,9 +609,9 @@ async fn offers_to_learn_unknown_words_not_yet_listed() {
     let mut events = Vec::new();
     engine.run(job, &mut |e| events.push(e)).await;
     let Some(Event::Done(outcome)) = events.last() else { panic!("{events:?}") };
-    assert_eq!(outcome.learnable, vec!["OKR", "Rhyan"]);
+    assert_eq!(outcome.learnable, vec!["Kyndall", "OKR"]);
     assert!(
-        outcome.text.starts_with("Ryan and Brynlee"),
+        outcome.text.starts_with("Kendall and Brynlee"),
         "a sentence-start name is still a possible typo: {}",
         outcome.text
     );

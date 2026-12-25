@@ -72,15 +72,16 @@ webview2-com = "0.39"
 async-trait = "0.1"
 # Set the timeout on Hyprland's command socket before connecting.
 socket2 = { version = "0.6", features = ["all"] }
-# Reads the selection in other apps over the accessibility bus.
-atspi = { version = "0.30", default-features = false, features = ["proxies", "wrappers", "tokio"] }
+# Reads the selection in other apps over the accessibility bus. D-Bus code uses the zbus that atspi
+# or ashpd re-exports, whichever the connection is for: the two can be built on different versions,
+# whose types don't mix.
+atspi = { version = "0.30", default-features = false, features = ["proxies", "wrappers", "tokio", "zbus"] }
 # Not through atspi's "connection" feature, which turns on p2p. That starts a task that calls every
 # program joining the bus and waits with no limit; while it waits it stops reading the bus's name
 # changes, and once 64 are queued the whole connection stops reading, so every call times out.
 atspi-connection = { version = "0.14", default-features = false, features = ["wrappers"] }
-zbus = { version = "5", features = ["tokio"] }
 # The GlobalShortcuts portal, for the review and quick-fix keys.
-ashpd = { version = "0.13", default-features = false, features = ["tokio", "global_shortcuts"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts"] }
 # The clipboard through data-control, without focus: read, snapshot every type and restore.
 wl-clipboard-rs = "0.9"
 futures-util = "0.3"

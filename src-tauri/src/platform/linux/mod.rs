@@ -714,6 +714,7 @@ fn clipboard_check() -> SetupCheck {
 
 /// Whether a Secret Service keeps API keys, and whether its keyring has a password.
 async fn keyring_check() -> SetupCheck {
+    use ::atspi::zbus;
     let owner = async {
         let connection = zbus::Connection::session().await.ok()?;
         let dbus = zbus::fdo::DBusProxy::new(&connection).await.ok()?;

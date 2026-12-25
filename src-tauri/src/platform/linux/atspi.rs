@@ -16,6 +16,7 @@ use atspi::proxy::accessible::AccessibleProxy;
 use atspi::proxy::hyperlink::HyperlinkProxy;
 use atspi::proxy::hypertext::HypertextProxy;
 use atspi::proxy::text::TextProxy;
+use atspi::zbus::{self, proxy::CacheProperties};
 use atspi::{CoordType, Role, State};
 use std::collections::HashMap;
 use std::future::Future;
@@ -24,7 +25,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use supereditr_core::rich::{self, Object, Piece};
-use zbus::proxy::CacheProperties;
 
 /// The longest one AT-SPI call may take. Apps usually answer in a few milliseconds, but on a busy
 /// machine an app that's fine can take a few hundred, and a call that times out makes the review

@@ -50,7 +50,7 @@
   });
 </script>
 
-<div class:page={!embedded}>
+<div class={{ page: !embedded }}>
   {#if !embedded}
     <h1>Desktop setup</h1>
     <p class="lede">What SuperEditr needs from your desktop, and how it’s doing.</p>
@@ -103,7 +103,7 @@
 
       {#each report.checks as check (check.name)}
         <div class="row check">
-          <span class="mark" class:ok={check.ok} aria-label={check.ok ? "OK" : "Needs attention"}>{check.ok ? "✓" : "!"}</span>
+          <span class={["mark", { ok: check.ok }]} aria-label={check.ok ? "OK" : "Needs attention"}>{check.ok ? "✓" : "!"}</span>
           <div>
             <div class="label">{check.name}</div>
             <div class="hint">{check.detail}</div>

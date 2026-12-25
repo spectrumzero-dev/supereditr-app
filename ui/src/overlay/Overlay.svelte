@@ -362,7 +362,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 <main>
-  <section class="card" bind:this={card} class:hidden={!session && !notice} aria-live="polite">
+  <section class={["card", { hidden: !session && !notice }]} bind:this={card} aria-live="polite">
     {#if notice && !session}
       <div class="notice">
         <div class="notice-icon" aria-hidden="true">!</div>
@@ -381,8 +381,7 @@
         <nav class="presets" aria-label="Styles">
           {#each panel.chips as chip (chip.id)}
             <button
-              class="chip"
-              class:active={chip.active}
+              class={["chip", { active: chip.active }]}
               title={`${chip.name} (${chip.key})`}
               onclick={() => runPreset(chip.id)}
             >
@@ -408,8 +407,8 @@
           <p class="error">{review.backupFor}. Apple Intelligence answered instead.</p>
         {/if}
         {#if panel.keptTerms.length || panel.keepOffer}
-          {@const keptTerms = panel.keptTerms}
-          {@const keepOffer = panel.keepOffer}
+          {const keptTerms = $derived(panel.keptTerms)}
+          {const keepOffer = $derived(panel.keepOffer)}
           <p class="kept">
             {#if keptTerms.length}Kept your wording: {keptTerms.slice(0, 3).join(", ")}{keptTerms.length > 3 ? "…" : ""}{/if}
             {#if keptTerms.length && keepOffer}·{/if}
@@ -419,7 +418,7 @@
           </p>
         {/if}
         {#if review.changedTokens.length}
-          {@const changedTokens = review.changedTokens}
+          {const changedTokens = $derived(review.changedTokens)}
           <p class="error">Check before applying: this version changes {changedTokens.slice(0, 3).join(", ")}{changedTokens.length > 3 ? "…" : ""}</p>
         {/if}
         {#if panel.note}
@@ -477,9 +476,9 @@
             <span class="slot">
               {#if panel.action === "working"}<span class="spinner" role="img" aria-label="Working"></span>{/if}
               {#if session.canApply}
-                <button class="key" class:waiting={panel.action === "working"} onclick={apply}><kbd>{words().applyKey}</kbd> replace</button>
+                <button class={["key", { waiting: panel.action === "working" }]} onclick={apply}><kbd>{words().applyKey}</kbd> replace</button>
               {:else}
-                <button class="key" class:waiting={panel.action === "working"} onclick={copy} disabled={copying}><kbd>{words().copyKey}</kbd> copy</button>
+                <button class={["key", { waiting: panel.action === "working" }]} onclick={copy} disabled={copying}><kbd>{words().copyKey}</kbd> copy</button>
               {/if}
             </span>
           {/if}

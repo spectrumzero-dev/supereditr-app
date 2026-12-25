@@ -399,7 +399,7 @@
     </p>
   {/if}
 
-  <div class="group scan" class:highlight>
+  <div class={["group scan", { highlight }]}>
     <div class="row">
       <div>
         <div class="label" id="scan-label">Find AI accounts on {words().device}</div>
@@ -421,7 +421,7 @@
   {#if choiceError}<p class="problem" role="alert">⚠︎ {choiceError}</p>{/if}
   <div class="group">
     {#if builtin?.supported}
-      <div class="choice" class:open={shown === "builtin"}>
+      <div class={["choice", { open: shown === "builtin" }]}>
         <label class="pick">
           <input type="radio" name="ai" aria-labelledby="builtin-ai-label" aria-describedby="builtin-ai-status builtin-ai-hint" checked={activeChoice === "builtin"} disabled={!builtin.available || choosing} onclick={pick("builtin")} />
           <span>
@@ -444,10 +444,10 @@
       </div>
     {/if}
     {#each kinds as k (k.kind)}
-      {@const p = profileFor(k.kind)}
-      {@const st = status(p)}
-      {@const c = p ? checks[p.id] : undefined}
-      <div class="choice" class:open={shown === k.kind}>
+      {const p = $derived(profileFor(k.kind))}
+      {const st = $derived(status(p))}
+      {const c = $derived(p ? checks[p.id] : undefined)}
+      <div class={["choice", { open: shown === k.kind }]}>
         <label class="pick">
           <input type="radio" name="ai" aria-labelledby={`${k.kind}-label`} aria-describedby={`${k.kind}-status ${k.kind}-hint`} checked={activeChoice === k.kind} disabled={choosing} onclick={pick(k.kind)} />
           <span>
@@ -462,14 +462,14 @@
         {#if shown !== k.kind && !(found(k.kind).length && !p)}<button class="btn small" disabled={choosing} onclick={() => openSetup(k.kind)}>{p ? "Settings" : "Set up"}</button>{/if}
       </div>
       {#each found(k.kind) as fc (fc.index)}
-        {@const signInHere = adoptChecks[fc.index]?.check.code === "claude_sign_in" && isWindows()}
+        {const signInHere = $derived(adoptChecks[fc.index]?.check.code === "claude_sign_in" && isWindows())}
         <div class="found">
           <span>
             <span class="label">Found on {words().device} {#if fc.keyHint}<span class="pill">{fc.keyHint}</span>{/if}</span>
             <span class="hint">{fc.source}{#if fc.models.length} · {fc.models.length} model{fc.models.length === 1 ? "" : "s"}{/if}</span>
             {#if fc.note}<span class="hint note">{fc.note}</span>{/if}
             {#if adoptChecks[fc.index]}
-              {@const ac = adoptChecks[fc.index]}
+              {const ac = $derived(adoptChecks[fc.index])}
               {#if !signedIn[ac.profileId]}<span class="alert">⚠︎ {problemText(ac.check)}</span>{/if}
               <!-- Signing in puts the account in use, so there's no Use to press afterwards. -->
               {#if signInHere}
@@ -568,7 +568,7 @@
               <button class="btn small danger" disabled={choosing} onclick={() => remove(p)}>Remove</button>
             </span>
           </div>
-          {#if tests[p.id]}<div class="row test" class:failed={!tests[p.id].ok}>{tests[p.id].text}</div>{/if}
+          {#if tests[p.id]}<div class={["row test", { failed: !tests[p.id].ok }]}>{tests[p.id].text}</div>{/if}
         </div>
       {/if}
     {/each}

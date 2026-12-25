@@ -171,7 +171,7 @@
     </div>
     <nav>
       {#each nav as item (item.id)}
-        <button class:active={section === item.id || (section === "licences" && item.id === "about")} class:gap={item.gap} onclick={() => (section = item.id)}>
+        <button class={{ active: section === item.id || (section === "licences" && item.id === "about"), gap: item.gap }} onclick={() => (section = item.id)}>
           <span class="icon" aria-hidden="true">{item.icon}</span>{item.name}
         </button>
       {/each}
@@ -188,7 +188,7 @@
     {#if payload?.recovery || failure}
       <section class="recovery" aria-label="Settings recovery">
         {#if payload?.recovery}
-          {@const recovery = payload.recovery}
+          {const recovery = $derived(payload.recovery)}
           <div role="status">
             {#if recovery.writable}
               <strong>Some settings need attention</strong>

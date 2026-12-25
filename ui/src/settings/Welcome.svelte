@@ -97,7 +97,7 @@
   <!-- Before access is granted, nothing can be tried (SuperEditr can't see ⌘E E), so the page
        says so: allowing access comes first, and Try it now unlocks after. -->
   {#snippet tryCard()}
-  <section class="try" class:locked={!trusted}>
+  <section class={["try", { locked: !trusted }]}>
     <div class="try-head">
       <h2>Try it now</h2>
       {#if chosen && chosenCheck && !chosenCheck.ready}
@@ -126,11 +126,11 @@
   {#if trusted}{@render tryCard()}{/if}
 
   <ol class="steps">
-    <li class:done={trusted} class:start={!trusted}>
+    <li class={{ done: trusted, start: !trusted }}>
       <div class="step-head">
         <span class="badge">{trusted ? "✓" : "1"}</span>
         <div>
-          <div class="title" class:granted-title={justGranted}>
+          <div class={["title", { "granted-title": justGranted }]}>
             {justGranted ? "Access granted: SuperEditr works in every app" : trusted ? "Use it in every app" : "Start here: allow access"}
           </div>
           {#if !trusted}

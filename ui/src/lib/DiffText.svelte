@@ -12,13 +12,11 @@
   let { view, rejected, focused = null, streaming = false, ontoggle }: Props = $props();
 </script>
 
-<div class="diff" class:streaming>
+<div class={["diff", { streaming }]}>
   {#each view.segments as segment, i (segment.type === "change" ? `c${segment.id}` : `e${i}`)}
     {#if segment.type === "equal"}<span>{segment.text}</span>{:else}<button
         type="button"
-        class="change {segment.kind}"
-        class:rejected={rejected.has(segment.id)}
-        class:focused={focused === segment.id}
+        class={["change", segment.kind, { rejected: rejected.has(segment.id), focused: focused === segment.id }]}
         title={`${changeLabel(segment)}${segment.note ? ` — ${segment.note}` : ""} (click to ${rejected.has(segment.id) ? "restore" : "keep original"})`}
         tabindex="-1"
         onclick={() => ontoggle?.(segment.id)}

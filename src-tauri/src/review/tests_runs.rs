@@ -857,17 +857,26 @@ fn the_selection_watcher_asking_to_wait_cancels_an_automatic_review_about_to_sta
 
 #[test]
 fn an_automatic_review_reads_nothing_in_an_excluded_app_and_shows_no_notice() {
-    let state = test_state();
-    let fake = Fake::new(&state);
-    turned_on(&state);
-    state.edit_config_for_test(|config| {
-        config.set_excluded(REVIEWED_APP, true);
-    });
-    let calls = select_with(&fake, SelectionGesture::Drag);
-    assert_eq!(
-        calls[2..],
-        [Sleep(SETTLE), Trace("automatic: after drag, skipped: the app is excluded in Settings".into())]
-    );
+    for (app, listed) in [(REVIEWED_APP, true), (PASSWORD_MANAGER, false)] {
+        let state = test_state();
+        let mut fake = Fake::new(&state);
+        fake.front = Some((REVIEWED, app.into(), "Editor".into()));
+        turned_on(&state);
+        state.edit_config_for_test(|config| {
+            config.set_excluded(app, listed);
+            assert_eq!(config.is_excluded(app), listed);
+        });
+        assert_eq!(
+            select_with(&fake, SelectionGesture::Drag),
+            [
+                GestureEnded,
+                WarmConnection,
+                Sleep(SETTLE),
+                Trace("automatic: after drag, skipped: the app is excluded".into())
+            ],
+            "{app}"
+        );
+    }
 }
 
 #[test]

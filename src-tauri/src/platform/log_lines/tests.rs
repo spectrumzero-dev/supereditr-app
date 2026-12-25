@@ -154,7 +154,7 @@ fn written(id: &str) -> String {
         "automatic-excluded" => Automatic {
             app: None,
             gesture: &super::super::SelectionGesture::SelectAll,
-            outcome: &outcome_in_source("skipped: the app is excluded in Settings"),
+            outcome: &outcome_in_source("skipped: the app is excluded"),
         }
         .to_string(),
         "automatic-not-editable" => Automatic {

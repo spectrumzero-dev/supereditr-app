@@ -1,10 +1,11 @@
 //! A fake desktop, accessibility bus and clipboard for the chains' tests. Keys sent to the fake
 //! window act as an app would: the copy key copies its selection, and Ctrl+V pastes the clipboard
-//! over it.
+//! over it. A pretend user can act right after any [`Moment`] of a replacement.
 
 use super::atspi::{Field, FieldId, Fields, Moved, ReadError};
 use super::capture::{self, Services};
 use super::clipboard::fake::FakeClipboard;
+pub use super::clipboard::fake::Moment;
 use super::desktop::{Capabilities, Desktop, DesktopError, SetupCheck, Shortcut, Subscription, WindowRef};
 use super::{Capture, replace};
 use crate::platform::{PlatformError, Rect, ReplaceOutcome};
@@ -60,6 +61,42 @@ pub struct FakeFields {
     selection_answer: Mutex<Option<Moved>>,
     /// What the selection holds, in the same place, once the app has been asked to move it.
     edited_when_asked: Mutex<Option<String>>,
+    /// Another field of the same window, once the user has moved focus there, and what it holds.
+    /// `field` keeps its selection, without focus.
+    elsewhere: Mutex<Option<(Field, String)>>,
+    clipboard: Arc<FakeClipboard>,
+}
+
+impl FakeFields {
+    /// The user clicks into another field of the same window.
+    pub fn focus_elsewhere(&self) {
+        let mut other = field("");
+        other.id.path = "/org/a11y/atspi/accessible/99".into();
+        *self.elsewhere.lock().unwrap() = Some((other, String::new()));
+    }
+
+    /// The user selects something else in the field.
+    pub fn move_selection(&self, start: i32, end: i32) {
+        let content = self.content.lock().unwrap().clone();
+        let mut fields = self.field.lock().unwrap();
+        let field = fields.as_mut().unwrap();
+        (field.start, field.end) = (start, end);
+        field.selected = content.chars().skip(start as usize).take((end - start) as usize).collect();
+    }
+
+    /// The app pastes the clipboard over the selection of the field that has focus.
+    fn paste(&self) {
+        let pasted = String::from_utf8(self.clipboard.get("text/plain;charset=utf-8").unwrap()).unwrap();
+        if let Some((_, text)) = self.elsewhere.lock().unwrap().as_mut() {
+            text.push_str(&pasted);
+            return;
+        }
+        let field = self.field.lock().unwrap().clone().unwrap();
+        let mut content = self.content.lock().unwrap();
+        let chars: Vec<char> = content.chars().collect();
+        let (before, after) = (&chars[..field.start as usize], &chars[field.end as usize..]);
+        *content = before.iter().copied().chain(pasted.chars()).chain(after.iter().copied()).collect();
+    }
 }
 
 #[async_trait]
@@ -68,7 +105,17 @@ impl Fields for FakeFields {
         if self.frozen.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(ReadError::Timeout);
         }
-        Ok(self.field.lock().unwrap().clone())
+        if let Some((other, _)) = &*self.elsewhere.lock().unwrap() {
+            return Ok(Some(other.clone()));
+        }
+        let field = self.field.lock().unwrap().clone();
+        self.clipboard.reached(Moment::FieldRead);
+        Ok(field)
+    }
+
+    async fn has_focus(&self, id: &FieldId) -> bool {
+        self.elsewhere.lock().unwrap().is_none()
+            && self.field.lock().unwrap().as_ref().is_some_and(|field| field.id == *id)
     }
 
     async fn text(&self, _id: &FieldId, start: i32, end: i32) -> Result<String, ReadError> {
@@ -197,15 +244,8 @@ impl Desktop for FakeDesktop {
             "V" if self.pastes => {
                 *self.pasted_html.lock().unwrap() =
                     self.clipboard.get("text/html").map(|html| String::from_utf8(html).unwrap());
-                let pasted = String::from_utf8(self.clipboard.get("text/plain;charset=utf-8").unwrap()).unwrap();
-                let field = self.fields.field.lock().unwrap().clone().unwrap();
-                let mut content = self.fields.content.lock().unwrap();
-                let chars: Vec<char> = content.chars().collect();
-                *content = chars[..field.start as usize]
-                    .iter()
-                    .chain(pasted.chars().collect::<Vec<_>>().iter())
-                    .chain(chars[field.end as usize..].iter())
-                    .collect();
+                self.fields.paste();
+                self.clipboard.reached(Moment::Pasted);
             }
             _ => {}
         }
@@ -230,7 +270,7 @@ impl World {
             ("text/plain;charset=utf-8", b"Rhyan's own copy"),
             ("text/html", b"<b>Rhyan's</b> own copy"),
         ]));
-        let fields = Arc::new(FakeFields::default());
+        let fields = Arc::new(FakeFields { clipboard: clipboard.clone(), ..FakeFields::default() });
         let target = window(app_id);
         let desktop = FakeDesktop {
             front: Mutex::new(target.handle.clone()),
@@ -267,6 +307,27 @@ impl World {
     pub fn pasting(mut self) -> Self {
         self.desktop.pastes = true;
         self
+    }
+
+    /// Has the user act right after the `nth` `moment` from now.
+    pub fn user_acts(
+        &self,
+        moment: Moment,
+        nth: usize,
+        act: impl FnOnce(&FakeClipboard, &FakeFields) + Send + 'static,
+    ) {
+        let fields = self.fields.clone();
+        self.clipboard.user_acts(moment, nth, move |clipboard| act(clipboard, &fields));
+    }
+
+    /// The text of the field the user moved focus to, if they did.
+    pub fn text_elsewhere(&self) -> Option<String> {
+        self.fields.elsewhere.lock().unwrap().as_ref().map(|(_, text)| text.clone())
+    }
+
+    /// The text on the clipboard.
+    pub fn copied(&self) -> String {
+        String::from_utf8(self.clipboard.get("text/plain;charset=utf-8").unwrap()).unwrap()
     }
 
     pub fn refusing_focus(mut self) -> Self {
@@ -383,11 +444,6 @@ impl World {
 
     /// The user selects something else in the field.
     pub fn select(&self, start: i32, end: i32) {
-        let content = self.field_text();
-        let mut fields = self.fields.field.lock().unwrap();
-        let field = fields.as_mut().unwrap();
-        field.start = start;
-        field.end = end;
-        field.selected = content.chars().skip(start as usize).take((end - start) as usize).collect();
+        self.fields.move_selection(start, end);
     }
 }

@@ -3,9 +3,10 @@
 //! 1. Refocus the window the text came from, and wait for the desktop to confirm it's in front.
 //!    Unconfirmed: copy-only.
 //! 2. Read the field again through AT-SPI: the same field with the same selection, or it's stale.
+//!    It's read once more right before each Ctrl+V, since the user can click or type meanwhile.
 //! 3. Paste, as a clipboard transaction: the user's clipboard aside, the correction in (marked
 //!    sensitive), Ctrl+V to that window, the user's clipboard back unless something newer was
-//!    copied. A proofread of formatted text in a web editor is pasted change by change, each over
+//!    copied. A copy the user makes before Ctrl+V stops the paste. A proofread of formatted text in a web editor is pasted change by change, each over
 //!    only the words it fixes, so nothing around them is rewritten; anything else is one paste over
 //!    the whole selection, with its formatting as HTML.
 //! 4. Read the field back. Unconfirmed after a paste means the paste may have landed: uncertain,
@@ -14,7 +15,7 @@
 //!
 //! Corrections are never written through AT-SPI's editable-text calls, which break undo.
 
-use super::atspi::Moved;
+use super::atspi::{Field, Moved};
 use super::capture::Services;
 use super::clipboard::{ClipboardError, Limits, Restore, Transaction};
 use super::desktop::{Desktop, Shortcut, WindowRef};
@@ -97,14 +98,9 @@ async fn attempt(
     if let Err(error) = check_selection(services, window, field).await {
         return unchecked_selection(error);
     }
-    let limits = Limits::default();
-    let transaction = match Transaction::begin(services.clipboard, &limits) {
+    let mut transaction = match Transaction::begin(services.clipboard, &Limits::default()) {
         Ok(transaction) => transaction,
-        Err(error @ ClipboardError::CantKeep(_)) => {
-            return ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(format!(
-                "{error}. Copy the suggestion from here."
-            )));
-        }
+        Err(error @ ClipboardError::CantKeep(_)) => return clipboard_kept(&error),
         Err(_) => return copy_only(),
     };
     // Formatting the app reported goes back with the text: a web editor makes plain paragraphs of
@@ -114,12 +110,9 @@ async fn attempt(
     let html = formatting.and_then(|rich| supereditr_core::rich::html(&capture.text, rich, text));
     let steps = formatting.and_then(|_| steps(capture, field, text, proofread));
     if let Some((steps, changes)) = &steps {
-        match in_place(services, capture, window, field, (steps, *changes), &transaction, mode).await {
+        match in_place(services, capture, window, field, (steps, *changes), &mut transaction, mode).await {
             InPlace::Untouched => {}
-            InPlace::Stopped(outcome) => {
-                transaction.restore();
-                return outcome;
-            }
+            InPlace::Stopped(outcome) => return refuse(transaction, outcome),
             InPlace::Unlanded(outcome) => {
                 // The paste may still land late. Leave the fix on the clipboard rather than
                 // restoring, so a late paste can't insert the user's old clipboard instead.
@@ -145,30 +138,31 @@ async fn attempt(
     if mode.is_quick_fix()
         && let Err(error) = check_selection(services, window, field).await
     {
-        return unchecked_selection(error);
+        return refuse(transaction, unchecked_selection(error));
     }
     if let Err(error) = mode.check() {
-        return mode.refusal(error);
+        return refuse(transaction, mode.refusal(error));
     }
-    if transaction.put_text(text, html.as_deref()).is_err() {
-        transaction.restore();
-        return copy_only();
+    match transaction.put_text(text, html.as_deref()) {
+        Ok(()) => {}
+        Err(error @ ClipboardError::CantKeep(_)) => return clipboard_kept(&error),
+        Err(_) => return refuse(transaction, copy_only()),
     }
     super::wait_for_shortcut_release();
     tokio::time::sleep(CLIPBOARD_SETTLE).await;
-    if mode.is_quick_fix()
-        && let Err(error) = check_selection(services, window, field).await
-    {
-        transaction.restore();
-        return unchecked_selection(error);
+    // The last looks before Ctrl+V: at the field, which can take a while to read, then at the
+    // clipboard, which can't.
+    if let Err(error) = check_selection(services, window, field).await {
+        return refuse(transaction, unchecked_selection(error));
     }
     if let Err(error) = mode.check() {
-        transaction.restore();
-        return mode.refusal(error);
+        return refuse(transaction, mode.refusal(error));
+    }
+    if !transaction.owned() {
+        return refuse(transaction, newer_copy());
     }
     if services.desktop.send_shortcut(window, Shortcut::ctrl("V")).await.is_err() {
-        transaction.restore();
-        return ReplaceOutcome::CopyOnly(PlatformError::ReplaceFailed);
+        return refuse(transaction, ReplaceOutcome::CopyOnly(PlatformError::ReplaceFailed));
     }
     if !landed(services, field, text).await {
         // The paste may still land late. Leave the suggestion on the clipboard rather than
@@ -183,20 +177,41 @@ async fn attempt(
     ReplaceOutcome::Applied
 }
 
+/// Ends a replacement that pasted nothing and gives the user's clipboard back. A copy-only outcome
+/// puts the suggestion on the clipboard, which would lose what the user copied meanwhile: then the
+/// suggestion stays on screen instead.
+fn refuse(mut transaction: Transaction<'_>, outcome: ReplaceOutcome) -> ReplaceOutcome {
+    let newer = transaction.copied_meanwhile();
+    transaction.restore();
+    match outcome {
+        ReplaceOutcome::CopyOnly(_) if newer => newer_copy(),
+        outcome => outcome,
+    }
+}
+
+fn newer_copy() -> ReplaceOutcome {
+    clipboard_kept(&"You copied something else, so SuperEditr left your clipboard alone and didn’t replace the text")
+}
+
+fn clipboard_kept(why: &dyn std::fmt::Display) -> ReplaceOutcome {
+    ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(format!("{why}. Copy the suggestion from here.")))
+}
+
+/// Whether `now` is the captured field with the captured selection. A web editor's offsets count a
+/// whole paragraph as one character, so where the selection is inside each one is compared too.
+fn unchanged(field: &Field, now: &Field) -> bool {
+    policy::selection_unchanged(
+        now.id == field.id && (now.start, now.end) == (field.start, field.end) && now.runs == field.runs,
+        Selection::text(field.selected.as_str()),
+        Selection::text(now.selected.as_str()),
+    )
+}
+
 /// AT-SPI reports the focused field, selected text and offsets, without surrounding text.
-async fn check_selection(
-    services: &Services<'_>,
-    window: &WindowRef,
-    field: &super::atspi::Field,
-) -> Result<(), PlatformError> {
+async fn check_selection(services: &Services<'_>, window: &WindowRef, field: &Field) -> Result<(), PlatformError> {
     let now = services.fields.focused(window.pid).await.map_err(|_| PlatformError::CopyOnly)?;
-    let same = now.is_some_and(|now| {
-        policy::selection_unchanged(
-            now.id == field.id && (now.start, now.end) == (field.start, field.end),
-            Selection::text(field.selected.as_str()),
-            Selection::text(now.selected.as_str()),
-        )
-    });
+    // A long selection takes a while to read, and focus can move meanwhile.
+    let same = now.is_some_and(|now| unchanged(field, &now)) && services.fields.has_focus(&field.id).await;
     if !in_front(services.desktop, window) {
         return Err(PlatformError::FocusNotReturned);
     }
@@ -209,7 +224,7 @@ async fn check_selection(
 /// The writes that apply `text` in place, and how many changes they make, when it is a proofread
 /// of a few local changes that lie in text the read placed and take at most [`MAX_WRITES`] writes.
 /// None says to replace the whole selection.
-fn steps(capture: &Capture, field: &super::atspi::Field, text: &str, proofread: bool) -> Option<(Vec<Step>, usize)> {
+fn steps(capture: &Capture, field: &Field, text: &str, proofread: bool) -> Option<(Vec<Step>, usize)> {
     let whole = |why: &dyn std::fmt::Display| {
         trace(format_args!("{}", log_lines::PastedWhole { app: &capture.bundle_id, why }));
         None
@@ -250,9 +265,9 @@ async fn in_place(
     services: &Services<'_>,
     capture: &Capture,
     window: &WindowRef,
-    field: &super::atspi::Field,
+    field: &Field,
     plan: (&[Step], usize),
-    transaction: &Transaction<'_>,
+    transaction: &mut Transaction<'_>,
     mode: ReplaceMode<'_>,
 ) -> InPlace {
     let (steps, changes) = plan;
@@ -289,7 +304,7 @@ async fn in_place(
         };
         let id = &field.objects[step.object];
         let (start, end) = range(step);
-        let focused = in_front(services.desktop, window);
+        let focused = in_front(services.desktop, window) && services.fields.has_focus(&field.id).await;
         if !focused && i == 0 && mode.is_quick_fix() {
             return InPlace::Stopped(ReplaceOutcome::FocusMoved);
         }
@@ -307,15 +322,8 @@ async fn in_place(
             // Nothing is written yet. An app that refused still has the selection as captured, and
             // all of it can be replaced, as long as it still holds the captured text. One that
             // didn't answer in time may move its selection yet, so nothing more is written.
-            let captured = |now: &super::atspi::Field| {
-                policy::selection_unchanged(
-                    now.id == field.id && (now.start, now.end) == (field.start, field.end),
-                    Selection::text(field.selected.as_str()),
-                    Selection::text(now.selected.as_str()),
-                )
-            };
             let kept = moved == Moved::Refused
-                && services.fields.focused(window.pid).await.ok().flatten().is_some_and(|now| captured(&now));
+                && services.fields.focused(window.pid).await.ok().flatten().is_some_and(|now| unchanged(field, &now));
             return match kept {
                 true => untouched("the app doesn’t let SuperEditr move the selection"),
                 false => {
@@ -333,11 +341,17 @@ async fn in_place(
         if mode.check().is_err() {
             return InPlace::Stopped(cancelled());
         }
-        if transaction.put_text(&step.new, None).is_err() {
-            return InPlace::Stopped(stopped("the clipboard didn’t take the fix"));
+        match transaction.put_text(&step.new, None) {
+            Ok(()) => {}
+            Err(error @ ClipboardError::CantKeep(_)) if i == 0 => return InPlace::Stopped(clipboard_kept(&error)),
+            Err(_) => return InPlace::Stopped(stopped("the clipboard didn’t take the fix")),
         }
         tokio::time::sleep(SELECTION_SETTLE).await;
-        if !services.fields.selected(id, start, end).await || !in_front(services.desktop, window) {
+        // A field can keep its selection without having focus, and Ctrl+V goes to whichever has it.
+        if !services.fields.selected(id, start, end).await
+            || !services.fields.has_focus(&field.id).await
+            || !in_front(services.desktop, window)
+        {
             // The first paste never goes over anything but the words; later ones can't be undone
             // by replacing everything, so they stop too.
             return match i {
@@ -350,6 +364,12 @@ async fn in_place(
         }
         if mode.check().is_err() {
             return InPlace::Stopped(cancelled());
+        }
+        if !transaction.owned() {
+            return InPlace::Stopped(match i {
+                0 => newer_copy(),
+                _ => stopped("something else was copied"),
+            });
         }
         if services.desktop.send_shortcut(window, Shortcut::ctrl("V")).await.is_err() {
             return InPlace::Stopped(stopped("the paste couldn’t be sent"));
@@ -411,7 +431,7 @@ fn in_front(desktop: &dyn Desktop, window: &WindowRef) -> bool {
 /// Whether the field now holds `text` where the selection began. In a field of embedded objects
 /// (a web editor's paragraphs), offsets move when a paste adds or removes paragraphs, and an editor
 /// may turn an empty line into none: there, the field's words must hold the text's words.
-async fn landed(services: &Services<'_>, field: &super::atspi::Field, text: &str) -> bool {
+async fn landed(services: &Services<'_>, field: &Field, text: &str) -> bool {
     let wanted = text.replace("\r\n", "\n");
     let end = field.start + wanted.chars().count() as i32;
     let started = Instant::now();
@@ -623,33 +643,11 @@ mod tests {
 
     #[test]
     fn more_than_four_writes_replace_the_whole_selection_in_one_paste() {
-        use supereditr_core::rich::{Object, Piece, assemble};
         // A heading and five paragraphs, each with a typo: five writes.
-        let lines = ["Notes", "teh one", "teh two", "teh three", "teh four", "teh five"];
-        let mut offset = 0;
-        let pieces: Vec<Piece> = lines
-            .iter()
-            .enumerate()
-            .map(|(i, line)| {
-                let pieces = vec![Piece::Run { text: (*line).into(), object: 0, offset }];
-                offset += line.chars().count() + 1;
-                Piece::Object(Object {
-                    tag: if i == 0 { "h2" } else { "p" }.into(),
-                    block: true,
-                    pieces,
-                    ..Object::default()
-                })
-            })
-            .collect();
-        let read = assemble(&pieces);
-        let mut editor = field(&read.text);
-        editor.embedded = true;
-        editor.rich = Some(read.root);
-        editor.runs = read.runs;
-        editor.objects = vec![editor.id.clone()];
+        let editor = paragraphs(&["Notes", "teh one", "teh two", "teh three", "teh four", "teh five"]);
+        let fixed = editor.selected.replace("teh", "the");
         let world = World::new("chromium").with_field(editor).pasting();
         let capture = captured(&world);
-        let fixed = read.text.replace("teh", "the");
         assert!(matches!(world.proofread(&capture, &fixed), ReplaceOutcome::Applied));
         assert_eq!(world.keys_sent(), ["CTRL V"], "one paste of everything");
         assert!(world.pasted_html().is_some_and(|html| html.contains("<h2>Notes</h2><p>the one</p>")));
@@ -761,5 +759,185 @@ mod tests {
             ReplaceOutcome::CopyOnly(PlatformError::CopyOnly)
         ));
         assert!(world.keys_sent().is_empty());
+    }
+
+    /// Paragraphs of a web editor with their formatting, as read: like [`formatted`], each is where
+    /// it is in the text. The first is a heading.
+    fn paragraphs(lines: &[&str]) -> Field {
+        use supereditr_core::rich::{Object, Piece, assemble};
+        let mut offset = 0;
+        let pieces: Vec<Piece> = lines
+            .iter()
+            .enumerate()
+            .map(|(i, line)| {
+                let pieces = vec![Piece::Run { text: (*line).into(), object: 0, offset }];
+                offset += line.chars().count() + 1;
+                Piece::Object(Object {
+                    tag: if i == 0 { "h2" } else { "p" }.into(),
+                    block: true,
+                    pieces,
+                    ..Object::default()
+                })
+            })
+            .collect();
+        let read = assemble(&pieces);
+        let mut editor = field(&read.text);
+        editor.embedded = true;
+        editor.rich = Some(read.root);
+        editor.runs = read.runs;
+        editor.objects = vec![editor.id.clone()];
+        editor
+    }
+
+    /// Two changes far enough apart to be two writes, the last one first.
+    const TWO_WRITES: (&[&str], &str) = (&["Notes", "teh one", "teh two"], "Notes\nthe one\nthe two");
+
+    fn clipboard_was_kept(outcome: &ReplaceOutcome) -> bool {
+        matches!(outcome, ReplaceOutcome::ClipboardKept(PlatformError::ClipboardNotKept(_)))
+    }
+
+    #[test]
+    fn a_copy_made_before_the_fix_is_on_the_clipboard_comes_back() {
+        // The user copies right after both types of the old clipboard were put aside.
+        let world = World::new("gedit").with_field(field("Their going")).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Read, 2, |clipboard, _| clipboard.copy_from_app("Kyndal's newer copy"));
+        let outcome = world.replace(&capture, "They’re going");
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert!(world.field_text().starts_with("They’re going"));
+        assert_eq!(world.copied(), "Kyndal's newer copy");
+    }
+
+    #[test]
+    fn a_copy_made_between_two_changes_comes_back() {
+        let (lines, fixed) = TWO_WRITES;
+        let world = World::new("chromium").with_field(paragraphs(lines)).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Pasted, 1, |clipboard, _| clipboard.copy_from_app("Kyndal's newer copy"));
+        let outcome = world.proofread(&capture, fixed);
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.keys_sent(), ["CTRL V", "CTRL V"]);
+        assert!(world.field_text().starts_with(fixed), "{}", world.field_text());
+        assert_eq!(world.copied(), "Kyndal's newer copy");
+    }
+
+    #[test]
+    fn a_copy_made_after_the_fix_is_on_the_clipboard_is_kept_and_never_pasted() {
+        let world = World::new("gedit").with_field(field("Their going")).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Written, 1, |clipboard, _| clipboard.copy_from_app("Kyndal's newer copy"));
+        let outcome = world.replace(&capture, "They’re going");
+        assert!(clipboard_was_kept(&outcome), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.field_text(), "Their going too the store tomorow.");
+        assert_eq!(world.copied(), "Kyndal's newer copy");
+    }
+
+    #[test]
+    fn a_copy_made_after_a_change_is_on_the_clipboard_is_kept_and_never_pasted() {
+        let (lines, fixed) = TWO_WRITES;
+        // Before the first paste, nothing is written.
+        let world = World::new("chromium").with_field(paragraphs(lines)).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Written, 1, |clipboard, _| clipboard.copy_from_app("Kyndal's newer copy"));
+        let outcome = world.proofread(&capture, fixed);
+        assert!(clipboard_was_kept(&outcome), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.copied(), "Kyndal's newer copy");
+
+        // Before the second, one change is.
+        let world = World::new("chromium").with_field(paragraphs(lines)).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Written, 2, |clipboard, _| clipboard.copy_from_app("Kyndal's newer copy"));
+        let outcome = world.proofread(&capture, fixed);
+        let partial = PlatformError::Partial { applied: 1, total: 2 }.to_string();
+        assert!(matches!(&outcome, ReplaceOutcome::Uncertain(why) if why.to_string() == partial), "{outcome:?}");
+        assert!(world.field_text().starts_with("Notes\nteh one\nthe two"), "{}", world.field_text());
+        assert_eq!(world.copied(), "Kyndal's newer copy");
+    }
+
+    #[test]
+    fn a_refused_fix_never_takes_the_clipboard_from_a_newer_copy() {
+        // The user copies, then clicks into another field. Copy-only would put the fix on the
+        // clipboard, over that copy.
+        for moment in [Moment::Read, Moment::Written] {
+            let nth = if moment == Moment::Read { 2 } else { 1 };
+            let world = World::new("gedit").with_field(field("Their going")).pasting();
+            let capture = captured(&world);
+            world.user_acts(moment, nth, |clipboard, fields| {
+                clipboard.copy_from_app("Kyndal's newer copy");
+                fields.focus_elsewhere();
+            });
+            let outcome = world.replace(&capture, "They’re going");
+            assert!(clipboard_was_kept(&outcome), "{moment:?}: {outcome:?}");
+            assert_eq!(world.text_elsewhere().as_deref(), Some(""));
+            assert_eq!(world.copied(), "Kyndal's newer copy");
+        }
+    }
+
+    #[test]
+    fn a_fix_accepted_in_the_panel_isnt_pasted_once_the_selection_moved() {
+        let world = World::new("gedit").with_field(field("Their going")).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Written, 1, |_, fields| fields.move_selection(16, 21));
+        let outcome = world.replace(&capture, "They’re going");
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
+        assert_eq!(world.field_text(), "Their going too the store tomorow.");
+        assert_eq!(world.copied(), "Rhyan's own copy");
+    }
+
+    #[test]
+    fn a_fix_accepted_in_the_panel_isnt_pasted_into_another_field() {
+        let world = World::new("gedit").with_field(field("Their going")).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Written, 1, |_, fields| fields.focus_elsewhere());
+        let outcome = world.replace(&capture, "They’re going");
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
+        assert_eq!(world.text_elsewhere().as_deref(), Some(""));
+        assert_eq!(world.copied(), "Rhyan's own copy");
+    }
+
+    #[test]
+    fn focus_that_moves_while_the_field_is_read_is_noticed() {
+        // The last read before Ctrl+V still finds the field as captured.
+        let world = World::new("gedit").with_field(field("Their going")).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::FieldRead, 2, |_, fields| fields.focus_elsewhere());
+        let outcome = world.replace(&capture, "They’re going");
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
+        assert_eq!(world.text_elsewhere().as_deref(), Some(""));
+    }
+
+    #[test]
+    fn the_same_words_selected_elsewhere_in_a_paragraph_are_another_selection() {
+        // A web editor counts the paragraph as one character, so the field's own offsets stay.
+        let there = paragraphs(&["teh one and teh one"]);
+        let mut moved = there.clone();
+        moved.runs[0].offset += 12;
+        assert!(unchanged(&there, &there.clone()));
+        assert!(!unchanged(&there, &moved));
+    }
+
+    #[test]
+    fn a_change_isnt_pasted_into_another_field() {
+        // The field the words were selected in keeps its selection, without focus.
+        let (lines, fixed) = TWO_WRITES;
+        let world = World::new("chromium").with_field(paragraphs(lines)).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Written, 1, |_, fields| fields.focus_elsewhere());
+        let outcome = world.proofread(&capture, fixed);
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
+        assert_eq!(world.text_elsewhere().as_deref(), Some(""));
+
+        // Focus moves once the first change is pasted: the second stays unwritten.
+        let world = World::new("chromium").with_field(paragraphs(lines)).pasting();
+        let capture = captured(&world);
+        world.user_acts(Moment::Pasted, 1, |_, fields| fields.focus_elsewhere());
+        let outcome = world.proofread(&capture, fixed);
+        assert!(matches!(outcome, ReplaceOutcome::Uncertain(PlatformError::Partial { .. })), "{outcome:?}");
+        assert_eq!(world.keys_sent(), ["CTRL V"]);
+        assert_eq!(world.text_elsewhere().as_deref(), Some(""));
+        assert_eq!(world.copied(), "Rhyan's own copy");
     }
 }

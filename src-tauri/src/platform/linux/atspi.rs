@@ -148,6 +148,8 @@ pub trait Fields: Send + Sync {
     /// The focused field in one of this process's windows; `None` when it has none that exposes
     /// text, or doesn't use AT-SPI at all.
     async fn focused(&self, pid: i32) -> Result<Option<Field>, ReadError>;
+    /// Whether the field still has keyboard focus in its app: one call, whatever the field holds.
+    async fn has_focus(&self, id: &FieldId) -> bool;
     /// A field's text between two character offsets.
     async fn text(&self, id: &FieldId, start: i32, end: i32) -> Result<String, ReadError>;
     /// The field's whole text, with embedded objects' text put together as in [`Field::selected`].
@@ -699,6 +701,12 @@ impl Fields for Atspi {
             Some(id) => self.read(&id).await,
             None => Ok(None),
         }
+    }
+
+    async fn has_focus(&self, id: &FieldId) -> bool {
+        let Ok(node) = self.accessible(&id.bus, &id.path).await else { return false };
+        let states = limit(node.get_state()).await;
+        states.is_ok_and(|states| states.contains(State::Focused) && !states.contains(State::Defunct))
     }
 
     async fn text(&self, id: &FieldId, start: i32, end: i32) -> Result<String, ReadError> {

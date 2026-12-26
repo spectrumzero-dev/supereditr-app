@@ -88,6 +88,42 @@ const spinner = () => screen.queryByRole("img", { name: "Working" });
 describe("the review panel", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  /** Whether the card is seen: it is laid out but transparent until its window fits it. */
+  const seen = () => getComputedStyle(document.querySelector(".card")!).opacity !== "0";
+
+  it("shows the card only once the window fits it", async () => {
+    let fitted!: () => void;
+    vi.mocked(ipc.resize).mockReturnValueOnce(new Promise((resolve) => (fitted = () => resolve(undefined))));
+    await openReview();
+    await vi.waitFor(() => expect(ipc.resize).toHaveBeenCalled());
+    expect(seen()).toBe(false);
+    await act(() => fitted());
+    expect(seen()).toBe(true);
+  });
+
+  it("shows the card anyway when the window can't be fitted or never answers", async () => {
+    vi.mocked(ipc.resize).mockRejectedValueOnce(new Error());
+    await openReview();
+    await vi.waitFor(() => expect(seen()).toBe(true));
+
+    vi.mocked(ipc.resize).mockReturnValueOnce(new Promise(() => {}));
+    await act(() => app.handlers!.session({ ...session, id: 8 }));
+    expect(seen()).toBe(false);
+    await vi.waitFor(() => expect(seen()).toBe(true));
+  });
+
+  it("keeps a newer card hidden when an earlier one's window is ready", async () => {
+    let first!: () => void;
+    vi.mocked(ipc.resize)
+      .mockReturnValueOnce(new Promise((resolve) => (first = () => resolve(undefined))))
+      .mockReturnValueOnce(new Promise(() => {}));
+    await openReview();
+    await vi.waitFor(() => expect(ipc.resize).toHaveBeenCalledTimes(1));
+    await act(() => app.handlers!.session({ ...session, id: 8 }));
+    await act(() => first());
+    expect(seen()).toBe(false);
+  });
+
   it("shows a spinner where the replace key goes while the engine is answering", async () => {
     await openReview();
     await engine("proofread", 0, { type: "partial", view: fixes, firstTokenMs: 300, source: "claude-haiku-5-5" });

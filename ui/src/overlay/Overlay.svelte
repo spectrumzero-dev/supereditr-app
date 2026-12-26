@@ -10,6 +10,9 @@
   import { closeTips, countTip } from "./tips";
   import { words } from "../lib/platform";
 
+  /** The longest a card that has just opened waits for its window, in ms. */
+  const LONGEST_PLACING = 150;
+
   let session = $state<SessionPayload | null>(null);
   let presetId = $state("proofread");
   /** The run of this session the panel shows: 0 for the one the session starts with, then one more
@@ -191,7 +194,7 @@
     replacing = offer.state;
     session = offer.session;
     keyboard = true;
-    reportHeight();
+    open();
   }
 
   async function alwaysKeep(word: string) {
@@ -321,19 +324,34 @@
   // The window is reset to a starting height for every review or notice, but ResizeObserver only
   // reports changes: a repeat review the same height as the last would stay cut off. Report the
   // height once the new content has rendered, after the reset has been applied.
-  function reportHeight() {
-    tick().then(() =>
-      requestAnimationFrame(() => {
-        if (card) ipc.resize(Math.ceil(card.getBoundingClientRect().height) + 54);
-      }),
-    );
+  async function reportHeight() {
+    await tick();
+    await new Promise(requestAnimationFrame);
+    if (card) await ipc.resize(Math.ceil(card.getBoundingClientRect().height) + 54);
+  }
+
+  /** The window is still at its starting height and place, so the card isn't shown yet: it would be
+   *  cut off, or jump once the window fits it. */
+  let placing = $state(false);
+  let openings = 0;
+
+  /** Shows a review or notice that has just opened, once the window has been sized and placed for it. */
+  function open() {
+    const opening = ++openings;
+    placing = true;
+    const show = () => {
+      if (opening === openings) placing = false;
+    };
+    reportHeight().then(show, show);
+    // The card must never stay hidden because the window took too long to answer.
+    setTimeout(show, LONGEST_PLACING);
   }
 
   onMount(() => {
     const unlisten = ipc.listen({
       session: (payload) => {
         reset(payload);
-        reportHeight();
+        open();
       },
       engine: (id, preset, eventRun, event, fromEarlier) => onEngine(id, preset, eventRun, event, fromEarlier),
       status: (payload: StatusPayload) => {
@@ -341,7 +359,7 @@
         session = null;
         notice = payload.message;
         noticeCopy = payload.copy ?? null;
-        reportHeight();
+        open();
       },
       focus: () => (keyboard = true),
       command: (command) => {
@@ -362,7 +380,7 @@
 <svelte:window onkeydown={onKeydown} />
 
 <main>
-  <section class={["card", { hidden: !session && !notice }]} bind:this={card} aria-live="polite">
+  <section class={["card", { hidden: !session && !notice, placing }]} bind:this={card} aria-live="polite">
     {#if notice && !session}
       <div class="notice">
         <div class="notice-icon" aria-hidden="true">!</div>
@@ -523,6 +541,10 @@
   }
   .card.hidden {
     visibility: hidden;
+  }
+  /* Laid out and measured, but not seen until the window fits it. */
+  .card.placing {
+    opacity: 0;
   }
   @keyframes rise {
     from {

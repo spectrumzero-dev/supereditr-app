@@ -12,6 +12,7 @@ mod capture;
 mod glide;
 mod keys;
 mod log;
+mod panel_close;
 mod pasteboard;
 mod replace;
 mod seam;
@@ -31,6 +32,7 @@ pub use keys::{
     take_escape_key, take_review_keys,
 };
 pub(in crate::platform) use log::log_dir;
+pub use panel_close::{panel_closed, panel_closing};
 pub use pasteboard::copy_to_clipboard;
 pub use replace::replace;
 pub use settings_window::{SettingsWindow, own_bundle, system_settings_window};

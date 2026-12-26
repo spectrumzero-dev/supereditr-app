@@ -148,6 +148,27 @@ pub(super) trait Clock {
     fn sleep(&self, wait: Duration);
 }
 
+/// The shortest and longest pause between looks in [`wait_until`].
+const SHORTEST_PAUSE: Duration = Duration::from_millis(2);
+const LONGEST_PAUSE: Duration = Duration::from_millis(10);
+
+/// Asks `done` until it holds or `wait` runs out, and returns whether it held. Each pause is a
+/// quarter of the time waited so far, so a quick answer is seen quickly and an app that is slow to
+/// answer is asked less often.
+pub(super) fn wait_until(clock: &dyn Clock, wait: Duration, done: impl Fn() -> bool) -> bool {
+    let started = clock.now();
+    loop {
+        if done() {
+            return true;
+        }
+        let waited = clock.now().duration_since(started);
+        if waited >= wait {
+            return false;
+        }
+        clock.sleep((waited / 4).clamp(SHORTEST_PAUSE, LONGEST_PAUSE));
+    }
+}
+
 /// What a read or a replace runs against.
 pub(super) struct Services<'a, D: Desktop, P: Pasteboard> {
     pub(super) desktop: &'a D,
@@ -369,5 +390,42 @@ impl Clock for System {
 
     fn sleep(&self, wait: Duration) {
         std::thread::sleep(wait);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::World;
+    use super::*;
+
+    /// Whether an answer that comes after `answer` ms was seen in a wait of 200 ms, how long that
+    /// took, and how many times the app was asked.
+    fn wait_for(answer: u64) -> (bool, Duration, usize) {
+        let world = World::new("com.example.QuillPoint");
+        let asked = std::cell::Cell::new(0);
+        let held = wait_until(&world, Duration::from_millis(200), || {
+            asked.set(asked.get() + 1);
+            world.waited() >= Duration::from_millis(answer)
+        });
+        (held, world.waited(), asked.get())
+    }
+
+    #[test]
+    fn an_answer_is_seen_soon_after_it_comes() {
+        assert_eq!(wait_for(0), (true, Duration::ZERO, 1), "no pause when it already holds");
+        for answer in 1..=190 {
+            let (held, waited, _) = wait_for(answer);
+            let came = Duration::from_millis(answer);
+            let late = (came / 4).clamp(SHORTEST_PAUSE, LONGEST_PAUSE);
+            assert!(held && waited <= came + late, "{answer} ms: seen after {waited:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_never_comes_is_given_up_on_at_the_limit() {
+        let (held, waited, asked) = wait_for(1000);
+        assert!(!held);
+        assert!((200..=210).contains(&waited.as_millis()), "{waited:?}");
+        assert!(asked <= 30, "asked {asked} times");
     }
 }

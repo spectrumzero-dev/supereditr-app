@@ -125,6 +125,7 @@ pub struct World {
     asked_for_tree: Cell<usize>,
     focused_reads: Cell<usize>,
     formatting_reads: Cell<usize>,
+    window_reads: Cell<usize>,
     selection_bounds: Cell<Option<Rect>>,
     marker_bounds: Cell<Option<Rect>>,
     copy_item: Cell<Item>,
@@ -190,6 +191,7 @@ impl World {
             asked_for_tree: Cell::new(0),
             focused_reads: Cell::new(0),
             formatting_reads: Cell::new(0),
+            window_reads: Cell::new(0),
             selection_bounds: Cell::new(Some(SELECTION_BOUNDS)),
             marker_bounds: Cell::new(Some(MARKER_BOUNDS)),
             copy_item: Cell::new(Item::Enabled),
@@ -565,6 +567,11 @@ impl World {
         self.formatting_reads.get()
     }
 
+    /// How many times SuperEditr asked which of the app's windows has focus.
+    pub fn window_reads(&self) -> usize {
+        self.window_reads.get()
+    }
+
     /// How long SuperEditr waited, by the pretend clock.
     pub fn waited(&self) -> Duration {
         self.elapsed.get()
@@ -896,6 +903,7 @@ impl Desktop for World {
     }
 
     fn window_state(&self, _pid: i32) -> String {
+        self.window_reads.set(self.window_reads.get() + 1);
         "front true".into()
     }
 }

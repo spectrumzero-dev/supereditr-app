@@ -511,14 +511,20 @@ pub fn hide(app: &AppHandle) {
     let had_focus = platform::overlay_focused();
     #[cfg(target_os = "linux")]
     PLACEMENT.fetch_add(1, Ordering::Relaxed);
-    give_focus_back(app);
+    #[cfg(target_os = "macos")]
+    platform::panel_closing();
+    let was_typing = give_focus_back(app);
+    #[cfg(not(target_os = "macos"))]
+    let _ = was_typing;
     on_main(app, move |app| {
         #[cfg(target_os = "macos")]
         {
             use tauri_nspanel::ManagerExt;
             if let Ok(panel) = app.get_webview_panel("overlay") {
+                let had_keyboard = was_typing || panel.as_panel().isKeyWindow();
                 panel.resign_key_window();
                 panel.hide();
+                platform::panel_closed(had_keyboard);
                 return;
             }
         }

@@ -9,9 +9,10 @@ use super::apps::focused_app;
 use super::ax::{AXUIElementCreateApplication, AXValueCreate, CFRange, Element, kAXValueCFRangeType};
 use super::keys::post_key;
 use super::pasteboard::SnapshotError;
-use super::seam::{Clock, Desktop, Field, Pasteboard, Services, System};
+use super::seam::{Clock, Desktop, Field, Pasteboard, Services, System, wait_until};
 use super::text::{html_with_code, is_invisible, is_line_break, markdown_with_code};
 use super::{Capture, accessibility_trusted, trace};
+use crate::platform::diagnostic_log::trace_enabled;
 use crate::platform::{PlatformError, ReplaceMethod, ReplaceMode, ReplaceOutcome, log_lines};
 use core_foundation::base::{CFType, TCFType};
 use core_graphics::event::{CGEvent, CGEventFlags};
@@ -171,33 +172,25 @@ fn verify_replacement(
     pasted: Option<&str>,
     wait: Duration,
 ) -> bool {
-    let deadline = clock.now() + wait;
-    loop {
-        if let Some(value) = field.value().filter(|value| Some(value.as_str()) != before) {
-            let landed = match capture.range {
-                Some((location, _)) => {
-                    let units: Vec<u16> = value.encode_utf16().collect();
-                    let inserted: Vec<u16> = text.encode_utf16().collect();
-                    let start = location.max(0) as usize;
-                    units.get(start..start + inserted.len()) == Some(inserted.as_slice())
-                }
-                None => value.contains(text),
-            };
-            // Chromium's value drops empty paragraphs; its rebuilt text keeps them. An editor may
-            // pad pasted code with invisible characters of its own.
-            let visible = |s: &str| s.chars().filter(|c| !is_invisible(*c)).collect::<String>();
-            let found = |full: &str| {
-                std::iter::once(text).chain(pasted).any(|t| full.contains(t) || visible(full).contains(&visible(t)))
-            };
-            if landed || found(&value) || field.web_text().is_some_and(|full| found(&full)) {
-                return true;
+    wait_until(clock, wait, || {
+        let Some(value) = field.value().filter(|value| Some(value.as_str()) != before) else { return false };
+        let landed = match capture.range {
+            Some((location, _)) => {
+                let units: Vec<u16> = value.encode_utf16().collect();
+                let inserted: Vec<u16> = text.encode_utf16().collect();
+                let start = location.max(0) as usize;
+                units.get(start..start + inserted.len()) == Some(inserted.as_slice())
             }
-        }
-        if clock.now() >= deadline {
-            return false;
-        }
-        clock.sleep(Duration::from_millis(10));
-    }
+            None => value.contains(text),
+        };
+        // Chromium's value drops empty paragraphs; its rebuilt text keeps them. An editor may pad
+        // pasted code with invisible characters of its own.
+        let visible = |s: &str| s.chars().filter(|c| !is_invisible(*c)).collect::<String>();
+        let found = |full: &str| {
+            std::iter::once(text).chain(pasted).any(|t| full.contains(t) || visible(full).contains(&visible(t)))
+        };
+        landed || found(&value) || field.web_text().is_some_and(|full| found(&full))
+    })
 }
 
 fn paste<D: Desktop, P: Pasteboard>(
@@ -214,7 +207,9 @@ fn paste<D: Desktop, P: Pasteboard>(
     let code = supereditr_core::diff::carry_ranges(&capture.text, text, &capture.code);
     let html = (!code.is_empty()).then(|| html_with_code(text, &code));
     let plain = if code.is_empty() { text.to_string() } else { markdown_with_code(text, &code) };
-    let window = desktop.window_state(capture.pid);
+    // Only with the diagnostic log on, here and below: what only the log reports takes questions to the
+    // app, and the paste and the user's clipboard would wait for the answers.
+    let window = trace_enabled().then(|| desktop.window_state(capture.pid));
     // Focus last: the paste goes to whichever field has it, and the other reads can take a while.
     if !selection_unchanged(capture, field) || !field.has_focus(capture.pid) {
         // A stale selection puts the suggestion on the clipboard, which would lose what the user
@@ -271,24 +266,26 @@ fn paste<D: Desktop, P: Pasteboard>(
             break;
         }
     }
-    trace(format_args!(
-        "{}: pasted {} characters with {how} ({attempts} {}), {window}; {} after {:?}, field value {}",
-        capture.bundle_id,
-        text.chars().count(),
-        if attempts == 1 { "attempt" } else { "attempts" },
-        if landed { "verified" } else { "not verified" },
-        clock.now().duration_since(started),
-        if field.value() == before { "unchanged" } else { "changed" },
-    ));
-    if html.is_some() {
-        // Whether the editor kept the code as code: the walk logs what the field now has.
+    if let Some(window) = window {
         trace(format_args!(
-            "{}: pasted {} of {} code spans as HTML",
+            "{}: pasted {} characters with {how} ({attempts} {}), {window}; {} after {:?}, field value {}",
             capture.bundle_id,
-            code.len(),
-            capture.code.len()
+            text.chars().count(),
+            if attempts == 1 { "attempt" } else { "attempts" },
+            if landed { "verified" } else { "not verified" },
+            clock.now().duration_since(started),
+            if field.value() == before { "unchanged" } else { "changed" },
         ));
-        field.formatting();
+        if html.is_some() {
+            // Whether the editor kept the code as code: the walk logs what the field now has.
+            trace(format_args!(
+                "{}: pasted {} of {} code spans as HTML",
+                capture.bundle_id,
+                code.len(),
+                capture.code.len()
+            ));
+            field.formatting();
+        }
     }
     if !landed {
         // The paste may still land late. Leave the suggestion on the clipboard rather than
@@ -426,20 +423,6 @@ pub(super) fn type_text(pid: i32, text: &str) -> bool {
     true
 }
 
-/// Polls `done` until it holds or `wait` runs out.
-fn wait_until(clock: &dyn Clock, wait: Duration, done: impl Fn() -> bool) -> bool {
-    let deadline = clock.now() + wait;
-    loop {
-        if done() {
-            return true;
-        }
-        if clock.now() >= deadline {
-            return false;
-        }
-        clock.sleep(Duration::from_millis(10));
-    }
-}
-
 /// Applies a proofread as `edits` (last first), each writing only one change: an Accessibility
 /// write in a native field, typing in a web one. Before each write the text there is selected and
 /// read back; after each, what was written is selected and read back; after the last, the field
@@ -574,7 +557,7 @@ fn replace_in_place<D: Desktop, P: Pasteboard>(
         field.select((location + length).saturating_add_signed(grown), 0);
     }
     let verified = verify_replacement(clock, field, capture, Some(&before), text, None, AFTER_EDIT);
-    let code = if capture.code.is_empty() {
+    let code = if capture.code.is_empty() || !trace_enabled() {
         String::new()
     } else {
         let visible = |s: &str| s.chars().filter(|c| !is_invisible(*c)).collect::<String>();
@@ -842,6 +825,24 @@ mod tests {
         assert_eq!(world.field_text(), "Rhyan said they’re going to the store.");
         assert_eq!(world.clipboard_text(), "Rhyan's own copy");
         assert_eq!(world.clipboard_html().as_deref(), Some("<b>Rhyan's own copy</b>"), "every representation");
+    }
+
+    #[test]
+    fn with_the_log_off_the_app_is_never_asked_what_only_the_log_reports() {
+        // The word "make" is formatted as code.
+        let text = "Brynlee ran make realy late.";
+        let fixed = "Brynlee ran make really late.";
+        let world = || World::new("com.example.QuillPoint").with_text(text, text).formatted();
+        let capture = |world: &World| Capture { code: vec![(12, 16)], ..world.capture() };
+
+        let pasted = world();
+        assert!(matches!(pasted.replace(&capture(&pasted), fixed), Ok(ReplaceMethod::Paste)));
+        assert!(pasted.put_on_clipboard()[0].1.is_some(), "the code is pasted as HTML");
+        let typed = world();
+        assert!(matches!(typed.proofread(&capture(&typed), fixed), Ok(ReplaceMethod::Typing)));
+        for world in [pasted, typed] {
+            assert_eq!((world.window_reads(), world.formatting_reads()), (0, 0));
+        }
     }
 
     #[test]

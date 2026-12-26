@@ -64,6 +64,8 @@ pub struct FakeFields {
     /// Another field of the same window, once the user has moved focus there, and what it holds.
     /// `field` keeps its selection, without focus.
     elsewhere: Mutex<Option<(Field, String)>>,
+    /// How many more times the app says its field isn't focused, its window just back in front.
+    focus_late: Mutex<usize>,
     /// With a paste the app hasn't acted on yet, how many more waits for a change it takes.
     late_paste: Mutex<Option<usize>>,
     clipboard: Arc<FakeClipboard>,
@@ -116,6 +118,12 @@ impl Fields for FakeFields {
     }
 
     async fn has_focus(&self, id: &FieldId) -> bool {
+        let mut late = self.focus_late.lock().unwrap();
+        if *late > 0 {
+            *late -= 1;
+            return false;
+        }
+        drop(late);
         self.elsewhere.lock().unwrap().is_none()
             && self.field.lock().unwrap().as_ref().is_some_and(|field| field.id == *id)
     }
@@ -359,6 +367,12 @@ impl World {
     /// The text on the clipboard.
     pub fn copied(&self) -> String {
         String::from_utf8(self.clipboard.get("text/plain;charset=utf-8").unwrap()).unwrap()
+    }
+
+    /// The app hears that its window is back a few looks after the desktop put it in front.
+    pub fn focusing_late(self, looks: usize) -> Self {
+        *self.fields.focus_late.lock().unwrap() = looks;
+        self
     }
 
     pub fn refusing_focus(mut self) -> Self {

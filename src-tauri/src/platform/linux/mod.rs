@@ -395,10 +395,9 @@ pub fn return_focus(pid: i32) {
     }
 }
 
-/// Called once the panel has closed, before `replace`, which itself refocuses the window the text
-/// came from and waits for the desktop to confirm it. This only gives the panel a moment to close.
+/// Nothing to do before `replace`: it refocuses the window the text came from itself, and waits for
+/// the desktop to put it in front and the app to give its field focus.
 pub fn return_to_field(_capture: &Capture) -> bool {
-    std::thread::sleep(std::time::Duration::from_millis(40));
     true
 }
 

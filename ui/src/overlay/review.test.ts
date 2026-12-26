@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DiffView, EngineEvent } from "../lib/types";
-import { canUse, carryRejected, emptyReview, footerAction, isCurrentRun, keptWording, notReplacing, offerAnyway, offerToKeep, reduce, runRequest, startReplacing } from "./review";
+import { canUse, carryRejected, emptyReview, mainAction, isCurrentRun, keptWording, notReplacing, offerAnyway, offerToKeep, reduce, runRequest, startReplacing } from "./review";
 
 const view = (text: string): DiffView => ({ segments: [{ type: "equal", text }], pending: "", changeCount: 0 });
 const local: EngineEvent = { type: "local", view: view("local"), ms: 3 };
@@ -49,37 +49,37 @@ describe("rejections carried to the next result", () => {
 
   it("holds the result back while its protected words are checked again", () => {
     const done = { ...emptyReview(), view: of(change(0, 10, "teh", "the")), complete: true, phase: "done" } as const;
-    expect([canUse(done), footerAction(done, true)]).toEqual([true, "replace"]);
+    expect([canUse(done), mainAction(done, true)]).toEqual([true, "replace"]);
     const checking = { ...done, checking: true };
-    expect([canUse(checking), footerAction(checking, true)]).toEqual([false, "working"]);
+    expect([canUse(checking), mainAction(checking, true)]).toEqual([false, "working"]);
   });
 });
 
-describe("the footer's replace key", () => {
+describe("the panel's main button", () => {
   it("shows the AI is working until its answer is in", () => {
-    expect(footerAction(emptyReview(), true)).toBe("working");
-    expect(footerAction(run({ ...local, view: fix }), true)).toBe("working");
-    expect(footerAction(run({ ...partial, view: fix }), true)).toBe("working");
+    expect(mainAction(emptyReview(), true)).toBe("working");
+    expect(mainAction(run({ ...local, view: fix }), true)).toBe("working");
+    expect(mainAction(run({ ...partial, view: fix }), true)).toBe("working");
   });
 
   it("names the replace key once the answer is in", () => {
-    expect(footerAction(run(partial, fixed), true)).toBe("replace");
+    expect(mainAction(run(partial, fixed), true)).toBe("replace");
   });
 
   it("names the copy key where text can't be replaced", () => {
-    expect(footerAction(run(partial, fixed), false)).toBe("copy");
+    expect(mainAction(run(partial, fixed), false)).toBe("copy");
   });
 
   it("shows no key when there is nothing to change", () => {
-    expect(footerAction(run(partial, done), true)).toBe("none");
+    expect(mainAction(run(partial, done), true)).toBe("none");
   });
 
   it("shows no key for a review that failed with nothing to fall back to", () => {
-    expect(footerAction(run({ ...partial, view: fix }, { ...failed, localOnly: false }), true)).toBe("none");
+    expect(mainAction(run({ ...partial, view: fix }, { ...failed, localOnly: false }), true)).toBe("none");
   });
 
   it("names the replace key for the instant result a failed AI falls back to", () => {
-    expect(footerAction(run({ ...local, view: fix }, partial, failed), true)).toBe("replace");
+    expect(mainAction(run({ ...local, view: fix }, partial, failed), true)).toBe("replace");
   });
 });
 

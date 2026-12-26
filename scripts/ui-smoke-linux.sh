@@ -590,15 +590,15 @@ editor_cases() {
   check "gnome-text-editor: one undo puts the original back" "$(ok is "$value" "$SAMPLE")" "${value:0:100}"
   vm 'shot 41-editor-undone'
 
-  # The footer's replace key is a button: pressing it does what Alt+Enter does.
+  # The panel's Replace is a button: pressing it does what Alt+Enter does.
   vm "d_focus $e; sleep 0.3; select_all $e; sleep 0.3"
   mark="$(vm log_mark)"
   key meta_l-alt-e
   vm 'wait_panel 6' > /dev/null || true
   vm "wait_panel_text '[0-9]+ changes?' 15" > /dev/null || true
   local pressed
-  pressed="$(vm 'python3 $SMOKE/probe.py press "SuperEditr suggestions" "~replace"')"
-  check "the footer's replace key is a button" "$(ok has "$pressed" '"pressed": true')" "$pressed; panel: $(vm panel_text | head -c 160)"
+  pressed="$(vm 'python3 $SMOKE/probe.py press "SuperEditr suggestions" "~Replace"')"
+  check "the panel's Replace is a button" "$(ok has "$pressed" '"pressed": true')" "$pressed; panel: $(vm panel_text | head -c 160)"
   result="$(wait_replaced "$mark" org.gnome.TextEditor 6)"
   check "pressing the replace key applies the fix" "$(ok has "$result" ": applied")" "${result#* }"
   value="$(vm "field $pid | jq -r .text")"

@@ -1432,20 +1432,20 @@ let keepPanel = waitFor(5) { overlay() }
 check(keepPanel != nil, "⌘E E reviews the named draft", "no overlay within 5 s")
 if keepPanel != nil {
     pump(1.5)  // the rule-based checker's result
-    // The footer's "replace", not the tip line's "replaces". The web view's text can take a moment
+    // The button's "Replace", not the tip line's "replaces". The web view's text can take a moment
     // to reach Accessibility.
-    let footer = waitFor(3) { () -> String? in
+    let shown = waitFor(3) { () -> String? in
         let text = panelText()
-        return text.range(of: #"\breplace\b"#, options: .regularExpression) != nil ? text : nil
+        return text.range(of: #"\bReplace\b"#, options: .regularExpression) != nil ? text : nil
     }
-    check(footer != nil, "the footer shows ⌥↩ replace", "panel text: \(panelText())")
+    check(shown != nil, "the panel shows Replace ⌥↩", "panel text: \(panelText())")
     press(keyTab)
     pump(0.3)
     press(keySpace)
     pump(0.5)
     screenshot(window: overlay(), to: outDir + "/always-keep.png")
     press(keyA)
-    pump(0.5)  // the confirmation row slides in below the footer
+    pump(0.5)  // the confirmation row slides in below the styles
     screenshot(window: overlay(), to: outDir + "/always-keep-added.png")
     let saved = waitFor(3) { () -> [String]? in
         guard let data = FileManager.default.contents(atPath: support + "/settings.json"),
@@ -1483,7 +1483,7 @@ if keepPanel != nil {
 quitOpened("com.apple.TextEdit")
 
 section("6a")
-// 6a. With nothing to fix, the footer says so and offers no replace key.
+// 6a. With nothing to fix, the panel says so and offers no replace button.
 let clean = work + "/clean.txt"
 try! "We meet at noon.".write(toFile: clean, atomically: true, encoding: .utf8)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: clean), "TextEdit opens the clean draft")
@@ -1492,12 +1492,12 @@ pressCommandEE()
 let cleanPanel = waitFor(5) { overlay() }
 check(cleanPanel != nil, "⌘E E reviews the clean draft", "no overlay within 5 s")
 if cleanPanel != nil {
-    let footer = waitFor(3) { () -> String? in
+    let shown = waitFor(3) { () -> String? in
         let text = panelText()
         return text.contains("No changes") ? text : nil
     }
     screenshot(window: overlay(), to: outDir + "/no-changes.png")
-    check(footer.map { !$0.contains("⌥↩") } ?? false, "no changes hides the replace key", "panel text: \(footer ?? panelText())")
+    check(shown.map { !$0.contains("⌥↩") } ?? false, "no changes hides the replace button", "panel text: \(shown ?? panelText())")
     // Minimising the reviewed window closes the panel, as Esc would.
     let minimised = mainWindow("com.apple.TextEdit").map {
         AXUIElementSetAttributeValue($0, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
@@ -1509,7 +1509,7 @@ if cleanPanel != nil {
 quitOpened("com.apple.TextEdit")
 
 section("6a-2")
-// 6a-2. Clicking the footer's ⌥↩ replace does what the key does: the fix goes into the document.
+// 6a-2. Clicking Replace ⌥↩ does what the key does: the fix goes into the document.
 let clickDraft = work + "/click.txt"
 try! "We meet tommorow at noon.".write(toFile: clickDraft, atomically: true, encoding: .utf8)
 check(openFront("TextEdit", bundleID: "com.apple.TextEdit", file: clickDraft), "TextEdit opens the draft to fix with a click")
@@ -1523,23 +1523,23 @@ if clickPanel != nil {
               let list = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement] else { return nil }
         return list.lazy.compactMap { button(in: $0, containing: "⌥↩") }.first
     }
-    check(replaceButton != nil, "the footer's ⌥↩ replace is a button", "panel text: \(panelText())")
+    check(replaceButton != nil, "Replace ⌥↩ is a button", "panel text: \(panelText())")
     if let replaceButton {
         click(replaceButton)
         let fixed = waitFor(5) { () -> String? in
             let value = focusedElement().flatMap { attribute($0, kAXValueAttribute) as? String } ?? ""
             return value.contains("tomorrow") ? value : nil
         }
-        check(fixed != nil, "clicking ⌥↩ replace puts the fix in the document", "the document still holds the typo")
-        check(waitFor(3) { overlay() == nil ? true : nil } != nil, "clicking ⌥↩ replace closes the panel", "panel still showing")
+        check(fixed != nil, "clicking Replace ⌥↩ puts the fix in the document", "the document still holds the typo")
+        check(waitFor(3) { overlay() == nil ? true : nil } != nil, "clicking Replace ⌥↩ closes the panel", "panel still showing")
     }
     if overlay() != nil { press(keyEscape) }
 }
 quitOpened("com.apple.TextEdit")
 
 section("6a-3")
-// 6a-3. While the AI is answering, the footer shows a spinner where the replace key goes, and names
-// the key only once the answer is in; the footer is the same height either way. Every other check
+// 6a-3. While the AI is answering, the panel's top row shows a spinner, and offers the replace
+// button only once the answer is in; the row keeps its place as the answer comes in. Every other check
 // here gets its answer at once from the rule-based checker, so a local server stands in for a slow
 // AI: it speaks Ollama's chat API and waits until the driver has measured the spinner.
 final class SlowModel {
@@ -1659,26 +1659,26 @@ if let slowPort = slowModel.start() {
             }
             return nil
         }
-        /// How far above the panel's bottom edge the middle of `element` is.
-        func aboveBottom(_ element: AXUIElement) -> CGFloat? {
-            overlay().map { $0.frame.maxY - frame(of: element).midY }
+        /// How far below the panel's top edge the middle of `element` is.
+        func belowTop(_ element: AXUIElement) -> CGFloat? {
+            overlay().map { frame(of: element).midY - $0.frame.minY }
         }
         let spinner = waitFor(2) { inPanel { (attribute($0, kAXDescriptionAttribute) as? String) == "Working" } }
-        check(spinner != nil, "the footer shows a spinner while the AI is answering", "panel text: \(panelText())")
+        check(spinner != nil, "the panel shows a spinner while the AI is answering", "panel text: \(panelText())")
         let waiting = panelText()
-        check(!waiting.contains("⌥↩") && waiting.range(of: #"\breplace\b"#, options: .regularExpression) == nil,
-              "the footer doesn't name the replace key while the AI is answering", "panel text: \(waiting)")
-        let spinnerAt = spinner.flatMap(aboveBottom)
+        check(!waiting.contains("⌥↩") && waiting.range(of: #"\bReplace\b"#, options: .regularExpression) == nil,
+              "the panel doesn't offer the replace button while the AI is answering", "panel text: \(waiting)")
+        let spinnerAt = spinner.flatMap(belowTop)
         screenshot(window: overlay(), to: outDir + "/slow-ai-waiting.png")
         slowModel.releaseAnswer()
         let key = waitFor(10) { inPanel { (attribute($0, kAXRoleAttribute) as? String) == kAXButtonRole && allText($0).contains("⌥↩") } }
-        check(key != nil, "the footer names ⌥↩ replace once the answer is in", "panel text: \(panelText())")
+        check(key != nil, "the panel offers Replace ⌥↩ once the answer is in", "panel text: \(panelText())")
         check(inPanel { (attribute($0, kAXDescriptionAttribute) as? String) == "Working" } == nil, "the spinner is gone once the answer is in")
         pump(0.5)  // the panel's window settles at its new height
         screenshot(window: overlay(), to: outDir + "/slow-ai-answered.png")
-        if let spinnerAt, let keyAt = key.flatMap(aboveBottom) {
-            check(abs(spinnerAt - keyAt) < 1.5, "the key sits where the spinner was, so the footer keeps its height",
-                  "the spinner's middle was \(spinnerAt) above the panel's bottom edge, the key's is \(keyAt)")
+        if let spinnerAt, let keyAt = key.flatMap(belowTop) {
+            check(abs(spinnerAt - keyAt) < 1.5, "the button is level with where the spinner was, so the top row keeps its place",
+                  "the spinner's middle was \(spinnerAt) below the panel's top edge, the button's is \(keyAt)")
         }
         check(panelText().contains("slow"), "the answer came from the slow AI", "panel text: \(panelText())")
         press(keyEscape)
@@ -2149,9 +2149,9 @@ if !FileManager.default.fileExists(atPath: chromeApp) {
             check(read.contains("via Accessibility"), "the first review reads the field through Accessibility", "last read: \(read)")
             let replaceKey = waitFor(3) { () -> String? in
                 let text = panelText()
-                return text.contains("⌥↩") && text.range(of: #"\breplace\b"#, options: .regularExpression) != nil ? text : nil
+                return text.contains("⌥↩") && text.range(of: #"\bReplace\b"#, options: .regularExpression) != nil ? text : nil
             }
-            check(replaceKey != nil, "the first review offers ⌥↩ replace", "panel text: \(panelText())")
+            check(replaceKey != nil, "the first review offers Replace ⌥↩", "panel text: \(panelText())")
             screenshot(window: overlay(), to: outDir + "/first-review.png")
             press(keyReturn, .maskAlternate)
             let fixed = waitFor(5) { () -> String? in
@@ -2452,7 +2452,7 @@ if webBoxBuilt {
                 let text = panelText()
                 return text.contains("⌥↩") && !text.contains("replace text here") ? text : nil
             }
-            check(offered != nil, "the review offers ⌥↩ replace there", "panel text: \(panelText()); last read: \(lastWebBoxRead())")
+            check(offered != nil, "the review offers Replace ⌥↩ there", "panel text: \(panelText()); last read: \(lastWebBoxRead())")
             screenshot(window: overlay(), to: outDir + "/web-view-box-review.png")
             press(keyReturn, .maskAlternate)
             let fixed = waitFor(5) { boxText().contains("tomorrow") ? boxText() : nil }

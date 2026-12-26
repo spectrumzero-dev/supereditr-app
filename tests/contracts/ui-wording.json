@@ -26,11 +26,11 @@
       "made_by": "ui",
       "file": "ui/src/overlay/Overlay.svelte",
       "role": "button",
-      "text": { "macos": "⌥↩ replace", "linux": "Alt+Enter replace", "windows": "Alt+Enter replace" },
+      "text": { "macos": "Replace ⌥↩", "linux": "Replace Alt+Enter", "windows": "Replace Alt+Enter" },
       "matched_by": [
         { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "substring", "pattern": "⌥↩" },
-        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "regex", "pattern": "\\breplace\\b" },
-        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "probe-button", "pattern": "~replace" },
+        { "driver": "macos", "file": "tests/ui/smoke.swift", "kind": "regex", "pattern": "\\bReplace\\b" },
+        { "driver": "linux", "file": "scripts/ui-smoke-linux.sh", "kind": "probe-button", "pattern": "~Replace" },
         { "driver": "windows", "file": "tests/ui/windows/driver.ps1", "kind": "wildcard", "pattern": "*replace*" }
       ]
     },
@@ -101,17 +101,16 @@
       ]
     },
     {
-      "id": "change-described",
+      "id": "change-position",
       "made_by": "ui",
       "file": "ui/src/overlay/panel.ts",
-      "text": "“Their” → “They're”",
+      "text": "1 of 1",
       "matched_by": [
         {
           "driver": "windows",
           "file": "tests/ui/windows/driver.ps1",
           "kind": "regex-ignore-case",
-          "pattern": "Did you mean|$Arrow",
-          "vars": { "$Arrow": "→" }
+          "pattern": "\\b1 of \\d+"
         }
       ]
     },

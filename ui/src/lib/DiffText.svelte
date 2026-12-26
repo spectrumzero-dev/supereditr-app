@@ -17,7 +17,7 @@
     {#if segment.type === "equal"}<span>{segment.text}</span>{:else}<button
         type="button"
         class={["change", segment.kind, { rejected: rejected.has(segment.id), focused: focused === segment.id }]}
-        title={`${changeLabel(segment)}${segment.note ? ` — ${segment.note}` : ""} (click to ${rejected.has(segment.id) ? "restore" : "keep original"})`}
+        title={`${changeLabel(segment)}${segment.note ? ` — ${segment.note}` : ""} (click to ${rejected.has(segment.id) ? "use the fix" : "keep original"})`}
         tabindex="-1"
         onclick={() => ontoggle?.(segment.id)}
         >{#if rejected.has(segment.id)}<span class="kept">{segment.old}</span>{:else}{#if segment.old.trim()}<del>{segment.old}</del>{/if}{#if segment.new}<ins>{segment.new}</ins>{/if}{/if}</button

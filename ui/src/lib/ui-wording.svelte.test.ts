@@ -176,7 +176,7 @@ async function show(id: string, platform: Platform): Promise<string | void> {
     case "copied":
       await review(done(oneFix));
       return void (await key("c", copyKey));
-    case "change-described":
+    case "change-position":
       await review(done(oneFix));
       return void (await key("Tab"));
     case "copy-suggestion":

@@ -41,7 +41,6 @@ $Settings = "$env:APPDATA\app.supereditr\settings.json"
 $Sample = "Their going to love this, and it work good. See you tomorow."
 $Chrome = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
 $Edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
-$Arrow = [string][char]0x2192
 
 # Values shared with the app, each pinned to the app's by tests/contracts/driver-constants.json.
 # The panel's window, in logical pixels: its width, and the transparent room around the card for its
@@ -676,13 +675,13 @@ function Notepad-Case {
   $t = Notepad-Text $w
   Check 'Notepad: one Ctrl+Z puts the original back' ($t -eq $Sample) $t
   Shot 'notepad-undone'
-  # The footer's replace key is a button: a click on it does what Alt+Enter does.
+  # The panel's Replace is a button: a click on it does what Alt+Enter does.
   Select-NotepadAll $w
   Key 'ctrl+shift+f2'
   Wait-Panel 6 | Out-Null
   Wait-PanelText '\d+ changes?' 15 | Out-Null
   $replace = Ui-Find (Panel) '*replace*' $ButtonType
-  Check "the footer's replace key is a button" ([bool]$replace) (Panel-Text)
+  Check "the panel's Replace is a button" ([bool]$replace) (Panel-Text)
   if ($replace) {
     $box = $replace.Current.BoundingRectangle
     [Desk]::Click([int]($box.X + $box.Width / 2), [int]($box.Y + $box.Height / 2))
@@ -727,10 +726,10 @@ function Keys-Case {
   Check 'the panel shows a fix' ($text -match '\d+ changes?') $text
   Placement-Check $w
   # A change shows as the old and new text side by side ("TheirThey're" in the tree); stepping to it
-  # with Tab adds a line that describes it, and Space keeps the original ("Their" alone).
+  # with Tab shows which one it is, such as 1 of 3, and Space keeps the original ("Their" alone).
   Key 'tab'
-  $text = Wait-PanelText "Did you mean|$Arrow" 3
-  Check 'Tab steps to a change and describes it' ($text -match "Did you mean|$Arrow") $text
+  $text = Wait-PanelText '\b1 of \d+' 3
+  Check 'Tab steps to a change and says which it is' ($text -match '\b1 of \d+') $text
   Shot 'keys-tab'
   Key 'space'
   $text = Wait-PanelText '\| Their \|' 3

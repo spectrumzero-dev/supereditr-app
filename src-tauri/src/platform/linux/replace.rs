@@ -37,13 +37,14 @@ const FIELD_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 2
 /// about a new clipboard with an event of its own: a Ctrl+V straight after it can paste the
 /// clipboard before (in the smoke tests, about one paste in 75 pasted nothing that way).
 const CLIPBOARD_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 60 });
-/// The most writes a proofread applied in place takes. Each costs about a quarter of a second, so
+/// The most writes a proofread applied in place takes. Each costs up to a quarter of a second, so
 /// more replaces the whole selection, which is one paste.
 const MAX_WRITES: usize = 4;
 /// How long an editor gets to notice that its selection moved, before a paste over it. One editor
 /// (Slate) handles selection changes at most once in 100 ms, and pastes at its old caret until it
-/// has.
-const SELECTION_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 200 });
+/// has: in a browser, some pastes 90 ms after the selection moved went to the wrong place; none did
+/// from 100 ms on, on a slowed or busy page too.
+const SELECTION_SETTLE: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 120 });
 /// How long a paste gets to show up in the field.
 const PASTE_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 1000 });
 

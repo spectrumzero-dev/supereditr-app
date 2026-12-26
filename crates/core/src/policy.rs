@@ -177,6 +177,31 @@ impl Patience {
     }
 }
 
+/// When both versions of a line start with a bullet, keep the author's list formatting.
+/// The reply can be a streaming prefix, so only walk the lines received so far.
+pub(crate) fn keep_list_markers(original: &str, revised: &str) -> String {
+    fn item(line: &str) -> Option<(&str, &str)> {
+        let rest = line.trim_start_matches([' ', '\t']).strip_prefix(['-', '*', '+', '•', '◦', '▪', '–'])?;
+        if !rest.starts_with([' ', '\t']) {
+            return None;
+        }
+        let body = rest.trim_start_matches([' ', '\t']);
+        Some((&line[..line.len() - body.len()], body))
+    }
+
+    let mut lines = original.split_inclusive('\n');
+    let mut result = String::with_capacity(revised.len());
+    for line in revised.split_inclusive('\n') {
+        if let (Some((prefix, _)), Some((_, body))) = (lines.next().and_then(item), item(line)) {
+            result.push_str(prefix);
+            result.push_str(body);
+        } else {
+            result.push_str(line);
+        }
+    }
+    result
+}
+
 /// The character ranges of a capture's text a review leaves as written, as `edits::plan` and the
 /// review get them: code, and list markers where the platform reads them; in order.
 pub fn protected_ranges(code: &[(usize, usize)], markers: &[(usize, usize)]) -> Vec<(usize, usize)> {
@@ -273,6 +298,13 @@ mod tests {
             "the same word somewhere else"
         );
         assert!(!selection_unchanged(true, captured, Selection::text(&text[..])), "context on one side only");
+    }
+
+    #[test]
+    fn keep_only_matching_list_prefixes() {
+        let original = "  * one\n\t• two\n---\n-3\ntext - here";
+        let reply = "• One\n- Two\n---\n- 3\nText – here\n+ extra";
+        assert_eq!(keep_list_markers(original, reply), "  * One\n\t• Two\n---\n- 3\nText – here\n+ extra");
     }
 
     #[test]

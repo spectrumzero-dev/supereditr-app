@@ -341,6 +341,9 @@ impl Engine {
         );
 
         let original = job.text.clone();
+        let preserve_lists = |text: String| {
+            if is_proofread { crate::policy::keep_list_markers(&original, &text) } else { text }
+        };
         // The original is split into words once for the whole stream, not once per frame.
         let preview = diff::StreamPreview::new(&original);
         let mut raw = String::new();
@@ -355,7 +358,7 @@ impl Engine {
                     let elapsed = started.elapsed();
                     let first = *first_token.get_or_insert(elapsed.as_millis() as u64);
                     if preview_due(&mut last_frame, elapsed) {
-                        let partial = prompts::clean_partial(&original, &raw);
+                        let partial = preserve_lists(prompts::clean_partial(&original, &raw));
                         on_event(Event::Partial {
                             view: preview.view(&partial),
                             first_token_ms: first,
@@ -419,6 +422,7 @@ impl Engine {
                 on_event,
             ),
             Ok((text, _)) => {
+                let text = preserve_lists(text);
                 // A small model can miss rule-level mistakes ("Their going" on some Macs' Apple
                 // model). The offline checker's confident fixes (wrong-word rules, near-miss typos,
                 // never guesses at unknown words) run over its result as a final pass, and the panel

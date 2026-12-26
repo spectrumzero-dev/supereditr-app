@@ -60,6 +60,20 @@ async fn review(job: Job, steps: Vec<Step>) -> Vec<Event> {
     events
 }
 
+#[tokio::test]
+async fn proofreading_keeps_list_markers_while_correcting_the_words() {
+    let original = "- text replacement speed\n- perceptual speed (ui and ux tricks)\n- the graphics\n- the code";
+    let job = Job { text: original.into(), ..job() };
+    let reply = "• Text replacement speed\n• Perceptual speed (UI and UX tricks)\n• The graphics\n• The code";
+    let events = review(job, vec![Stream(OpenAiCompatible, false, Some(reply), Ok(reply))]).await;
+    let [Event::Partial { view, .. }, Event::Done(done)] = events.as_slice() else { panic!("{events:?}") };
+    assert_eq!(
+        done.text,
+        "- Text replacement speed\n- Perceptual speed (UI and UX tricks)\n- The graphics\n- The code"
+    );
+    assert_eq!(diff::apply(view, &Default::default()), done.text);
+}
+
 fn offline() -> Result<&'static str, ProviderError> {
     Err(ProviderError::Network("offline".into()))
 }

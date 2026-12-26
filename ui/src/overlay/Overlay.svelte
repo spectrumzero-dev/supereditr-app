@@ -789,6 +789,7 @@
   }
   .main:disabled kbd {
     background: transparent;
+    transition: background 0s 120ms;
   }
   .spinner {
     box-sizing: border-box;

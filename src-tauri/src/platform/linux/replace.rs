@@ -1,7 +1,7 @@
 //! The replace chain: puts a correction where the selection was, or says why it didn't.
 //!
 //! 1. Refocus the window the text came from, and wait for the desktop to confirm it's in front.
-//!    Unconfirmed: copy-only.
+//!    Unconfirmed: copy-only. Then wait for the app to say its field has focus.
 //! 2. Read the field again through AT-SPI: the same field with the same selection, or it's stale.
 //!    It's read once more right before each Ctrl+V, since the user can click or type meanwhile.
 //! 3. Paste, as a clipboard transaction: the user's clipboard aside, the correction in (marked
@@ -30,6 +30,9 @@ use supereditr_core::rich::Step;
 
 /// How long the desktop gets to bring the window back to the front.
 const FOCUS_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 600 });
+/// How long the app then gets to say its field has focus again: it hears that its window is in front
+/// after the desktop does.
+const FIELD_WAIT: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 250 });
 /// How long the app gets to hear of the new clipboard before Ctrl+V. Wayland tells the focused app
 /// about a new clipboard with an event of its own: a Ctrl+V straight after it can paste the
 /// clipboard before (in the smoke tests, about one paste in 75 pasted nothing that way).
@@ -97,6 +100,9 @@ async fn attempt(
     if !mode.is_quick_fix() && !bring_back(services.desktop, window).await {
         trace(format_args!("replace {}: the window didn’t come back to the front", capture.bundle_id));
         return copy_only();
+    }
+    if !mode.is_quick_fix() {
+        wait_for_field(services, field).await;
     }
     if let Err(error) = check_selection(services, window, field).await {
         return unchecked_selection(error);
@@ -442,6 +448,15 @@ async fn bring_back(desktop: &dyn Desktop, window: &WindowRef) -> bool {
     false
 }
 
+/// Waits until the app says `field` has focus. One that never does is left to `check_selection`,
+/// which writes nothing then.
+async fn wait_for_field(services: &Services<'_>, field: &Field) {
+    let started = Instant::now();
+    while !services.fields.has_focus(&field.id).await && started.elapsed() < FIELD_WAIT {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
 fn in_front(desktop: &dyn Desktop, window: &WindowRef) -> bool {
     desktop.front_window().is_ok_and(|front| front.handle == window.handle && front.pid == window.pid)
 }
@@ -532,6 +547,27 @@ mod tests {
         world.put_panel_in_front();
         assert!(matches!(world.replace(&capture, "They’re going"), ReplaceOutcome::Applied));
         assert_eq!(world.focus_requests(), 1);
+    }
+
+    #[test]
+    fn a_field_that_gets_its_focus_back_late_is_waited_for() {
+        let world = World::new("org.gnome.TextEditor").with_field(field("Their going")).pasting().focusing_late(3);
+        let capture = captured(&world);
+        world.put_panel_in_front();
+        let outcome = world.replace(&capture, "They’re going");
+        assert!(matches!(outcome, ReplaceOutcome::Applied), "{outcome:?}");
+        assert_eq!(world.field_text(), "They’re going too the store tomorow.");
+    }
+
+    #[test]
+    fn a_field_that_never_gets_its_focus_back_gets_nothing() {
+        let world =
+            World::new("org.gnome.TextEditor").with_field(field("Their going")).pasting().focusing_late(usize::MAX);
+        let capture = captured(&world);
+        world.put_panel_in_front();
+        let outcome = world.replace(&capture, "They’re going");
+        assert!(matches!(outcome, ReplaceOutcome::CopyOnly(PlatformError::Stale)), "{outcome:?}");
+        assert!(world.keys_sent().is_empty());
     }
 
     #[test]

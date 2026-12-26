@@ -139,10 +139,10 @@ pub fn return_focus(pid: i32) {
 }
 
 /// Called once the panel has closed, before `replace`. The panel never took focus from the app (the
-/// keyboard tap gave it the keys), and `replace` checks the field itself, so this only gives the
-/// panel a moment to close.
+/// keyboard tap gave it the keys) unless the user typed in it or clicked it, and `replace` checks the
+/// field itself, so this only waits for the panel to close.
 pub fn return_to_field(_capture: &Capture) -> bool {
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    super::panel_close::wait();
     true
 }
 

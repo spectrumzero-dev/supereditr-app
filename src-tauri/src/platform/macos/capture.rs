@@ -8,7 +8,7 @@
 
 use super::ax::{CFRange, Element};
 use super::pasteboard::SnapshotError;
-use super::seam::{App, Clock, Desktop, Field, Pasteboard, Services, System};
+use super::seam::{App, Clock, Desktop, Field, Pasteboard, Services, System, wait_until};
 use super::text::{code_ranges, visible_before};
 use super::{Capture, trace};
 use crate::platform::diagnostic_log::trace_enabled;
@@ -359,19 +359,7 @@ fn select_range(clock: &dyn Clock, element: &impl Field, range: CFRange) -> bool
     if !element.select(range.location.max(0) as usize, range.length.max(0) as usize) {
         return false;
     }
-    let deadline = clock.now() + Duration::from_millis(150);
-    loop {
-        if element
-            .selected_range()
-            .is_some_and(|(location, length)| location == range.location && length == range.length)
-        {
-            return true;
-        }
-        if clock.now() >= deadline {
-            return false;
-        }
-        clock.sleep(Duration::from_millis(10));
-    }
+    wait_until(clock, Duration::from_millis(150), || element.selected_range() == Some((range.location, range.length)))
 }
 
 /// The sentence that ends at or contains the caret, skipping whitespace just before it, as a range

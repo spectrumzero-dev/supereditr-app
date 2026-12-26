@@ -132,6 +132,12 @@ pub fn build(input: &PromptInput) -> ChatRequest {
     if !input.dialect.is_empty() {
         system.push_str(&format!("\nWhen the text is in English, use {} spelling and conventions.", input.dialect));
     }
+    if input.preset.id == "proofread" && input.steer.is_none() {
+        system.push_str(
+            " Copy each line’s original list marker and indentation exactly, even when adjacent lines use different markers. \
+             Never convert straight quotes to curly quotes or double hyphens to dashes, or vice versa.",
+        );
+    }
     if !input.words.is_empty() {
         system.push_str(&format!(
             "\nThe author's own spellings of names and terms. Keep them exactly as written: {}",
@@ -326,6 +332,21 @@ mod tests {
             dialect: "American English",
             words: &[],
             language: None,
+        }
+    }
+
+    #[test]
+    fn formatting_rules_apply_only_to_plain_proofreading() {
+        let presets = builtin_presets();
+        for preset in &presets {
+            let mut p = input(preset, "- one");
+            for steer in [None, Some("Use curly quotes")] {
+                p.steer = steer;
+                let system = build(&p).system;
+                let plain = preset.id == "proofread" && steer.is_none();
+                assert_eq!(system.contains("original list marker and indentation"), plain);
+                assert_eq!(system.contains("straight quotes to curly quotes"), plain);
+            }
         }
     }
 

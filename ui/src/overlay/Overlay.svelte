@@ -42,7 +42,7 @@
   let keyboard = $state(true);
   let steer = $state("");
   let steering = $state(false);
-  /** A brief confirmation ("Copied"), shown in a row that slides out below the footer. */
+  /** A brief confirmation ("Copied"), shown in a row that slides out below the styles. */
   let flash = $state("");
   let flashTimer: ReturnType<typeof setTimeout> | undefined;
   /** Words added to the word list from this panel, so the offer doesn't repeat. */
@@ -51,6 +51,13 @@
   let replacing = $state<Replacing<SessionPayload>>(notReplacing());
   let card: HTMLElement | undefined = $state();
   let steerInput: HTMLInputElement | undefined = $state();
+  let styles: HTMLElement | undefined = $state();
+
+  // Styles that don't fit beside the keys are out of sight; the current one never is.
+  $effect(() => {
+    void presetId;
+    styles?.querySelector(".active")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  });
 
   /** Key tips for the first few reviews, until the keys are familiar or the author closes them. */
   let showTips = $state(false);
@@ -395,18 +402,39 @@
         </div>
       </div>
     {:else if session}
+      <!-- What changes as the review goes on sits in this row, above the text, so it stays put while
+           the text below grows. -->
       <header>
-        <nav class="presets" aria-label="Styles">
-          {#each panel.chips as chip (chip.id)}
-            <button
-              class={["chip", { active: chip.active }]}
-              title={`${chip.name} (${chip.key})`}
-              onclick={() => runPreset(chip.id)}
-            >
-              {chip.name}{#if keyboard}<span class="num">{chip.key}</span>{/if}
-            </button>
-          {/each}
-        </nav>
+        <div class="status" title={panel.status.title}>
+          {#if panel.status.mark === "working"}
+            <span class="spinner" role="img" aria-label="Working"></span>
+          {:else}
+            <span class="mark {panel.status.mark}" aria-hidden="true">{panel.status.mark === "good" ? "✓" : "!"}</span>
+          {/if}
+          <strong>{panel.status.text}</strong>
+          <!-- The backup note below explains a stand-in, so this keeps the name short; the name may
+               shorten with an ellipsis, the time never does. -->
+          {#if panel.status.source}<span class="muted source">{panel.status.source}</span>{/if}
+          {#if panel.status.timing}<span class="muted time">· {panel.status.timing}</span>{/if}
+          <!-- An earlier result of the same selection, shown again: no model ran, so no time. -->
+          {#if panel.status.fromEarlier}<span class="muted time">· from earlier</span>{/if}
+        </div>
+        <div class="keys">
+          {#if panel.keys.toggle}<span><kbd>␣</kbd> {panel.keys.toggle}</span>{/if}
+          {#if panel.keys.next}<span><kbd>{words().tabKey}</kbd> next</span>{/if}
+          <!-- ⌥↩ works in every panel, so it is the one replace key shown; ↩ also works in a review
+               the user opened. Until the answer is in, the button is dimmed and does nothing, and
+               screen readers aren't told of it. Nothing to replace, nothing to show. Text that
+               can't be replaced gets a button that does something with the fix. -->
+          {#if panel.action !== "none"}
+            {const waiting = $derived(panel.action === "working")}
+            {#if session.canApply}
+              <button class="main" onclick={apply} disabled={waiting} aria-hidden={waiting}>Replace <kbd>{words().applyKey}</kbd></button>
+            {:else}
+              <button class="main" onclick={copy} disabled={waiting || copying} aria-hidden={waiting}>Copy <kbd>{words().copyKey}</kbd></button>
+            {/if}
+          {/if}
+        </div>
       </header>
 
       <div class="body">
@@ -414,9 +442,6 @@
           <DiffText {view} {rejected} focused={focusedId} streaming={phase === "streaming"} ontoggle={toggle} />
         {:else}
           <div class="diff-placeholder">{session.text}</div>
-        {/if}
-        {#if panel.unchanged}
-          <p class="all-good"><span aria-hidden="true">✓</span> Looks good — nothing to change.</p>
         {/if}
         {#if review.error}
           <p class="error">{review.error}</p>
@@ -438,12 +463,6 @@
         {#if review.changedTokens.length}
           {const changedTokens = $derived(review.changedTokens)}
           <p class="error">Check before applying: this version changes {changedTokens.slice(0, 3).join(", ")}{changedTokens.length > 3 ? "…" : ""}</p>
-        {/if}
-        {#if panel.note}
-          <p class="note">
-            <strong>{panel.note.label}</strong>
-            {panel.note.text}
-          </p>
         {/if}
       </div>
 
@@ -469,37 +488,19 @@
         <p class="tips"><span>Tip: {#if session.canApply}<kbd>{words().applyKey}</kbd> replaces your text with{:else}<kbd>{words().copyKey}</kbd> copies{/if} everything you see · <kbd>{words().tabKey}</kbd> steps through changes · <kbd>␣</kbd> switches a change between yours and the suggestion · <kbd>{words().escKey}</kbd> closes</span><button class="hide-tips" onclick={hideTips} title="Don’t show again. The keys are listed in Settings → Shortcuts." aria-label="Don’t show tips again">×</button></p>
       {/if}
       <footer>
-        <div class="status" title={panel.status.title}>
-          <span class="dot {panel.status.dot}" aria-hidden="true"></span>
-          {panel.status.text}
-          <!-- The backup note above explains a stand-in, so the footer keeps the name short; the
-               name may shorten with an ellipsis, the time never does. -->
-          {#if panel.status.source}<span class="muted source">· {panel.status.source}</span>{/if}
-          {#if panel.status.timing}<span class="muted time">· {panel.status.timing}</span>{/if}
-          <!-- An earlier result of the same selection, shown again: no model ran, so no time. -->
-          {#if panel.status.fromEarlier}<span class="muted time">· from earlier</span>{/if}
-        </div>
-        <!-- ⌥↩ works in every panel, so it is the one replace key shown; ↩ also works in a review
-             the user opened. A spinner holds its place until the answer is in, so the key is named
-             only when pressing it uses the finished answer; clicking it does the same as the key.
-             Nothing to replace, nothing to show. Text that can't be replaced shows the key that
-             does something with the fix. -->
+        <nav class="presets" aria-label="Styles" bind:this={styles}>
+          {#each panel.chips as chip (chip.id)}
+            <button
+              class={["chip", { active: chip.active }]}
+              title={`${chip.name} (${chip.key})`}
+              onclick={() => runPreset(chip.id)}
+            >
+              {chip.name}{#if keyboard}<span class="num">{chip.key}</span>{/if}
+            </button>
+          {/each}
+        </nav>
         <div class="keys">
-          {#if panel.keys.next}<span><kbd>{words().tabKey}</kbd> next</span>{/if}
-          {#if panel.keys.toggle}<span><kbd>␣</kbd> {panel.keys.toggle}</span>{/if}
           {#if panel.keys.instruct}<span><kbd>/</kbd> instruct</span>{/if}
-          {#if panel.action !== "none"}
-            <!-- The key is laid out from the start, hidden under the spinner, so the footer keeps its
-                 size and nothing moves when the answer comes in. -->
-            <span class="slot">
-              {#if panel.action === "working"}<span class="spinner" role="img" aria-label="Working"></span>{/if}
-              {#if session.canApply}
-                <button class={["key", { waiting: panel.action === "working" }]} onclick={apply}><kbd>{words().applyKey}</kbd> replace</button>
-              {:else}
-                <button class={["key", { waiting: panel.action === "working" }]} onclick={copy} disabled={copying}><kbd>{words().copyKey}</kbd> copy</button>
-              {/if}
-            </span>
-          {/if}
           {#if keyboard}
             <span><kbd>{words().escKey}</kbd></span>
           {:else}
@@ -553,12 +554,26 @@
     }
   }
   header {
-    padding: 8px 10px 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    /* The same height with the main button or without it. */
+    min-height: 43px;
+    padding: 0 9px 0 16px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-2);
   }
   .presets {
     display: flex;
-    gap: 4px;
+    flex: 1;
+    min-width: 0;
+    gap: 1px;
     overflow-x: auto;
+    /* Clear of the fade at the end. */
+    padding-right: 28px;
+    scroll-padding-right: 28px;
     scrollbar-width: none;
     mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
     -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent);
@@ -567,11 +582,10 @@
     all: unset;
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    border-radius: 999px;
-    font-size: 12px;
-    font-weight: 500;
+    gap: 3px;
+    padding: 3px 5px;
+    border-radius: 6px;
+    font-size: 11.5px;
     color: var(--text-2);
     cursor: pointer;
     white-space: nowrap;
@@ -581,15 +595,16 @@
     color: var(--text);
   }
   .chip.active {
-    background: var(--accent);
-    color: var(--accent-text);
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
   }
   .chip .num {
     font-size: 10px;
-    opacity: 0.55;
+    opacity: 0.6;
   }
   .body {
-    padding: 10px 14px 12px;
+    padding: 12px 16px;
     max-height: 420px;
     overflow-y: auto;
     user-select: text;
@@ -600,11 +615,6 @@
     line-height: 1.6;
     font-size: 14px;
     color: var(--text-3);
-  }
-  .all-good {
-    margin: 8px 0 0;
-    color: var(--ins);
-    font-weight: 500;
   }
   .tips {
     margin: 0;
@@ -649,7 +659,7 @@
     border-top: 1px solid var(--border);
   }
   .kept {
-    margin: 0 18px 10px;
+    margin: 8px 0 0;
     font-size: 12px;
     color: var(--text-2);
   }
@@ -659,15 +669,6 @@
     border-radius: 8px;
     background: var(--warn-bg);
     color: var(--warn);
-  }
-  .note {
-    margin: 8px 0 0;
-    font-size: 12px;
-    color: var(--text-2);
-  }
-  .note strong {
-    color: var(--text);
-    margin-right: 4px;
   }
   .steer {
     display: flex;
@@ -694,7 +695,7 @@
     justify-content: space-between;
     align-items: center;
     gap: 10px;
-    padding: 7px 12px;
+    padding: 5px 12px 5px 11px;
     border-top: 1px solid var(--border);
     background: var(--bg-sunken);
     font-size: 11.5px;
@@ -703,10 +704,15 @@
   .status {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
     white-space: nowrap;
     overflow: hidden;
+  }
+  .status strong {
+    flex: none;
+    font-weight: 600;
+    color: var(--text);
   }
   .status .source {
     min-width: 0;
@@ -728,60 +734,68 @@
     font-size: 12px;
     font-weight: 600;
   }
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--text-3);
+  /* The spinner and the mark that takes its place are the same width, so the words don't move. */
+  .mark {
     flex: none;
+    width: 12px;
+    font-weight: 700;
+    line-height: 12px;
+    text-align: center;
   }
-  .dot.good {
-    background: var(--ins);
+  .mark.good {
+    color: var(--ins);
   }
-  .dot.bad {
-    background: var(--del);
-  }
-  .dot.pulsing {
-    background: var(--accent);
-    animation: pulse 1s ease-in-out infinite;
-  }
-  @keyframes pulse {
-    50% {
-      opacity: 0.3;
-    }
+  .mark.bad {
+    color: var(--del);
   }
   .keys {
     display: flex;
-    gap: 10px;
+    align-items: center;
+    gap: 12px;
     white-space: nowrap;
     flex: none;
+    font-size: 11.5px;
   }
-  /* The key alone gives the slot its size; the spinner sits over it, out of the layout. */
-  .slot {
-    position: relative;
-  }
-  .key {
+  .main {
     all: unset;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 26px;
+    padding: 0 9px 0 10px;
+    border-radius: 7px;
+    background: var(--accent);
+    color: var(--accent-text);
+    font-size: 12px;
+    font-weight: 600;
     cursor: pointer;
   }
-  /* Takes its room, but can't be seen, clicked or read out until the answer is in. */
-  .key.waiting {
-    visibility: hidden;
+  .main:hover {
+    filter: brightness(1.08);
   }
-  .key:hover {
-    color: var(--text);
+  .main kbd {
+    border-color: transparent;
+    background: rgba(255, 255, 255, 0.2);
+    color: inherit;
   }
-  .key:hover kbd {
-    border-color: var(--accent);
-    color: var(--accent);
+  /* Each change turned down or taken back is checked again, which takes an instant: the wait before
+     dimming keeps the button from blinking. */
+  .main:disabled {
+    background: var(--bg-hover);
+    color: var(--text-3);
+    cursor: default;
+    filter: none;
+    transition: background 0s 120ms, color 0s 120ms;
+  }
+  .main:disabled kbd {
+    background: transparent;
+    transition: background 0s 120ms;
   }
   .spinner {
-    position: absolute;
-    left: 6px;
-    top: 50%;
-    margin-top: -5.5px;
-    width: 11px;
-    height: 11px;
+    box-sizing: border-box;
+    flex: none;
+    width: 12px;
+    height: 12px;
     border-radius: 50%;
     border: 1.5px solid var(--border-strong);
     border-top-color: var(--accent);

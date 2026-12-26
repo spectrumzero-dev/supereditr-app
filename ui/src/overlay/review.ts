@@ -141,15 +141,14 @@ export function canUse(review: Review): boolean {
   return review.complete && !review.checking && review.view !== null;
 }
 
-/** What the footer shows where the replace key goes. */
-export type FooterAction = "working" | "replace" | "copy" | "none";
+/** What the panel's main button does; "working" until there is an answer to use. */
+export type MainAction = "working" | "replace" | "copy" | "none";
 
 /**
- * The footer names the replace key only once the answer is in, and until then shows that the AI is
- * still working. Text that can't be replaced gets the copy key instead; with nothing to change, or
- * no result to use, there is no key to show.
+ * The main button replaces, once the answer is in. Text that can't be replaced gets a copy button
+ * instead; with nothing to change, or no result to use, there is no button.
  */
-export function footerAction(review: Review, canApply: boolean): FooterAction {
+export function mainAction(review: Review, canApply: boolean): MainAction {
   if (review.phase === "idle" || review.phase === "local" || review.phase === "streaming" || review.checking) return "working";
   if (!canUse(review) || changes(review.view).length === 0) return "none";
   return canApply ? "replace" : "copy";

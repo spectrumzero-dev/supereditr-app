@@ -82,7 +82,7 @@ async function openReview(next = session) {
   await act(() => app.handlers!.session(next));
 }
 const engine = (presetId: string, run: number, event: EngineEvent) => act(() => app.handlers!.engine(session.id, presetId, run, event, false));
-const replaceKey = () => screen.queryByRole("button", { name: /replace$/ });
+const replaceKey = () => screen.queryByRole("button", { name: /^Replace/ });
 const spinner = () => screen.queryByRole("img", { name: "Working" });
 
 describe("the review panel", () => {
@@ -124,17 +124,30 @@ describe("the review panel", () => {
     expect(seen()).toBe(false);
   });
 
-  it("shows a spinner where the replace key goes while the engine is answering", async () => {
+  it("shows a spinner, and no replace button to press, while the engine is answering", async () => {
     await openReview();
     await engine("proofread", 0, { type: "partial", view: fixes, firstTokenMs: 300, source: "claude-haiku-5-5" });
     expect(spinner()).not.toBeNull();
-    expect(screen.getByText("claude-haiku-5-5…")).toBeTruthy();
+    expect(screen.getByText("Checking…")).toBeTruthy();
     expect(replaceKey()).toBeNull();
 
     await engine("proofread", 0, done(fixes));
     expect(spinner()).toBeNull();
     expect(replaceKey()).not.toBeNull();
     expect(screen.getByText("1 change")).toBeTruthy();
+  });
+
+  it("keeps the status and the replace button above the text, and the styles below it, in every state", async () => {
+    const order = () => [...document.querySelectorAll(".card > header, .card > .body, .card > footer")].map((e) => e.localName);
+    await openReview();
+    expect(order()).toEqual(["header", "div", "footer"]);
+    expect(document.querySelector("header")!.contains(spinner())).toBe(true);
+    await engine("proofread", 0, done(fixes));
+    await fireEvent.keyDown(window, { key: "Tab" });
+    expect(order()).toEqual(["header", "div", "footer"]);
+    expect(document.querySelector("header")!.contains(replaceKey())).toBe(true);
+    expect(screen.getByText("1 of 1")).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "Styles" })).toBeTruthy();
   });
 
   it("keeps a change rejected while the answer was arriving rejected once it's in", async () => {
@@ -181,7 +194,7 @@ describe("the review panel", () => {
   it("reports a failed copy and lets the author copy the same fix again", async () => {
     await openReview({ ...session, canApply: false });
     await engine("proofread", 0, done(fixes));
-    const button = screen.getByRole("button", { name: /copy$/ });
+    const button = screen.getByRole("button", { name: /^Copy/ });
     vi.mocked(ipc.copy).mockResolvedValueOnce(false);
     await fireEvent.click(button);
     expect(screen.getByRole("alert").textContent).toContain("Couldn’t copy");
@@ -197,7 +210,7 @@ describe("the review panel", () => {
     await engine("proofread", 0, done(fixes));
     let finish!: (ok: boolean) => void;
     vi.mocked(ipc.copy).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-    await fireEvent.click(screen.getByRole("button", { name: /copy$/ }));
+    await fireEvent.click(screen.getByRole("button", { name: /^Copy/ }));
     await fireEvent.click(screen.getByTitle(/click to keep original/));
     await act(() => finish(true));
     expect(screen.queryByText("Copied")).toBeNull();
@@ -252,7 +265,7 @@ describe("the review panel", () => {
   it("offers no replace key when there is nothing to fix", async () => {
     await openReview();
     await engine("proofread", 0, done({ segments: [{ type: "equal", text: session.text }], pending: "", changeCount: 0 }));
-    expect(screen.getByText(/nothing to change/)).toBeTruthy();
+    expect(screen.getByText("No changes")).toBeTruthy();
     expect(replaceKey()).toBeNull();
   });
 

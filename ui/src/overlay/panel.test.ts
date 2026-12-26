@@ -208,12 +208,12 @@ describe("what the panel shows", () => {
   it("shows a spinner and Checking until the engine answers", () => {
     const panel = viewOf({ ...base, review: emptyReview() });
     expect(panel.action).toBe("working");
-    expect(panel.status).toMatchObject({ dot: "pulsing", text: "Checking…" });
+    expect(panel.status).toMatchObject({ mark: "working", text: "Checking…" });
   });
 
-  it("names the model while its answer streams in", () => {
+  it("still says Checking while the answer streams in", () => {
     const panel = viewOf({ ...base, review: run({ type: "partial", view: fixes, firstTokenMs: 300, source: "claude-haiku-5-5" }) });
-    expect(panel.status).toMatchObject({ dot: "pulsing", text: "claude-haiku-5-5…", source: "" });
+    expect(panel.status).toMatchObject({ mark: "working", text: "Checking…", source: "" });
     expect(panel.action).toBe("working");
   });
 
@@ -221,7 +221,7 @@ describe("what the panel shows", () => {
     const panel = viewOf(base);
     expect(panel.action).toBe("replace");
     expect(panel.usable).toBe(true);
-    expect(panel.status).toMatchObject({ dot: "good", text: "2 changes", source: "claude-haiku-5-5" });
+    expect(panel.status).toMatchObject({ mark: "good", text: "2 changes", source: "claude-haiku-5-5" });
   });
 
   it("offers the copy key and says so where text can't be replaced", () => {
@@ -230,9 +230,8 @@ describe("what the panel shows", () => {
     expect(panel.copyOnly).toBe(true);
   });
 
-  it("offers no key and says all is well when there is nothing to fix", () => {
+  it("offers no button and says so when there is nothing to fix", () => {
     const panel = viewOf({ ...base, review: run({ ...done, view: view("Kyndal joined QuillPoint.") }) });
-    expect(panel.unchanged).toBe(true);
     expect(panel.action).toBe("none");
     expect(panel.status.text).toBe("No changes");
   });
@@ -243,7 +242,7 @@ describe("what the panel shows", () => {
 
   it("says it couldn't finish when the engine failed with nothing to fall back to", () => {
     const panel = viewOf({ ...base, review: run({ type: "failed", message: "No answer.", localOnly: false }) });
-    expect(panel.status).toMatchObject({ dot: "bad", text: "Couldn’t finish" });
+    expect(panel.status).toMatchObject({ mark: "bad", text: "Couldn’t finish" });
     expect(panel.action).toBe("none");
   });
 
@@ -258,25 +257,26 @@ describe("what the panel shows", () => {
     expect(panel.status.title).toContain("from earlier");
   });
 
-  it("shortens a backup source's name in the footer", () => {
+  it("shortens a backup source's name", () => {
     expect(viewOf({ ...base, review: run({ ...done, source: "Apple Intelligence (backup)" }) }).status.source).toBe("Apple Intelligence");
   });
 
   it("names the next and switch keys only with more than one change and a focused change", () => {
     expect(viewOf(base).keys).toEqual({ next: true, toggle: null, instruct: true });
     expect(viewOf({ ...base, focusedId: 0 }).keys.toggle).toBe("keep original");
-    expect(viewOf({ ...base, focusedId: 0, rejected: new Set([0]) }).keys.toggle).toBe("restore");
+    expect(viewOf({ ...base, focusedId: 0, rejected: new Set([0]) }).keys.toggle).toBe("use fix");
   });
 
   it("names no review keys when the panel doesn't take the keyboard", () => {
     expect(viewOf({ ...base, keyboard: false, focusedId: 0 }).keys).toEqual({ next: false, toggle: null, instruct: false });
   });
 
-  it("explains the focused change with its note, or what it changes", () => {
-    expect(viewOf({ ...base, focusedId: 1 }).note).toEqual({ label: "Capitalization", text: "A name starts with a capital." });
-    expect(viewOf({ ...base, focusedId: 0 }).note?.text).toBe("“Rhyan” → “Ryan”");
-    expect(viewOf({ ...base, focusedId: 0, rejected: new Set([0]) }).note?.text).toBe("Keeping your original.");
-    expect(viewOf(base).note).toBeNull();
+  it("says which change is focused in place of the count and who answered", () => {
+    const at = (focusedId: number) => viewOf({ ...base, showTiming: true, focusedId }).status;
+    expect(at(1)).toMatchObject({ mark: "good", text: "2 of 2", source: "", timing: "", fromEarlier: false });
+    expect(at(0).text).toBe("1 of 2");
+    // The rest stays in the hover text.
+    expect(at(0).title).toContain("claude-haiku-5-5");
   });
 
   it("offers to always keep an unknown word the author kept", () => {

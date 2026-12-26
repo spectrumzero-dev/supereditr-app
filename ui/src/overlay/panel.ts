@@ -1,7 +1,7 @@
 // What the review panel does with a key and what it shows, kept free of UI code so both can be tested.
-import { changeLabel, changes, sourceLabel, summarize } from "../lib/diff";
+import { changes, sourceLabel, summarize } from "../lib/diff";
 import type { PresetInfo, Segment } from "../lib/types";
-import { canUse, footerAction, keptWording, offerToKeep, type FooterAction, type Review } from "./review";
+import { canUse, keptWording, mainAction, offerToKeep, type MainAction, type Review } from "./review";
 
 type Change = Extract<Segment, { type: "change" }>;
 
@@ -142,76 +142,70 @@ export interface Chip {
 export interface PanelView {
   chips: Chip[];
   changes: Change[];
-  /** The note under the text for the focused change. */
-  note: { label: string; text: string } | null;
-  /** The finished answer changes nothing. */
-  unchanged: boolean;
   /** A finished result that can be applied or copied. */
   usable: boolean;
   keptTerms: string[];
   keepOffer: string | null;
-  /** What goes where the replace key goes. */
-  action: FooterAction;
+  /** What the main button does. */
+  action: MainAction;
   /** "SuperEditr can't replace text here." */
   copyOnly: boolean;
-  /** The line above the footer: replace anyway, the key tips, or nothing. */
+  /** The line above the styles: replace anyway, the key tips, or nothing. */
   banner: "anyway" | "tips" | null;
   status: {
-    dot: "pulsing" | "bad" | "good";
+    mark: "working" | "bad" | "good";
+    /** How many changes there are, or which one is focused. */
     text: string;
-    /** The footer's hover text. */
+    /** The status's hover text. */
     title: string;
-    /** Who answered, once the answer is in; empty otherwise. */
+    /** Who answered, once the answer is in; empty otherwise, and while a change is focused. */
     source: string;
     /** How long it took, when the settings show it; empty otherwise. */
     timing: string;
     /** An earlier result of the same selection, shown again: no model ran. */
     fromEarlier: boolean;
   };
-  /** The keys the footer names, beside the replace key and esc. */
-  keys: { next: boolean; toggle: "restore" | "keep original" | null; instruct: boolean };
+  /** The keys the panel names, beside the main button's and esc. */
+  keys: { next: boolean; toggle: "use fix" | "keep original" | null; instruct: boolean };
 }
 
 export function viewOf(s: ViewState): PanelView {
   const { review, rejected, focusedId, keyboard } = s;
   const { view, phase, source, timing, remembered } = review;
   const list = changes(view);
-  const focusedChange = list.find((c) => c.id === focusedId) ?? null;
+  const position = list.findIndex((c) => c.id === focusedId) + 1;
   const unchanged = phase === "done" && list.length === 0;
   const busy = phase === "local" || phase === "streaming" || phase === "idle";
+  // Stepping through the changes, the status says which one this is and leaves the rest out.
+  const summary = phase === "done" && !position;
   return {
     chips: s.presets.slice(0, CHIPS).map((p, i) => ({ id: p.id, name: p.name, key: i + 1, active: p.id === s.presetId })),
     changes: list,
-    note: focusedChange && {
-      label: changeLabel(focusedChange),
-      text: focusedChange.note ?? (rejected.has(focusedChange.id) ? "Keeping your original." : `“${focusedChange.old.trim()}” → “${focusedChange.new.trim()}”`),
-    },
-    unchanged,
     usable: canUse(review),
     keptTerms: keptWording(review, rejected),
     keepOffer: offerToKeep(review, rejected, focusedId, s.added),
-    action: footerAction(review, s.canApply),
+    action: mainAction(review, s.canApply),
     copyOnly: !s.canApply && !unchanged,
     banner: s.anyway ? "anyway" : s.showTips && keyboard && phase === "done" && list.length ? "tips" : null,
     status: {
-      dot: busy ? "pulsing" : phase === "failed" ? "bad" : "good",
+      mark: busy ? "working" : phase === "failed" ? "bad" : "good",
       text: busy
-        ? phase === "streaming" && source
-          ? `${source}…`
-          : "Checking…"
+        ? "Checking…"
         : phase === "failed"
           ? "Couldn’t finish"
-          : list.length
-            ? `${list.length} change${list.length === 1 ? "" : "s"}`
-            : "No changes",
+          : position
+            ? `${position} of ${list.length}`
+            : list.length
+              ? `${list.length} change${list.length === 1 ? "" : "s"}`
+              : "No changes",
       title: [summarize(view), sourceLabel(source, view), remembered ? "from earlier" : timing].filter(Boolean).join(" · "),
-      source: phase === "done" && source ? sourceLabel(source.replace(" (backup)", ""), view) : "",
-      timing: s.showTiming ? timing : "",
-      fromEarlier: phase === "done" && remembered,
+      source: summary && source ? sourceLabel(source.replace(" (backup)", ""), view) : "",
+      timing: s.showTiming && !position ? timing : "",
+      fromEarlier: summary && remembered,
     },
     keys: {
       next: keyboard && list.length > 1,
-      toggle: keyboard && focusedId != null ? (rejected.has(focusedId) ? "restore" : "keep original") : null,
+      toggle: keyboard && focusedId != null ? (rejected.has(focusedId) ? "use fix" : "keep original") : null,
       instruct: keyboard,
     },
   };

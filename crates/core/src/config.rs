@@ -14,7 +14,7 @@ pub use persistence::{ConfigFile, LoadStatus};
 pub struct Hotkeys {
     /// Opens the overlay for the current selection.
     pub review: String,
-    /// Applies the default preset to the selection immediately, without showing suggestions.
+    /// Applies `Config::quick_fix_preset` to the selection immediately, without showing suggestions.
     pub quick_fix: String,
 }
 
@@ -202,7 +202,12 @@ pub struct Config {
     /// once and one the user deleted stays deleted.
     #[serde(default)]
     pub offered_presets: Vec<String>,
+    /// The preset a review opens with, by the shortcut or on its own.
     pub default_preset: String,
+    /// The preset quick fix applies. Apart from `default_preset`, because quick fix normally
+    /// replaces the text without showing what changed. Settings saved before it existed take
+    /// their `default_preset`, which quick fix used then.
+    pub quick_fix_preset: String,
     /// Standing guidance applied to every request ("I write for engineers; no em dashes").
     pub style_notes: String,
     /// English spelling convention, e.g. "American English".
@@ -260,6 +265,7 @@ impl Default for Config {
             presets: builtin_presets(),
             offered_presets: builtin_presets().into_iter().map(|p| p.id).collect(),
             default_preset: "proofread".into(),
+            quick_fix_preset: "proofread".into(),
             style_notes: String::new(),
             dialect: "American English".into(),
             hotkeys: Hotkeys::default(),
@@ -382,6 +388,12 @@ impl Config {
 
     pub fn default_preset(&self) -> &Preset {
         self.preset(&self.default_preset).unwrap_or(&self.presets[0])
+    }
+
+    /// The preset quick fix applies: the chosen one, or Proofread when that was deleted. `None` when
+    /// both are gone, because quick fix never picks a rewrite the user didn't choose.
+    pub fn quick_fix_preset(&self) -> Option<&Preset> {
+        self.preset(&self.quick_fix_preset).or_else(|| self.preset("proofread"))
     }
 }
 

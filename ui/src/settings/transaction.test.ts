@@ -7,7 +7,7 @@ function payload(revision: number, words: string[] = []): SettingsPayload {
     revision, recovery: null, keys: {}, accessibility: false, version: "1", platform: "linux",
     logPath: null, hotkeyProblems: [], keyLabels: {},
     config: {
-      words, providers: [], active_provider: null, presets: [], offered_presets: [], default_preset: "",
+      words, providers: [], active_provider: null, presets: [], offered_presets: [], default_preset: "", quick_fix_preset: "",
       style_notes: "", dialect: "", hotkeys: { review: "", quick_fix: "" },
       auto_popup: false, auto_min_chars: 12, auto_max_chars: 2000, select_sentence: true,
       keep_formatting: true, excluded_apps: [], offered_exclusions: [], show_timing: true,

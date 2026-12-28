@@ -38,7 +38,7 @@
     <div class="row">
       <div>
         <div class="label" id="quick-fix-label">Quick fix</div>
-        <div class="hint" id="quick-fix-hint">Applies your default style to the selection immediately, without showing suggestions.</div>
+        <div class="hint" id="quick-fix-hint">Applies your Quick fix style, set in Styles, to the selection immediately, without showing suggestions.</div>
       </div>
       {#if isLinux()}
         <ShortcutPicker slot="quick_fix" labelledby="quick-fix-label" describedby="quick-fix-hint" value={config.hotkeys.quick_fix} onchange={(v) => { config.hotkeys.quick_fix = v; onchange(); }} />

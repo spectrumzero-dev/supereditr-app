@@ -76,7 +76,7 @@ it.each([
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Shortcuts" }));
   expect(screen.getByRole(role, { name: /^Review selection\b/, description: reviewHint })).toBeTruthy();
-  expect(screen.getByRole(role, { name: /^Quick fix\b/, description: /Applies your default style/ })).toBeTruthy();
+  expect(screen.getByRole(role, { name: /^Quick fix\b/, description: /Applies your Quick fix style/ })).toBeTruthy();
   expect(screen.getByRole("checkbox", { name: "With nothing selected, use the sentence before the cursor", description: /Automatic suggestions never do this/ })).toBeTruthy();
   expect(screen.getByRole("checkbox", { name: "Always show key tips in the suggestion panel", description: /first few reviews/ })).toBeTruthy();
 });
@@ -98,10 +98,33 @@ it("associates General, Dictionary and Styles controls with their captions", asy
 
   await fireEvent.click(screen.getByRole("button", { name: "Styles" }));
   expect(screen.getByRole("textbox", { name: "Standing instructions", description: /Applied to every style/ })).toBeTruthy();
-  expect(screen.getByRole("combobox", { name: "Default style", description: /Used for automatic suggestions and quick fix/ })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Default style", description: /suggestion panel normally opens with/ })).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: "Quick fix style", description: /without showing the changes first/ })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "Name" })).toBeTruthy();
   expect(screen.getByRole("textbox", { name: "Instruction" })).toBeTruthy();
   expect(screen.getByRole("button", { name: /^Shortcut\b/, description: /Runs this style on the selection/ })).toBeTruthy();
+});
+
+it("keeps Quick fix on its own style, and asks for one rather than pick a rewrite", async () => {
+  const payload = await api.get();
+  const presets = payload.config.presets.filter((p) => ["proofread", "polish", "shorter"].includes(p.id));
+  payload.config = { ...payload.config, presets, default_preset: "proofread", quick_fix_preset: "polish" };
+  vi.spyOn(api, "get").mockResolvedValue(payload);
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "Styles" }));
+  const quickFix = screen.getByRole<HTMLSelectElement>("combobox", { name: "Quick fix style" });
+  expect(quickFix.value).toBe("polish");
+  await fireEvent.change(screen.getByRole("combobox", { name: "Default style" }), { target: { value: "shorter" } });
+  expect(quickFix.value).toBe("polish");
+
+  const remove = async (name: RegExp) => {
+    await fireEvent.click(screen.getByRole("button", { name }));
+    await fireEvent.click(screen.getByRole("button", { name: "Delete style" }));
+  };
+  await remove(/^2\s*Polish$/);
+  expect(quickFix.value).toBe("proofread");
+  await remove(/^1\s*Proofread$/);
+  expect(quickFix.selectedOptions[0].textContent).toBe("Choose a style");
 });
 
 it.each([

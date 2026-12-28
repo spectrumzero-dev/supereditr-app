@@ -6,7 +6,7 @@
   import { api } from "./ipc";
   import { aiState, needsAi } from "./ai";
   import { watchBuiltinAi } from "./builtin";
-  import { describeLosses, isDefault, losesWork, resetLosses } from "./styles";
+  import { describeLosses, isDefault, losesWork, quickFixStyle, resetLosses } from "./styles";
 
   interface Props {
     config: Config;
@@ -70,9 +70,12 @@
     const i = config.presets.findIndex((p) => p.id === id);
     config.presets = config.presets.filter((p) => p.id !== id);
     if (config.default_preset === id) config.default_preset = config.presets[0].id;
+    config.quick_fix_preset = quickFixStyle(config.presets, config.quick_fix_preset);
     selected = config.presets[Math.min(i, config.presets.length - 1)].id;
     onchange();
   }
+
+  const quickFix = $derived(quickFixStyle(config.presets, config.quick_fix_preset));
 
   let defaults = $state<Preset[]>([]);
   api.defaultPresets().then((d) => (defaults = d ?? []));
@@ -90,6 +93,7 @@
     confirming = false;
     config.presets = defaults.map((d) => ({ ...d }));
     if (!config.presets.some((p) => p.id === config.default_preset)) config.default_preset = config.presets[0].id;
+    config.quick_fix_preset = quickFixStyle(config.presets, config.quick_fix_preset);
     selected = config.presets[0].id;
     onchange();
   }
@@ -107,7 +111,7 @@
 
 <div class="page">
   <h1>Styles</h1>
-  <p class="lede">Styles are the instructions SuperEditr gives the model. The first seven appear in the overlay, where <kbd>1</kbd>–<kbd>7</kbd> switch between them. Edit, reorder, or delete them, or write your own.</p>
+  <p class="lede">Styles are the instructions SuperEditr gives the model. The first seven appear in the overlay, where <kbd>1</kbd>–<kbd>7</kbd> switch between them. Their order here sets their numbers. Edit, reorder, or delete them, or write your own.</p>
   {#if noAi}
     <div class="needs-ai" role="note">
       <span>Styles other than Proofread need an AI.</span>
@@ -130,10 +134,21 @@
     <div class="row">
       <div>
         <label class="label" for="default-style">Default style</label>
-        <div class="hint" id="default-style-hint">Used for automatic suggestions and quick fix.</div>
+        <div class="hint" id="default-style-hint">The style the suggestion panel normally opens with.</div>
         {#if noAi && needsAi(config.default_preset)}<div class="hint needs-ai-hint" id="default-style-needs-ai">Needs an AI</div>{/if}
       </div>
       <select id="default-style" aria-describedby={noAi && needsAi(config.default_preset) ? "default-style-hint default-style-needs-ai" : "default-style-hint"} bind:value={config.default_preset} onchange={onchange}>
+        {#each config.presets as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+      </select>
+    </div>
+    <div class="row">
+      <div>
+        <label class="label" for="quick-fix-style">Quick fix style</label>
+        <div class="hint" id="quick-fix-style-hint">Quick fix normally replaces your text without showing the changes first. Proofread corrects only mistakes.</div>
+        {#if noAi && quickFix && needsAi(quickFix)}<div class="hint needs-ai-hint" id="quick-fix-style-needs-ai">Needs an AI</div>{/if}
+      </div>
+      <select id="quick-fix-style" aria-describedby={noAi && quickFix && needsAi(quickFix) ? "quick-fix-style-hint quick-fix-style-needs-ai" : "quick-fix-style-hint"} bind:value={() => quickFix, (id) => (config.quick_fix_preset = id)} onchange={onchange}>
+        {#if !quickFix}<option value="" disabled>Choose a style</option>{/if}
         {#each config.presets as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
       </select>
     </div>

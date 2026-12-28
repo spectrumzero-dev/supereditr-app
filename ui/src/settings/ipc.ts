@@ -16,6 +16,7 @@ let demoConfig: Config = {
     { id: "english", name: "To English", instruction: "Translate into natural English.", builtin: true },
   ],
   default_preset: "proofread",
+  quick_fix_preset: "proofread",
   style_notes: "",
   dialect: "American English",
   hotkeys: { review: "Command+E Command+E", quick_fix: "Control+Alt+Shift+E" },

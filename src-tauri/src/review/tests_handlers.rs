@@ -105,7 +105,10 @@ pub(super) enum Call {
         steer: Option<String>,
     },
     /// Quick fix ran the engine to the end on `text`.
-    RunToEnd(String),
+    RunToEnd {
+        text: String,
+        preset_id: String,
+    },
 }
 
 pub(super) use Call::*;
@@ -381,7 +384,7 @@ impl Engine for Fake<'_> {
         Task::new(move || cancelled.lock().unwrap().push(which))
     }
     fn run_to_end(&self, job: Job) -> impl Future<Output = Vec<Event>> + Send {
-        self.record(RunToEnd(job.text));
+        self.record(RunToEnd { text: job.text, preset_id: job.preset.id });
         let pending = self.pending_events.lock().unwrap().take();
         let events = std::mem::take(&mut *self.events.lock().unwrap());
         async move {

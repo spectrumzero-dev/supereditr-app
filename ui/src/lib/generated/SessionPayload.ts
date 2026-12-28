@@ -5,4 +5,8 @@ export type SessionPayload = { id: number, text: string, appName: string, canApp
 /**
  * For a copy-only capture, how to make the app replaceable, when SuperEditr knows.
  */
-copyOnlyHint?: string | null, auto: boolean, presetId: string, presets: Array<PresetInfo>, showTiming: boolean, alwaysShowTips: boolean, provider: string | null, };
+copyOnlyHint?: string | null, auto: boolean, presetId: string, presets: Array<PresetInfo>, showTiming: boolean, alwaysShowTips: boolean, 
+/**
+ * The shortcut that gives the keys to a panel that opened by itself ("Command+E Command+E").
+ */
+reviewShortcut: string, provider: string | null, };

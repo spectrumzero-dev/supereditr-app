@@ -34,7 +34,7 @@ The keys in this section are the Mac's; the [Windows](docs/windows.md#shortcuts)
    | tab / ⇧tab | Step through individual changes |
    | ␣ | Keep the original for the focused change |
    | A | Always keep a name or term you kept: add it to your dictionary |
-   | 1–7 | Switch style: Proofread, Polish, Shorter, Friendlier, Professional, Simplify, To English |
+   | 1–7 | Switch style: Proofread, Polish, Shorter, Friendlier, Professional, Simplify, To English. Their order in Settings → Styles sets the numbers |
    | / | Type an instruction, e.g. "warmer and shorter" |
    | R | Try again |
    | ⌘C | Copy instead of replacing |
@@ -42,7 +42,7 @@ The keys in this section are the Mac's; the [Windows](docs/windows.md#shortcuts)
 
    ⌥↩︎ and ↩︎ only ever replace. In text SuperEditr can't replace, such as a web page, the panel says so and ⌘C copies the fix.
 
-3. **⌃⌥⇧E** fixes the selection in place without showing anything.
+3. **⌃⌥⇧E** (quick fix) normally fixes the selection in place without showing the changes first. It uses its own style, Proofread unless you change it in Settings → Styles.
 
 ### Your dictionary
 

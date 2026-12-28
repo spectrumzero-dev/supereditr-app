@@ -99,6 +99,7 @@ const session: SessionPayload = {
   ],
   showTiming: false,
   alwaysShowTips: false,
+  reviewShortcut: "Command+E Command+E",
   provider: null,
 };
 const oneFix: DiffView = {

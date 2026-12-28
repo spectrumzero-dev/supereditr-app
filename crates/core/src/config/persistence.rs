@@ -268,6 +268,7 @@ fn recover(fields: &Fields) -> (Config, Vec<&'static str>) {
         active_provider,
         offered_presets,
         default_preset,
+        quick_fix_preset,
         style_notes,
         dialect,
         auto_popup,
@@ -284,6 +285,10 @@ fn recover(fields: &Fields) -> (Config, Vec<&'static str>) {
         offered_launch_at_login,
         onboarded
     );
+    // Saved before quick fix had a preset of its own, when it used the default one.
+    if !fields.contains_key("quick_fix_preset") {
+        config.quick_fix_preset = config.default_preset.clone();
+    }
     if issues.contains(&"excluded_apps")
         && let Some(excluded) = fields.get("excluded_apps").and_then(Value::as_array)
     {

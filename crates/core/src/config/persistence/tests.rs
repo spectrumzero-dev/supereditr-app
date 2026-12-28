@@ -202,3 +202,38 @@ fn an_external_replacement_is_kept_until_an_explicit_reload() {
     assert_eq!(fs::read(&path).unwrap(), external);
     assert_eq!(ConfigFile::load(&path).config.words, ["Brynlee"]);
 }
+
+#[test]
+fn quick_fix_keeps_the_style_it_used_before_it_had_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    assert_eq!(ConfigFile::load(&path).config.quick_fix_preset().unwrap().id, "proofread", "a new install");
+
+    fs::write(&path, br#"{"default_preset": "polish"}"#).unwrap();
+    let mut loaded = ConfigFile::load(&path);
+    assert_eq!(loaded.status(), LoadStatus::Clean);
+    assert_eq!(loaded.config.quick_fix_preset().unwrap().id, "polish");
+
+    // From the first save on, the two are apart.
+    let mut edited = loaded.config.clone();
+    edited.default_preset = "shorter".into();
+    loaded.save(&path, edited).unwrap();
+    let config = ConfigFile::load(&path).config;
+    assert_eq!(
+        (config.default_preset().id.as_str(), config.quick_fix_preset().unwrap().id.as_str()),
+        ("shorter", "polish")
+    );
+
+    // A value that can't be read is no reason to rewrite text unseen.
+    fs::write(&path, br#"{"default_preset": "polish", "quick_fix_preset": 7}"#).unwrap();
+    assert_eq!(ConfigFile::load(&path).config.quick_fix_preset().unwrap().id, "proofread");
+}
+
+#[test]
+fn quick_fix_never_picks_a_rewrite_in_place_of_a_deleted_style() {
+    let mut config = Config { quick_fix_preset: "polish".into(), ..Config::default() };
+    config.presets.retain(|p| p.id != "polish");
+    assert_eq!(config.quick_fix_preset().unwrap().id, "proofread");
+    config.presets.retain(|p| p.id == "shorter");
+    assert!(config.quick_fix_preset().is_none());
+}

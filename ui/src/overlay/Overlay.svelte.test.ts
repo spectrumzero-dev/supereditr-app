@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiffView, EngineEvent, SessionPayload } from "../lib/types";
 import { ipc } from "./ipc";
 import Overlay from "./Overlay.svelte";
+import { setPlatform } from "../lib/platform";
 
 type Handlers = Parameters<typeof ipc.listen>[0];
 
@@ -49,6 +50,7 @@ const session: SessionPayload = {
   ],
   showTiming: false,
   alwaysShowTips: false,
+  reviewShortcut: "Command+E Command+E",
   provider: "claude-haiku-5-5",
 };
 const fixes: DiffView = {
@@ -278,6 +280,31 @@ describe("the review panel", () => {
     expect(spinner()).not.toBeNull();
     await engine("shorter", 1, done(fixes));
     expect(replaceKey()).not.toBeNull();
+  });
+
+  it("shows the digits only once the panel has the keys", async () => {
+    setPlatform("macos");
+    await openReview({ ...session, auto: true });
+    const shorter = screen.getByRole("button", { name: /^Shorter/ });
+    expect(shorter.title).toBe("Shorter");
+    expect(getComputedStyle(shorter.querySelector(".num")!).visibility).toBe("hidden");
+
+    await fireEvent.click(screen.getByRole("button", { name: /^Enable shortcuts\s⌘E E$/ }));
+    expect(ipc.focus).toHaveBeenCalledOnce();
+    expect(shorter.title).toBe("Shorter (2)");
+    expect(getComputedStyle(shorter.querySelector(".num")!).visibility).toBe("visible");
+    expect(screen.queryByRole("button", { name: /^Enable shortcuts/ })).toBeNull();
+  });
+
+  it("shows the digits when the review shortcut gives an automatic panel the keys", async () => {
+    await openReview({ ...session, auto: true });
+    await act(() => app.handlers!.focus!());
+    expect(screen.getByRole("button", { name: /^Shorter/ }).title).toBe("Shorter (2)");
+  });
+
+  it.each(["", "Control+Shift+VkBA"])("offers the keys without naming a shortcut it can't label (%s)", async (reviewShortcut) => {
+    await openReview({ ...session, auto: true, reviewShortcut });
+    expect(screen.getByRole("button", { name: "Enable shortcuts" })).toBeTruthy();
   });
 
   it("asks the app to close the review on esc", async () => {

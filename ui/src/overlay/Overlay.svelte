@@ -8,6 +8,7 @@
   import { keyAction, viewOf, type KeyPress } from "./panel";
   import { carryRejected, emptyReview, isCurrentRun, notReplacing, offerAnyway, reduce, runRequest, sameChange, startReplacing, type Replacing, type Review } from "./review";
   import { closeTips, countTip } from "./tips";
+  import { keySymbols } from "../lib/accelerator";
   import { words } from "../lib/platform";
 
   /** The longest a card that has just opened waits for its window, in ms. */
@@ -38,7 +39,7 @@
    *  arriving and come back in a later one, so they're kept apart from the result shown. */
   let turnedDown: ReturnType<typeof changes> = [];
   let focusedId = $state<number | null>(null);
-  /** The panel takes the review keys: a review the user opened, or "use keyboard". */
+  /** The panel takes the review keys: a review the user opened, or "Enable shortcuts". */
   let keyboard = $state(true);
   let steer = $state("");
   let steering = $state(false);
@@ -81,6 +82,9 @@
     }),
   );
   const list = $derived(panel.changes);
+  /** The shortcut that gives the panel the keys, as it reads. Left out for a key saved by its Windows
+   *  virtual key, whose label on this layout only Settings knows. */
+  const enableKeys = $derived(/\bVk[0-9A-F]{2}\b/.test(session?.reviewShortcut ?? "") ? "" : keySymbols(session?.reviewShortcut ?? ""));
 
   function hideTips() {
     showTips = false;
@@ -492,10 +496,12 @@
           {#each panel.chips as chip (chip.id)}
             <button
               class={["chip", { active: chip.active }]}
-              title={`${chip.name} (${chip.key})`}
+              title={keyboard ? `${chip.name} (${chip.key})` : chip.name}
               onclick={() => runPreset(chip.id)}
             >
-              {chip.name}{#if keyboard}<span class="num">{chip.key}</span>{/if}
+              <!-- Until the panel has the keys, a digit would type over the selection, so none shows.
+                   Its space is kept, so the styles stay put when the digits appear. -->
+              {chip.name}<span class={["num", { waiting: !keyboard }]}>{chip.key}</span>
             </button>
           {/each}
         </nav>
@@ -504,7 +510,7 @@
           {#if keyboard}
             <span><kbd>{words().escKey}</kbd></span>
           {:else}
-            <button class="link" onclick={useKeyboard}>use keyboard</button>
+            <button class="link" onclick={useKeyboard}>Enable shortcuts{#if enableKeys}&nbsp;<kbd>{enableKeys}</kbd>{/if}</button>
           {/if}
         </div>
       </footer>
@@ -602,6 +608,9 @@
   .chip .num {
     font-size: 10px;
     opacity: 0.6;
+  }
+  .chip .num.waiting {
+    visibility: hidden;
   }
   .body {
     padding: 12px 16px;

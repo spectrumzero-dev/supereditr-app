@@ -31,6 +31,12 @@ export const losesWork = (l: ResetLosses) => l.edited.length > 0 || l.custom.len
 export const isDefault = (current: Preset[], defaults: Preset[]) =>
   current.length === defaults.length && !losesWork(resetLosses(current, defaults));
 
+/** The style quick fix applies, as `Config::quick_fix_preset` in config.rs decides it: the chosen one,
+ * or Proofread when that was deleted. Empty when both are gone and the user has to choose. */
+export function quickFixStyle(presets: Preset[], chosen: string): string {
+  return [chosen, "proofread"].find((id) => presets.some((p) => p.id === id)) ?? "";
+}
+
 /** "Proofread", "Proofread and Polish", "Proofread, Polish, and Shorter". */
 function listNames(names: string[]): string {
   const quoted = names.map((n) => `“${n}”`);

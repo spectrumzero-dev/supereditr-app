@@ -8,7 +8,17 @@ export type Config = { providers: Array<ProviderProfile>, active_provider: strin
  * Built-in presets already added to `presets`, so a new built-in reaches existing settings
  * once and one the user deleted stays deleted.
  */
-offered_presets: Array<string>, default_preset: string, 
+offered_presets: Array<string>, 
+/**
+ * The preset a review opens with, by the shortcut or on its own.
+ */
+default_preset: string, 
+/**
+ * The preset quick fix applies. Apart from `default_preset`, because quick fix normally
+ * replaces the text without showing what changed. Settings saved before it existed take
+ * their `default_preset`, which quick fix used then.
+ */
+quick_fix_preset: string, 
 /**
  * Standing guidance applied to every request ("I write for engineers; no em dashes").
  */

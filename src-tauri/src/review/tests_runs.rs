@@ -114,6 +114,7 @@ fn overlay_review_matches_the_sequence_the_ui_replays() {
     state.edit_config_for_test(|config| {
         config.presets.retain(|preset| preset.id == "proofread");
         config.show_timing = true;
+        config.hotkeys.review = "Control+Shift+F2".into();
     });
     let fake = Fake::new(&state);
     let id = opened_again(&fake);
@@ -494,11 +495,40 @@ fn quick_fix_writes_the_fix_in_place_and_starts_the_quiet_period() {
         [
             WarmConnection,
             ReadSelection { allow_clipboard: true, select_sentence: true },
-            RunToEnd(TEXT.into()),
+            RunToEnd { text: TEXT.into(), preset_id: proofread() },
             Replace { text: FIXED.into(), proofread: true }
         ]
     );
     assert!(state.review.lock().unwrap().is_quiet(Instant::now()));
+}
+
+#[test]
+fn quick_fix_uses_its_own_style_whatever_a_review_opens_with() {
+    // Only a proofread is written change by change, which keeps the formatting around the fixes.
+    for (review, quick_fix, proofread) in [("polish", "proofread", true), ("proofread", "polish", false)] {
+        let state = test_state();
+        state.edit_config_for_test(|config| {
+            config.default_preset = review.into();
+            config.quick_fix_preset = quick_fix.into();
+        });
+        let fake = Fake::new(&state);
+        select(&fake, Ok(capture(TEXT, false)));
+        *fake.events.lock().unwrap() = vec![done()];
+        block_on(fake.controller().quick_fix());
+        let calls = fake.take();
+        assert!(calls.contains(&RunToEnd { text: TEXT.into(), preset_id: quick_fix.into() }), "{calls:?}");
+        assert_eq!(calls.last(), Some(&Replace { text: FIXED.into(), proofread }));
+    }
+}
+
+#[test]
+fn quick_fix_with_its_style_and_proofread_deleted_asks_for_one_and_reads_nothing() {
+    let state = test_state();
+    state.edit_config_for_test(|config| config.presets.retain(|preset| preset.id == "shorter"));
+    let fake = Fake::new(&state);
+    let id = state.next_id.load(Ordering::Relaxed);
+    block_on(fake.controller().quick_fix());
+    assert_eq!(fake.take(), notice_shown(id, "Choose a Quick fix style in Settings → Styles first.", None, true));
 }
 
 #[test]
@@ -508,7 +538,7 @@ fn quick_fix_with_nothing_to_fix_writes_nothing() {
     select(&fake, Ok(capture(TEXT, false)));
     *fake.events.lock().unwrap() = vec![Event::Done(outcome(TEXT, TEXT))];
     block_on(fake.controller().quick_fix());
-    assert_eq!(fake.take().last(), Some(&RunToEnd(TEXT.into())));
+    assert_eq!(fake.take().last(), Some(&RunToEnd { text: TEXT.into(), preset_id: proofread() }));
     assert!(!state.review.lock().unwrap().is_quiet(Instant::now()));
 }
 
@@ -539,7 +569,7 @@ fn quick_fix_opens_the_finished_result_for_any_protected_value_change() {
         let id = showing(&state).unwrap();
         let calls = fake.take();
         assert_eq!(calls.iter().filter(|call| matches!(call, ReadSelection { .. })).count(), 1);
-        assert_eq!(calls.iter().filter(|call| matches!(call, RunToEnd(_))).count(), 1);
+        assert_eq!(calls.iter().filter(|call| matches!(call, RunToEnd { .. })).count(), 1);
         assert!(!calls.iter().any(|call| matches!(call, Replace { .. } | StartRun { .. })));
         assert!(calls.contains(&Show { keys: false }), "the panel leaves keyboard focus where the user put it");
         result.changed_tokens = changes;
@@ -660,7 +690,7 @@ async fn a_timed_out_quick_fix_drops_the_engine_and_the_next_request_can_write()
     let id = state.next_id.load(Ordering::Relaxed);
     fake.controller().quick_fix().await;
     let calls = fake.take();
-    assert!(calls.contains(&RunToEnd(TEXT.into())));
+    assert!(calls.contains(&RunToEnd { text: TEXT.into(), preset_id: proofread() }));
     assert_eq!(calls[3..], notice_shown(id, "Quick Fix took too long. Try again.", None, false));
     assert!(send.send(vec![done()]).is_err(), "the pending engine future was dropped");
     select(&fake, Ok(capture(TEXT, false)));

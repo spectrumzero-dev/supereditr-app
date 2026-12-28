@@ -76,6 +76,8 @@ struct SessionPayload {
     presets: Vec<PresetInfo>,
     show_timing: bool,
     always_show_tips: bool,
+    /// The shortcut that gives the keys to a panel that opened by itself ("Command+E Command+E").
+    review_shortcut: String,
     provider: Option<String>,
 }
 
@@ -381,6 +383,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
             presets: config.presets.iter().map(|p| PresetInfo { id: p.id.clone(), name: p.name.clone() }).collect(),
             show_timing: config.show_timing,
             always_show_tips: config.always_show_tips,
+            review_shortcut: config.hotkeys.review.clone(),
             provider: state.active_profile().map(|p| p.model),
         };
         let session = Session {
@@ -654,7 +657,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
     }
 }
 
-/// Proofread the selection and replace it when it can be written without a review.
+/// Runs the quick fix style on the selection and replaces it when it can be written without a review.
 pub fn quick_fix(app: &AppHandle) {
     // Reserve the run in shortcut delivery order, before the executor can reorder the tasks.
     let run = controller(app, |c| c.reserve_quick_fix(QUICK_FIX_TIMEOUT));
@@ -714,8 +717,11 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
             Target::Excluded(message) => return self.show_error(message),
             Target::NotTrusted => return self.show_error(NOT_TRUSTED.into()),
         };
-        self.host.warm_connection();
         let state = self.state;
+        let Some(preset) = state.config().quick_fix_preset().cloned() else {
+            return self.show_error("Choose a Quick fix style in Settings → Styles first.".into());
+        };
+        self.host.warm_connection();
         let capture = self.host.capture(target, true, state.config().select_sentence);
         let Some(captured) = self.until_quick_fix_deadline(run, capture).await else { return };
         let captured = match captured {
@@ -732,7 +738,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
                 "Quick fix works in text you’re editing. Use your review shortcut to review this text instead.".into(),
             );
         }
-        let job = job_for(&config, profile, &captured, config.default_preset().clone(), None);
+        let job = job_for(&config, profile, &captured, preset, None);
         let mut outcome = None;
         let mut failure = None;
         let Some(events) = self.until_quick_fix_deadline(run, self.host.run_to_end(job.clone())).await else { return };
@@ -772,7 +778,7 @@ impl<S: Shell, H: Host> Controller<'_, S, H> {
         }
         state.review.lock().unwrap().start_quiet(self.host.now());
         let text = revised.clone();
-        let proofread = config.keep_formatting && is_proofread(&config.default_preset().id, None);
+        let proofread = config.keep_formatting && is_proofread(&job.preset.id, None);
         let result = self.host.replace(captured, text, proofread, run.clone()).await;
         if run.is_cancelled() {
             return;

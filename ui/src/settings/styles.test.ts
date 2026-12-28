@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { Preset } from "../lib/types";
-import { describeLosses, isDefault, losesWork, resetLosses } from "./styles";
+import { describeLosses, isDefault, losesWork, quickFixStyle, resetLosses } from "./styles";
 
 const p = (id: string, name = id, instruction = `do ${id}`): Preset => ({ id, name, instruction, builtin: true, shortcut: null });
 const defaults = [p("proofread", "Proofread"), p("polish", "Polish"), p("shorter", "Shorter")];
+
+describe("quickFixStyle", () => {
+  it("falls back to Proofread, and never to another rewrite", () => {
+    expect(quickFixStyle(defaults, "polish")).toBe("polish");
+    expect(quickFixStyle([defaults[0], defaults[2]], "polish")).toBe("proofread");
+    expect(quickFixStyle([defaults[2]], "polish")).toBe("");
+  });
+});
 
 describe("resetLosses", () => {
   it("finds nothing to lose in the defaults", () => {

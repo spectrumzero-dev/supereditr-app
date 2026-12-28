@@ -15,6 +15,7 @@
     ],
     "showTiming": true,
     "alwaysShowTips": false,
+    "reviewShortcut": "Control+Shift+F2",
     "provider": null
   },
   "partial": {

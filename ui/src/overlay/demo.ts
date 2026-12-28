@@ -92,6 +92,7 @@ export const demo = {
         })),
         showTiming: true,
         alwaysShowTips: new URLSearchParams(location.search).has("tips"),
+        reviewShortcut: new URLSearchParams(location.search).get("shortcut") ?? "Command+E Command+E",
         provider: "claude-haiku-5-5",
       });
       play("proofread", 0);

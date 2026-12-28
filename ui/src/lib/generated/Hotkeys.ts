@@ -6,6 +6,6 @@ export type Hotkeys = {
  */
 review: string, 
 /**
- * Applies the default preset to the selection immediately, without showing suggestions.
+ * Applies `Config::quick_fix_preset` to the selection immediately, without showing suggestions.
  */
 quick_fix: string, };

@@ -88,7 +88,7 @@ futures-util = "0.3"
 # Sentence boundaries, for selecting the sentence before the caret.
 unicode-segmentation = "1"
 # The tray icon, served as a StatusNotifierItem: libayatana-appindicator ignores a left click.
-ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+ksni = { version = "0.4", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Global shortcuts. On Linux the compositor owns the keys instead (see `platform/linux/desktop`), and
